@@ -8,9 +8,9 @@ const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
 
-const REPO_URL = 'https://github.com/chenwenxinqaq/baton';
+const REPO_URL = 'https://github.com/chenwenxinqaq/unified-memory-app';
 const RELEASES_URL = REPO_URL + '/releases/latest';
-const LATEST_RELEASE_API = 'https://api.github.com/repos/chenwenxinqaq/baton/releases/latest';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/chenwenxinqaq/unified-memory-app/releases/latest';
 const EXPECTED_BUNDLE_ID = 'local.unifiedmemory.desktop';
 const APP_BUNDLE_NAME = 'Unified Memory.app';
 const DEFAULT_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;

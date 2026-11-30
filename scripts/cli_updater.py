@@ -22,7 +22,7 @@ from library_paths import FRAMEWORK_ROOT, _atomic_write_json, global_state_dir
 import sync_git
 
 
-REPO_SLUG = "chenwenxinqaq/baton"
+REPO_SLUG = "chenwenxinqaq/unified-memory-app"
 REPO_URL = f"https://github.com/{REPO_SLUG}"
 RELEASES_URL = f"{REPO_URL}/releases"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPO_SLUG}/releases/latest"

@@ -61,7 +61,7 @@ class CliUpdaterTests(unittest.TestCase):
         self.assertTrue(cli_updater.is_newer_version("v0.1.23", "0.1.22"))
         self.assertFalse(cli_updater.is_newer_version("0.1.22", "0.1.22"))
         self.assertFalse(cli_updater.is_newer_version("0.1.21", "0.1.22"))
-        self.assertTrue(cli_updater.is_allowed_download_url("https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/unified-memory-cli.tar.gz"))
+        self.assertTrue(cli_updater.is_allowed_download_url("https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/unified-memory-cli.tar.gz"))
         self.assertTrue(cli_updater.is_allowed_download_url("https://release-assets.githubusercontent.com/abc"))
         self.assertFalse(cli_updater.is_allowed_download_url("http://github.com/a/b"))
         self.assertFalse(cli_updater.is_allowed_download_url("https://evil.example.com/unified-memory-cli.tar.gz"))
@@ -73,11 +73,11 @@ class CliUpdaterTests(unittest.TestCase):
             calls = []
             api_body = json.dumps({
                 "tag_name": "v0.1.23",
-                "html_url": "https://github.com/chenwenxinqaq/baton/releases/tag/v0.1.23",
+                "html_url": "https://github.com/chenwenxinqaq/unified-memory-app/releases/tag/v0.1.23",
                 "assets": [
                     {
                         "name": "unified-memory-cli.tar.gz",
-                        "browser_download_url": "https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/unified-memory-cli.tar.gz",
+                        "browser_download_url": "https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/unified-memory-cli.tar.gz",
                         "digest": "sha256:" + ("a" * 64),
                         "size": 12345,
                     }
@@ -142,10 +142,10 @@ class CliUpdaterTests(unittest.TestCase):
             bad_sha = _make_cli_tarball(bad_tar, "0.1.23", extra_member=("../escape.txt", b"boom"))
 
             def make_http(tar_path: Path, digest_hex: str, final_dl_url: str | None = None):
-                dl_url = "https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/unified-memory-cli.tar.gz"
+                dl_url = "https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/unified-memory-cli.tar.gz"
                 api_payload = json.dumps({
                     "tag_name": "v0.1.23",
-                    "html_url": "https://github.com/chenwenxinqaq/baton/releases/tag/v0.1.23",
+                    "html_url": "https://github.com/chenwenxinqaq/unified-memory-app/releases/tag/v0.1.23",
                     "assets": [{
                         "name": "unified-memory-cli.tar.gz",
                         "browser_download_url": dl_url,

@@ -6,7 +6,7 @@ Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBudd
 
 ### Quick start (macOS, Apple silicon)
 
-1. Download `Unified-Memory-macOS-arm64.zip` from the [latest release](https://github.com/chenwenxinqaq/baton/releases/latest), unzip it and move **Unified Memory.app** to Applications.
+1. Download `Unified-Memory-macOS-arm64.zip` from the [latest release](https://github.com/chenwenxinqaq/unified-memory-app/releases/latest), unzip it and move **Unified Memory.app** to Applications.
 2. Open the app. It creates your personal library at `~/UnifiedMemory`.
 3. Open 客户端接入 (Clients), click 接入 (Connect) for each agent you use, then restart that agent and ask it to "search my memory with Unified Memory".
 

@@ -76,9 +76,9 @@ test('version parsing, SHA-256 parsing, and URL allowlist', () => {
   assert.equal(updater.parseSha256Digest(`${hex}  Unified-Memory-macOS-arm64.zip\n`), hex);
   assert.equal(updater.parseSha256Digest('not-a-hash'), '');
 
-  assert.equal(updater.isAllowedReleaseUrl('https://github.com/chenwenxinqaq/baton/releases/download/v0.1.22/a.zip'), true);
+  assert.equal(updater.isAllowedReleaseUrl('https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.22/a.zip'), true);
   assert.equal(updater.isAllowedReleaseUrl('https://release-assets.githubusercontent.com/some/path'), true);
-  assert.equal(updater.isAllowedReleaseUrl('http://github.com/chenwenxinqaq/baton'), false);
+  assert.equal(updater.isAllowedReleaseUrl('http://github.com/chenwenxinqaq/unified-memory-app'), false);
   assert.equal(updater.isAllowedReleaseUrl('https://evil.example.com/a.zip'), false);
 });
 
@@ -89,12 +89,12 @@ test('fetchLatestRelease uses ETag 304 cache and falls back to github web JSON o
     name: 'Unified Memory 0.1.23',
     notes: 'Cached notes',
     publishedAt: '2026-11-26T00:00:00Z',
-    htmlUrl: 'https://github.com/chenwenxinqaq/baton/releases/tag/v0.1.23',
+    htmlUrl: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/tag/v0.1.23',
     assetName: 'Unified-Memory-macOS-arm64.zip',
     hasAsset: true,
-    downloadUrl: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+    downloadUrl: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
     sha256: 'b'.repeat(64),
-    sha256Url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip.sha256',
+    sha256Url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip.sha256',
     size: 12345,
     source: 'github-api',
   };
@@ -167,7 +167,7 @@ test('downloadAsset streams, verifies SHA-256, reuses valid cache, and rejects b
     };
 
     const res1 = await updater.downloadAsset({
-      url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+      url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
       destPath: dest,
       expectedSha256: digest,
       expectedSize: payload.length,
@@ -180,7 +180,7 @@ test('downloadAsset streams, verifies SHA-256, reuses valid cache, and rejects b
     assert.ok(progressEvents.some(p => p.percent === 100));
 
     const res2 = await updater.downloadAsset({
-      url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+      url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
       destPath: dest,
       expectedSha256: digest,
       expectedSize: payload.length,
@@ -192,7 +192,7 @@ test('downloadAsset streams, verifies SHA-256, reuses valid cache, and rejects b
     const badDest = path.join(tmp, 'bad.zip');
     await assert.rejects(
       updater.downloadAsset({
-        url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+        url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
         destPath: badDest,
         expectedSha256: '0'.repeat(64),
         fetchImpl: fakeFetch,
@@ -204,7 +204,7 @@ test('downloadAsset streams, verifies SHA-256, reuses valid cache, and rejects b
 
     await assert.rejects(
       updater.downloadAsset({
-        url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+        url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
         destPath: path.join(tmp, 'evil.zip'),
         fetchImpl: async () => ({
           ok: true,
@@ -301,12 +301,12 @@ test('update controller coalesces checks, keeps silent failures quiet, and respe
             tag_name: 'v0.1.23',
             name: 'Unified Memory 0.1.23',
             body: 'Fixes auto-updater',
-            html_url: 'https://github.com/chenwenxinqaq/baton/releases/tag/v0.1.23',
+            html_url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/tag/v0.1.23',
             assets: [{
               name: 'Unified-Memory-macOS-arm64.zip',
               size: 100,
               digest: 'sha256:' + 'd'.repeat(64),
-              browser_download_url: 'https://github.com/chenwenxinqaq/baton/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
+              browser_download_url: 'https://github.com/chenwenxinqaq/unified-memory-app/releases/download/v0.1.23/Unified-Memory-macOS-arm64.zip',
             }],
           }),
         };
