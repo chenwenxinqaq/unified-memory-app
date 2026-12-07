@@ -1115,6 +1115,7 @@ IMPORT_INSTRUCTIONS = {
     "claude-desktop": "可在 Claude Desktop 中复制要保留的记忆或项目说明，或选择已导出的 Markdown 文件。",
     "cursor": "从 Cursor 的记忆管理页复制已保存的记忆，或选择希望导入的 .mdc 规则。",
     "workbuddy": "可在 WorkBuddy「设置 → 记忆与进化」复制要保留的条目，或选择工作空间的 MEMORY.md。",
+    "gemini": "选择要保留的记忆文件，或粘贴原文。不会自动扫描 Gemini CLI 会话或 GEMINI.md 指令文件。",
     "deepseek": "选择已有的记忆文件，或粘贴想保留的内容。",
 }
 
@@ -1205,6 +1206,7 @@ def render_memory_import(token, library, client, selected, q, draft):
         {automatic}
         <details {"open" if not automatic and not item else ""}>
           <summary>从文件或文本导入</summary>
+          <p class="field-hint">{escape(guidance)}</p>
           <form class="edit-form" method="post" action="/memory_import">
             {hidden("csrf", token)}{hidden("op", "text")}{hidden("client", client)}
             <label>标题 <input type="text" name="title" maxlength="{MAX_TITLE_CHARS}"></label>

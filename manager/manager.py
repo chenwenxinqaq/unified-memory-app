@@ -1196,6 +1196,7 @@ class Handler(BaseHTTPRequestHandler):
             "connected": "客户端配置已保存，可在读写动态查看实际调用。",
             "claude-desktop_connected": "Claude Desktop 配置已保存。请重启 Claude Desktop 并在新会话中试用 Unified Memory。",
             "workbuddy_connected": "WorkBuddy 配置已保存。如果当前会话还看不到记忆工具，请重新打开 WorkBuddy 会话。",
+            "gemini_connected": "Gemini CLI 配置已保存。请重新打开 Gemini CLI，用 gemini mcp list 核对 unified-memory。已有信任、MCP 启用状态、Skills 与 Hooks 禁用设置均保留；需要使用时请按自己的选择启用。",
             "deepseek_connected": "DeepSeek Harness 配置已保存。重启 Harness 后，在新会话中试用 Unified Memory。",
             "disconnected": "客户端接入已干净移除，原备份已还原。",
             "doctored": "自检完成，所有可自动修复项已同步对齐。",
@@ -1949,7 +1950,7 @@ class Handler(BaseHTTPRequestHandler):
                             if spec["name"] not in msg:
                                 raise RuntimeError(f"{spec['name']}：{msg}") from exc
                             raise
-                    notice = f"{target}_connected" if target in {"claude-desktop", "workbuddy", "deepseek"} else "connected"
+                    notice = f"{target}_connected" if target in {"claude-desktop", "workbuddy", "gemini", "deepseek"} else "connected"
                 elif op == "disconnect":
                     for aid, spec in targets:
                         try:

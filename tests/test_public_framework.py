@@ -95,6 +95,7 @@ class PublicFrameworkTests(unittest.TestCase):
                 "codex": "managed",
                 "cursor": "managed",
                 "workbuddy": "managed",
+                "gemini": "managed",
                 "antigravity": "managed",
                 "deepseek": "managed",
             },
@@ -641,6 +642,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertTrue((self.library / "templates/entry.md").is_file())
         self.cli("connect", "all")
         for relative in (".claude/CLAUDE.md", ".codex/AGENTS.md",
+                         ".gemini/GEMINI.md",
                          ".gemini/config/plugins/unified-memory/rules/unified-memory.md"):
             with self.subTest(client=relative):
                 instructions = (self.home / relative).read_text()

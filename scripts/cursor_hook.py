@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Client hook entrypoint that makes unified-memory read/write habits deterministic.
 
-Supports both Cursor's flat hook protocol (`sessionStart` / `beforeSubmitPrompt` / `stop`)
-and the Claude Code / Codex nested hook protocol (`SessionStart` / `UserPromptSubmit` /
-`PostToolUse` / `Stop`).
+Supports Cursor's flat hook protocol (`sessionStart` / `beforeSubmitPrompt` / `stop`),
+the Claude Code / Codex nested hook protocol (`SessionStart` / `UserPromptSubmit` /
+`PostToolUse` / `Stop`), and Gemini CLI's nested protocol (`SessionStart` /
+`BeforeAgent` / `AfterTool` / `AfterAgent`).
 
 Events:
   sessionStart / SessionStart          -> inject a compact memory digest + usage contract
-  beforeSubmitPrompt / UserPromptSubmit -> remember when the current user turn started
-  PostToolUse                          -> count tool activity so short high-intensity turns
+  beforeSubmitPrompt / UserPromptSubmit / BeforeAgent -> remember when the user turn started
+  PostToolUse / AfterTool               -> count tool activity so short high-intensity turns
                                           still trigger a memory check
-  stop / Stop                          -> after a substantial turn that wrote nothing, ask the
+  stop / Stop / AfterAgent              -> after a substantial turn that wrote nothing, ask the
                                           agent once to run the MEMORY.md section 0 write check
                                           (never loops, cooldown applies)
 
@@ -50,6 +51,7 @@ CLIENT_PROFILES = {
     "claude": ("Claude Code", "nested"),
     "claude-code": ("Claude Code", "nested"),
     "codex": ("Codex", "nested"),
+    "gemini": ("Gemini CLI", "gemini"),
 }
 
 NUDGE_MESSAGE = (
@@ -189,9 +191,9 @@ def _shared_libraries_summary(memory_root):
     return f"- 已挂载共享库：{'、'.join(shared[:4])}；跨库检索请传 library='*'。"
 
 
-def build_context(memory_root):
+def build_context(memory_root, mcp_name="unified_memory"):
     lines = [
-        "【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `unified_memory` 接入"
+        f"【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `{mcp_name}` 接入"
         "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries）。",
         "- 任务开始、或涉及用户偏好/历史决策/项目背景时：先 memory_search(compact=true) 再用 memory_read(paths=...) 批量核对。",
         "- 核实根因、踩坑、方法、偏好或项目进展后及时 memory_upsert（已有条目局部补充可用 mode='append' 或 section='小节名'）；最终回复前再查一次是否遗漏。",
@@ -212,8 +214,12 @@ def build_context(memory_root):
 
 def _resolve_client(client, event):
     key = (client or "").strip().lower()
+    if key in {"gemini-cli", "gemini cli"}:
+        key = "gemini"
     if key in CLIENT_PROFILES:
         return key, *CLIENT_PROFILES[key]
+    if event in {"BeforeAgent", "AfterTool", "AfterAgent"}:
+        return "gemini", "Gemini CLI", "gemini"
     if event in {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"}:
         return "codex", "Codex", "nested"
     return "cursor", "Cursor", "cursor"
@@ -224,8 +230,11 @@ def _normalize_event(event):
         "sessionstart": "session_start",
         "beforesubmitprompt": "prompt_submit",
         "userpromptsubmit": "prompt_submit",
+        "beforeagent": "prompt_submit",
         "posttooluse": "post_tool_use",
+        "aftertool": "post_tool_use",
         "stop": "stop",
+        "afteragent": "stop",
     }
     return mapping.get(str(event or "").strip().lower(), "")
 
@@ -237,10 +246,12 @@ def handle(event, payload, memory_root, client="cursor"):
     state_key = f"{client_key}_{conv_id or 'unknown'}"
 
     if kind == "session_start":
-        if protocol == "nested" and payload.get("agent_id"):
+        if protocol in {"nested", "gemini"} and payload.get("agent_id"):
             return {}
         prune_state()
-        context = build_context(memory_root)
+        context = build_context(
+            memory_root, mcp_name="unified-memory" if protocol == "gemini" else "unified_memory"
+        )
         audit_log.record(
             {
                 "source": "hook",
@@ -251,7 +262,7 @@ def handle(event, payload, memory_root, client="cursor"):
                 "tokens": audit_log.estimate_tokens(context),
             }
         )
-        if protocol == "nested":
+        if protocol in {"nested", "gemini"}:
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
@@ -261,10 +272,10 @@ def handle(event, payload, memory_root, client="cursor"):
         return {"additional_context": context}
 
     if kind == "prompt_submit":
-        if protocol == "nested" and payload.get("agent_id"):
+        if protocol in {"nested", "gemini"} and payload.get("agent_id"):
             return {}
         prompt = str(payload.get("prompt") or "")
-        if prompt.startswith(NUDGE_MARKER):
+        if prompt.startswith(NUDGE_MARKER) or (protocol == "gemini" and NUDGE_MARKER in prompt):
             return {}
         state = load_state(state_key)
         state["prompt_t"] = time.time()
@@ -289,7 +300,7 @@ def handle(event, payload, memory_root, client="cursor"):
         state["tool_calls"] = int(state.get("tool_calls") or 0) + 1
         state["tools_since_write"] = int(state.get("tools_since_write") or 0) + 1
         should_checkpoint = (
-            protocol == "nested"
+            protocol in {"nested", "gemini"}
             and NUDGE_ENABLED
             and CHECKPOINT_TOOL_INTERVAL > 0
             and state["tools_since_write"] >= CHECKPOINT_TOOL_INTERVAL
@@ -320,7 +331,7 @@ def handle(event, payload, memory_root, client="cursor"):
                 )
                 return {
                     "hookSpecificOutput": {
-                        "hookEventName": "PostToolUse",
+                        "hookEventName": "AfterTool" if protocol == "gemini" else "PostToolUse",
                         "additionalContext": CHECKPOINT_MESSAGE,
                     }
                 }
@@ -336,7 +347,14 @@ def handle(event, payload, memory_root, client="cursor"):
         else:
             if payload.get("stop_hook_active") or payload.get("agent_id"):
                 return {}
-            last_msg = str(payload.get("last_assistant_message") or "")
+            if protocol == "gemini":
+                # AfterAgent supplies the final response directly. Do not read
+                # transcripts: their formats vary and they may contain secrets.
+                if NUDGE_MARKER in str(payload.get("prompt") or ""):
+                    return {}
+                last_msg = str(payload.get("prompt_response") or "")
+            else:
+                last_msg = str(payload.get("last_assistant_message") or "")
             if NUDGE_MARKER in last_msg or "本轮无需沉淀" in last_msg:
                 return {}
         state = load_state(state_key)
@@ -374,6 +392,8 @@ def handle(event, payload, memory_root, client="cursor"):
                 "tool_calls": tool_calls,
             }
         )
+        if protocol == "gemini":
+            return {"decision": "deny", "reason": NUDGE_MESSAGE.replace("unified_memory", "unified-memory")}
         if protocol == "nested":
             return {"decision": "block", "reason": NUDGE_MESSAGE}
         return {"followup_message": NUDGE_MESSAGE}
@@ -394,7 +414,10 @@ def main(argv=None):
             args.event,
             payload if isinstance(payload, dict) else {},
             args.memory_root,
-            client=args.client or ("cursor" if args.event in {"sessionStart", "beforeSubmitPrompt", "stop"} else "codex"),
+            client=args.client or (
+                "gemini" if args.event in {"BeforeAgent", "AfterTool", "AfterAgent"} else
+                "cursor" if args.event in {"sessionStart", "beforeSubmitPrompt", "stop"} else "codex"
+            ),
         )
     except Exception:
         result = {}
