@@ -90,6 +90,7 @@ BM25_B = 0.75
 # single rare term and length normalization favors very short entries.
 # "hybrid"/"bm25f" stay available for experiments via UNIFIED_MEMORY_SEARCH_RANKER.
 SEARCH_RANKERS = ("legacy", "hybrid", "bm25f")
+DEFAULT_SEARCH_LIBRARY = "*"
 TEMPORAL_CUE_RE = re.compile(
     r"(刚刚|刚才|最近|最新|近期|今天|今日|昨天|本周|这周|近期工作|最近工作|最近进展|recent|latest|today)",
     re.IGNORECASE,
@@ -2622,9 +2623,9 @@ class WorkspaceStore:
             raise ValueError("; ".join(errors))
         return results
 
-    def search(self, query, layer="", include_archived=False, limit=10, library="personal", ranker=None):
+    def search(self, query, layer="", include_archived=False, limit=10, library=DEFAULT_SEARCH_LIBRARY, ranker=None):
         capped_limit = max(1, min(int(limit), 50))
-        stores = self._target_stores(library)
+        stores = self._target_stores(library or DEFAULT_SEARCH_LIBRARY)
         if len(stores) == 1:
             return stores[0].search(
                 query, layer=layer, include_archived=include_archived, limit=capped_limit, ranker=ranker
@@ -2792,7 +2793,7 @@ TOOLS = [
     },
     {
         "name": "memory_search",
-        "description": "Search the personal library by default; pass library='*' or 'all' to search personal plus mounted shared libraries, or pass a mount id explicitly. Each hit has match=full (every space-separated query word found), partial (some words) or fuzzy (fragments or a title variant shown as matched_phrase). Check the snippet before relying on partial or fuzzy hits, and say memory has no answer when none fits instead of using the closest entry. The best hit may carry see_also: entries it cites that this search did not return; read one when the answer needs the cited detail.",
+        "description": "Search the personal library and available mounted shared libraries by default. Pass library='personal' or a shared mount id to search only that library. Each hit has match=full (every space-separated query word found), partial (some words) or fuzzy (fragments or a title variant shown as matched_phrase). Check the snippet before relying on partial or fuzzy hits, and say memory has no answer when none fits instead of using the closest entry. The best hit may carry see_also: entries it cites that this search did not return; read one when the answer needs the cited detail.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2801,7 +2802,7 @@ TOOLS = [
                 "include_archived": {"type": "boolean", "default": False},
                 "compact": {"type": "boolean", "default": False, "description": "For initial lookup, omit duplicate routing and bookkeeping fields. Keeps qualified refs, trust, read-only flag, match evidence, updated_at and citation hints."},
                 "limit": {"type": "integer", "default": 10},
-                "library": {"type": "string", "default": "personal", "description": "Target library id (defaults to 'personal'; use '*' or 'all' for all mounted libraries, or a shared mount id)."},
+                "library": {"type": "string", "default": DEFAULT_SEARCH_LIBRARY, "description": "Use '*' or 'all' for all available libraries, 'personal' for only the personal library, or a shared mount id."},
             },
             "required": ["query"],
         },
@@ -2970,6 +2971,7 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
     }
     if isinstance(args, dict):
         if name == "memory_search":
+            ev["library"] = ev["library"] or DEFAULT_SEARCH_LIBRARY
             ev["query"] = str(args.get("query", ""))[:120]
         if args.get("layer"):
             ev["layer"] = args.get("layer")
@@ -3060,7 +3062,7 @@ def _handle_tool_call(store, name, args):
             limit=args.get("limit", 10),
         )
         if isinstance(store, WorkspaceStore):
-            kwargs["library"] = args.get("library", "personal")
+            kwargs["library"] = args.get("library", DEFAULT_SEARCH_LIBRARY)
         data = store.search(**kwargs)
         if args.get("compact") is True:
             data = [compact_search_hit(hit) for hit in data]

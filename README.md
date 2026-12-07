@@ -151,6 +151,8 @@ python3 scripts/memoryctl.py connect codex
 
 支持将个人库绑定到私有 Git 仓库（GitHub / Gitee / 自建 Gitea 等）实现多设备同步，同时按库挂载只读（`ro`）或共写（`rw`）的团队共享库。共享库默认仅开放 `L1 / L3 / L4`，不会改写本机 `L0` 红线与 `L2` 个人偏好。
 
+`memory_search` 和 `umem search` 默认搜索个人库和已挂载的可用共享库。只搜个人库时，MCP 可传 `library="personal"`，CLI 可传 `--library personal`。也可以指定共享库的挂载 ID。
+
 **第一次用桌面版同步 GitHub**
 
 - 备份自己的记忆时，在「共享与同步 → 个人主库跨设备同步」粘贴自己有写权限的仓库 HTTPS 地址，点「连接并同步」。已绑定的库点「立即同步」。首次需要凭据时，按系统浏览器的 GitHub 授权提示操作，回到应用看结果。后续同步可复用 macOS 钥匙串中的凭据。新设备上的默认空库也能直接接入自己已有的远端记忆库。

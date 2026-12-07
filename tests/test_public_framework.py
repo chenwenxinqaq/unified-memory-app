@@ -964,6 +964,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual([e["tool"] for e in events], ["memory_upsert", "memory_search", "memory_search"])
         self.assertTrue(all(e["client"] == "Cursor" for e in events))
         self.assertEqual((events[1]["hits"], events[2]["hits"]), (1, 0))
+        self.assertEqual([event["library"] for event in events[1:]], ["*", "*"])
         self.assertNotIn("SECRET-BODY-TEXT", audit)  # bodies are never logged
 
         def hook(event, payload, **extra):
@@ -1146,8 +1147,8 @@ class PublicFrameworkTests(unittest.TestCase):
         self.cli("rebuild-index", "team-ro")
 
         # Default upsert goes to personal; explicit library writes to rw shared mount.
-        self.tool("memory_upsert", dict(layer="L0", name="personal-rule", title="个人红线",
-                                        description="仅限个人", body="不要自动删表"))
+        self.tool("memory_upsert", dict(layer="L1", name="personal-debug", title="个人排查笔记",
+                                        description="仅限个人", body="先看本机日志"))
         self.tool("memory_upsert", dict(layer="L1", name="k8s-debug", title="K8s排障",
                                         description="Pod排查步骤", body="先看 events", library="team-rw"))
 
@@ -1167,19 +1168,25 @@ class PublicFrameworkTests(unittest.TestCase):
         libs = self.tool("memory_libraries", {})
         self.assertEqual([l["id"] for l in libs], ["personal", "team-rw", "team-ro"])
 
-        # Search defaults to personal; explicit '*' or 'all' opts into mounted libraries.
-        self.assertEqual(self.tool("memory_search", {"query": "排查"}), [])
-        hits = self.tool("memory_search", {"query": "排查", "library": "*"})
-        self.assertEqual(hits[0]["library"], "team-rw")
-        self.assertEqual(hits[0]["ref"], "team-rw:methods/k8s-debug.md")
-        self.assertEqual(hits[0]["source_library"], "team-rw")
-        self.assertEqual((hits[0]["provenance"], hits[0]["trust"], hits[0]["read_only"]), ("shared", "shared", False))
-        self.assertEqual(self.tool("memory_search", {"query": "排查", "library": "all"})[0]["ref"],
-                         "team-rw:methods/k8s-debug.md")
+        query = {"query": "排查"}
+        personal_ref = "methods/personal-debug.md"
+        shared_ref = "team-rw:methods/k8s-debug.md"
+        hits = self.tool("memory_search", query)
+        self.assertEqual({hit["ref"] for hit in hits}, {personal_ref, shared_ref})
+        shared_hit = next(hit for hit in hits if hit["ref"] == shared_ref)
+        self.assertEqual((shared_hit["library"], shared_hit["source_library"]), ("team-rw", "team-rw"))
+        self.assertEqual((shared_hit["provenance"], shared_hit["trust"], shared_hit["read_only"]),
+                         ("shared", "shared", False))
+        for scope in ("*", "all"):
+            self.assertEqual([hit["ref"] for hit in self.tool("memory_search", {**query, "library": scope})],
+                             [hit["ref"] for hit in hits])
+        self.assertEqual([hit["ref"] for hit in self.tool("memory_search", {**query, "library": "personal"})],
+                         [personal_ref])
 
         ro_hits = self.tool("memory_search", {"query": "核对", "library": "team-ro"})
         self.assertEqual((ro_hits[0]["source_library"], ro_hits[0]["trust"], ro_hits[0]["read_only"]),
                          ("team-ro", "shared", True))
+        self.assertIn(ro_hits[0]["ref"], {hit["ref"] for hit in self.tool("memory_search", {"query": "核对"})})
         content = self.tool("memory_read", {"path": "team-ro:methods/release-check.md"})["content"]
         self.assertIn("核对版本号", content)
 
