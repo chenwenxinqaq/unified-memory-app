@@ -2404,7 +2404,7 @@ def build_libraries_map(primary_root, also_root=None, home=None, issues=None, as
 def main():
     global DESKTOP, PAGE_TEMPLATE
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--memory-root", type=Path, default=data_root())
+    parser.add_argument("--memory-root", type=Path, help="记忆库目录，默认读取 UNIFIED_MEMORY_ROOT 或 ~/UnifiedMemory")
     parser.add_argument("--also-root", type=Path, help="同一页面可切换到的本机记忆库")
     parser.add_argument("--port", type=int, default=8765, help="端口，0 表示自动选择")
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)

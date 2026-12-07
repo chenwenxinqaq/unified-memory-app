@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_log  # noqa: E402
 import handoff  # noqa: E402
-from library_paths import global_state_dir, resolve_libraries  # noqa: E402
+from library_paths import data_root, global_state_dir, resolve_libraries  # noqa: E402
 
 NUDGE_MARKER = "【记忆沉淀检查】"
 CHECKPOINT_MARKER = "【阶段记忆提醒】"
@@ -404,7 +404,7 @@ def handle(event, payload, memory_root, client="cursor"):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("event")
-    parser.add_argument("--memory-root", default=os.environ.get("UNIFIED_MEMORY_ROOT", ""))
+    parser.add_argument("--memory-root", help="Memory root (defaults to UNIFIED_MEMORY_ROOT or ~/UnifiedMemory).")
     parser.add_argument("--client", default="")
     args = parser.parse_args(argv)
     try:
@@ -413,7 +413,7 @@ def main(argv=None):
         result = handle(
             args.event,
             payload if isinstance(payload, dict) else {},
-            args.memory_root,
+            data_root(args.memory_root),
             client=args.client or (
                 "gemini" if args.event in {"BeforeAgent", "AfterTool", "AfterAgent"} else
                 "cursor" if args.event in {"sessionStart", "beforeSubmitPrompt", "stop"} else "codex"

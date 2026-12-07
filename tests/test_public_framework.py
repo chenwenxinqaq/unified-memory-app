@@ -654,16 +654,22 @@ class PublicFrameworkTests(unittest.TestCase):
         self.cli("init", root=self.other)
         self.tool("memory_upsert", dict(layer="L1", name="web-demo", title="界面专用样本",
                                        description="测试", body="示例正文"), self.other)
-        command = [sys.executable, str(CODE / "manager/manager.py"), "--port", "0",
-                   "--memory-root", str(self.other)]
-        with subprocess.Popen(command, env=self.environment(), stdout=subprocess.PIPE, text=True) as process:
-            try:
-                address = process.stdout.readline().strip()
-                for query, expected in (("", "界面专用样本"), ("?tab=skills&skill=unified-memory", "memory_upsert")):
-                    with urlopen(address + query, timeout=5) as response:
-                        self.assertIn(expected, response.read().decode())
-            finally:
-                process.terminate()
+        command = [sys.executable, str(CODE / "manager/manager.py"), "--port", "0"]
+        for options, env in (
+            (["--memory-root", str(self.other)], self.environment()),
+            (["--desktop"], self.environment(self.other)),
+        ):
+            with self.subTest(options=options):
+                with subprocess.Popen(command + options, env=env, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, text=True) as process:
+                    try:
+                        address = process.stdout.readline().strip()
+                        for query, expected in (("", "界面专用样本"),
+                                                ("?tab=skills&skill=unified-memory", "memory_upsert")):
+                            with urlopen(address + query, timeout=5) as response:
+                                self.assertIn(expected, response.read().decode())
+                    finally:
+                        process.terminate()
 
     def test_external_state_trash_backup_and_rebuild_index(self):
         # Writes must keep the memory folder free of runtime .state/ files and preserve overwritten content in local trash.
@@ -1046,6 +1052,56 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertIn(str(launcher), changed)
         self.assertIn("unified-memory", initialize(str(launcher)).stdout)
         self.assertEqual(self.cli("install-shims")["changed"], [])  # idempotent
+
+    def test_memory_root_environment_overrides_managed_client_paths(self):
+        default_root = self.home / "UnifiedMemory"
+        override_root = self.home / "alternate library"
+        default_env = self.environment()
+        del default_env["UNIFIED_MEMORY_ROOT"]
+        override_env = {**default_env, "UNIFIED_MEMORY_ROOT": "~/alternate library"}
+        mcp_request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": "memory_libraries", "arguments": {}}}) + "\n"
+
+        def run(command, env, payload=""):
+            return json.loads(subprocess.check_output(command, input=payload, env=env, cwd=self.home, text=True))
+
+        def primary_path(result):
+            libraries = json.loads(result["result"]["content"][0]["text"])
+            return libraries[0]["path"]
+
+        cli = [sys.executable, str(CODE / "scripts/memoryctl.py")]
+        mcp = [sys.executable, str(CODE / "mcp/server.py")]
+        for env, root, title in ((default_env, default_root, "默认路径样本"), (override_env, override_root, "覆盖路径样本")):
+            with self.subTest(root=root):
+                self.assertEqual(run(cli + ["init"], env)["memory_root"], str(root.resolve()))
+                self.assertEqual(primary_path(run(mcp, env, mcp_request)), str(root.resolve()))
+                self.tool("memory_upsert", dict(layer="L1", name="path-example", title=title,
+                                               description="根目录测试", body="内容"), root=root)
+
+        self.tool("memory_upsert", dict(layer="L1", name="path-example", title="接入路径样本",
+                                       description="根目录测试", body="内容"))
+        (self.home / ".codex").mkdir()
+        self.cli("connect", "codex")
+        codex_config = self.home / ".codex/config.toml"
+        config = codex_config.read_text(encoding="utf-8")
+        env_vars = 'env_vars = ["UNIFIED_MEMORY_ROOT"]'
+        self.assertIn(env_vars, config)
+        codex_config.write_text(config.replace(env_vars + "\n", ""), encoding="utf-8")
+        self.cli("connect", "codex")
+        self.assertIn(env_vars, codex_config.read_text(encoding="utf-8"))
+        custom_env_vars = 'env_vars = ["MY_SETTING", "UNIFIED_MEMORY_ROOT"]'
+        codex_config.write_text(config.replace(env_vars, custom_env_vars), encoding="utf-8")
+        self.cli("connect", "codex", root=override_root)
+        self.assertIn(custom_env_vars, codex_config.read_text(encoding="utf-8"))
+        saved_args = ["--memory-root", str(self.library)]
+        self.assertEqual(primary_path(run([str(self.launcher_path()), *saved_args], default_env, mcp_request)),
+                         str(self.library.resolve()))
+        self.assertEqual(primary_path(run([str(self.launcher_path()), *saved_args], override_env, mcp_request)),
+                         str(override_root.resolve()))
+        hook = [str(self.launcher_path("umem-hook")), "sessionStart"]
+        self.assertIn("默认路径样本", run(hook, default_env)["additional_context"])
+        self.assertIn("接入路径样本", run(hook + saved_args, default_env)["additional_context"])
+        self.assertIn("覆盖路径样本", run(hook + saved_args, override_env)["additional_context"])
 
     def test_desktop_mode_pages_lifecycle_and_launchers(self):
         self.tool("memory_upsert", dict(layer="L3", name="desk", title="桌面样本", description="桌面描述", body="正文"))

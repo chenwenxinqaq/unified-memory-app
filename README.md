@@ -47,7 +47,11 @@ cd unified-memory-cli
 
 客户端的 MCP 与 Hook 配置不会直接指向源码目录或 `.app` 包内部，而是指向固定启动器 `~/Library/Application Support/Unified Memory/bin/`（Linux 为 `~/.local/share/unified-memory/bin/`）下的 `umem-mcp`、`umem-hook`、`umem`。启动器由 `memoryctl connect`、桌面版每次启动或 `memoryctl install-shims` 自动刷新；应用被移动或升级后，若记录的运行时已消失，启动器会回退到 `~/Applications`、`/Applications` 里的应用包，仍找不到则明确报错而不是静默失效。旧版直接写入 python 与 `server.py` 路径的配置会被识别为「待同步」，点「同步」即可迁移。
 
-两个入口默认读取 `~/UnifiedMemory`。桌面窗口单独分配回环端口，原有的 8765 网页可以继续使用。已有 CLI 源码安装的用户，可在 macOS 的 `~/Library/Application Support/Unified Memory/backend.json` 配置 `framework` 和 `python` 两个绝对路径，让应用沿用同一份已升级的源码和解释器；新安装默认使用包内运行时。
+CLI、桌面版、Web 管理器以及 MCP 和 Hook 均可通过进程环境变量 `UNIFIED_MEMORY_ROOT` 指定个人记忆库目录，默认使用 `~/UnifiedMemory`。请使用绝对路径，并在启动应用或客户端前设置该变量。从终端执行的 `export` 只影响从该终端启动的进程。
+
+客户端通过稳定启动器运行 MCP 和 Hook 时，环境变量优先于接入时保存的路径。去掉变量后，客户端会继续使用接入时保存的目录。要让接入规则和本地技能链接也指向新库，可用相同环境重新同步客户端。Codex 接入会配置 MCP 转发 `UNIFIED_MEMORY_ROOT`，如果已自定义 `env_vars`，请确保其中包含该变量名。
+
+桌面窗口单独分配回环端口，原有的 8765 网页可以继续使用。已有 CLI 源码安装的用户，可在 macOS 的 `~/Library/Application Support/Unified Memory/backend.json` 配置 `framework` 和 `python` 两个绝对路径，让应用沿用同一份已升级的源码和解释器；新安装默认使用包内运行时。
 
 ### 本地构建
 
@@ -69,7 +73,7 @@ cd unified-memory-cli
 
 ## 从空库开始
 
-在源码目录运行。默认数据位置为 `~/UnifiedMemory`，也可以预先设置 `UNIFIED_MEMORY_ROOT` 指向仓库之外的目录。命令行和管理页需要使用相同的环境变量。
+在源码目录运行。使用默认目录时可以省略 `export`。要使用自定义目录，先将 `UNIFIED_MEMORY_ROOT` 指向仓库之外的路径。
 
 ```sh
 export UNIFIED_MEMORY_ROOT="$HOME/my-private-memory"

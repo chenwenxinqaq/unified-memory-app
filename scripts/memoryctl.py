@@ -75,6 +75,13 @@ def render_shim(rel_script):
     usual install locations so configured clients keep working until the app regenerates the shim.
     """
     py, framework = shlex.quote(resolve_python_cmd()), shlex.quote(str(FRAMEWORK_ROOT))
+    root_override = ""
+    if rel_script in (SHIM_TARGETS["umem-mcp"], SHIM_TARGETS["umem-hook"]):
+        root_override = """# A runtime override takes precedence over the path saved when connecting a client.
+if [ -n "${UNIFIED_MEMORY_ROOT:-}" ]; then
+  set -- "$@" "--memory-root=$UNIFIED_MEMORY_ROOT"
+fi
+"""
     return f"""#!/bin/sh
 # Managed by Unified Memory; regenerated whenever the app or memoryctl runs. Do not edit.
 PY={py}
@@ -96,7 +103,7 @@ if [ ! -x "$PY" ] || [ ! -f "$FW/{rel_script}" ]; then
   echo "Unified Memory runtime not found. Open the Unified Memory app once, or run: memoryctl connect all" >&2
   exit 127
 fi
-exec "$PY" -B "$FW/{rel_script}" "$@"
+{root_override}exec "$PY" -B "$FW/{rel_script}" "$@"
 """
 
 
@@ -153,7 +160,7 @@ if not index_start:
 MANAGED_MD_BODY = f"""{MD_START}
 ## 统一本地记忆
 
-当前用户的权威记忆库位于 `{MEMORY_ROOT}`。所有记忆读写都使用这个目录。客户端默认记忆目录不用于本库。MCP 不可用时，可运行 `UNIFIED_MEMORY_ROOT={shlex.quote(str(MEMORY_ROOT))} {shlex.quote(str(shim_path("umem")))} doctor` 检查接入状态，并按 `{MEMORY_ROOT}/MEMORY.md` 的 §0 手工维护正文与索引。
+记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。优先使用 Unified Memory 的 MCP 工具读写。MCP 不可用时，可运行 `UNIFIED_MEMORY_ROOT=${{UNIFIED_MEMORY_ROOT:-{shlex.quote(str(MEMORY_ROOT))}}} {shlex.quote(str(shim_path("umem")))} doctor` 检查接入状态，并按实际记忆库目录下的 `MEMORY.md` §0 手工维护正文与索引。
 
 {WRITING_POLICY.rstrip()}
 {MD_END}"""
@@ -425,6 +432,7 @@ TOML_MCP_PARENT_RE = re.compile(r"^\s*\[\s*mcp_servers\s*\]\s*(?:#.*)?$")
 TOML_TOP_DOTTED_RE = re.compile(rf"^\s*mcp_servers\s*\.\s*{_TOML_KEY}\s*[.=]")
 TOML_PARENT_KEY_RE = re.compile(rf"^\s*{_TOML_KEY}\s*[.=]")
 TOML_ASSIGN_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
+TOML_ENV_VARS_RE = re.compile(r"""^\s*(?:env_vars|"env_vars"|'env_vars')\s*=""", re.MULTILINE)
 
 
 def without_toml_markers(text):
@@ -526,7 +534,7 @@ def updated_toml_main(main_text, command, args):
         extra.append(line)
     while extra and not extra[-1].strip():
         extra.pop()
-    head = desired_toml_block(command, args)
+    head = desired_toml_block(command, args, configure_env=not TOML_ENV_VARS_RE.search(main_text))
     return head + ("\n" + "\n".join(extra) if extra else "")
 
 
@@ -942,7 +950,7 @@ def desired_json_mcp(spec):
     return entry
 
 
-def desired_toml_block(command=None, args=None):
+def desired_toml_block(command=None, args=None, *, configure_env=True):
     """Build Codex's [mcp_servers.unified_memory] table.
 
     No wrapper comments: Codex inserts its own tables before a trailing comment
@@ -951,7 +959,10 @@ def desired_toml_block(command=None, args=None):
     if command is None:
         command, args = desired_mcp_args()
     args_json = json.dumps(args, ensure_ascii=False)
-    return f"{TOML_SECTION_HEADER}\ncommand = {json.dumps(command)}\nargs = {args_json}"
+    lines = [TOML_SECTION_HEADER, f"command = {json.dumps(command)}", f"args = {args_json}"]
+    if configure_env:
+        lines.append('env_vars = ["UNIFIED_MEMORY_ROOT"]')
+    return "\n".join(lines)
 
 
 def desired_agy_plugin_files():
@@ -1540,13 +1551,13 @@ def inspect_agent(agent_id, spec):
                 mcp_state = "drifted"
                 issues.append(loc["error"])
             else:
-                cmd, args = parse_toml_mcp_section(toml_range_text(loc, loc["main"]))
-                if cmd == exp_cmd and args == exp_args:
+                main_text = toml_range_text(loc, loc["main"])
+                cmd, args = parse_toml_mcp_section(main_text)
+                if cmd == exp_cmd and args == exp_args and TOML_ENV_VARS_RE.search(main_text):
                     mcp_state = "managed"
                 else:
                     mcp_state = "drifted"
-                    if cmd != exp_cmd or args != exp_args:
-                        issues.append("Codex [mcp_servers.unified_memory] drifted")
+                    issues.append("Codex [mcp_servers.unified_memory] drifted")
                 if restore_legacy_codex_memories(text, restore) != text:
                     mcp_state = "drifted"
                     issues.append("此版本可恢复此前接入时被关闭的 Codex 记忆设置，请点「同步」。")
@@ -2110,7 +2121,7 @@ def connect_agent(agent_id, spec, dry_run=False):
                 if "toml_had_previous" not in restore and cur_cmd and not is_our_mcp_entry(cur_cmd, cur_args):
                     restore["toml_had_previous"] = True
                     restore["previous_toml_section"] = main_text.rstrip("\n")
-                if cur_cmd != exp_cmd or cur_args != exp_args:
+                if cur_cmd != exp_cmd or cur_args != exp_args or not TOML_ENV_VARS_RE.search(main_text):
                     toml_text = replace_toml_main(loc, updated_toml_main(main_text, exp_cmd, exp_args))
                     changes.append(f"updated {TOML_SECTION_HEADER} in {mcp_path}")
             if toml_text != orig_toml:

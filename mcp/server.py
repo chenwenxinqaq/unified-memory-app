@@ -36,7 +36,6 @@ import secret_guard
 import sync_git
 from async_sync import AsyncSyncScheduler
 
-DEFAULT_ROOT = data_root()
 LAYER_DIRS = {
     "L0": "constraints",
     "L1": "methods",
@@ -3275,7 +3274,7 @@ def serve_stdio(store):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--memory-root", type=Path, default=DEFAULT_ROOT, help="Path to unified memory root.")
+    parser.add_argument("--memory-root", type=Path, help="Memory root (defaults to UNIFIED_MEMORY_ROOT or ~/UnifiedMemory).")
     args = parser.parse_args()
     store = WorkspaceStore(args.memory_root)
     serve_stdio(store)
