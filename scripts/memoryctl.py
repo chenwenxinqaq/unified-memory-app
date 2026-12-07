@@ -19,6 +19,7 @@ import time
 
 from library_paths import (
     ALL_LAYERS,
+    config_base_dir,
     DEFAULT_SHARED_LAYERS,
     FRAMEWORK_ROOT,
     data_root,
@@ -130,10 +131,12 @@ CURSOR_HOOK_SCRIPT = FRAMEWORK_ROOT / "scripts" / "cursor_hook.py"
 CURSOR_HOOK_MARKERS = ("umem-hook", "cursor_hook.py")  # second marker migrates legacy entries
 CURSOR_HOOK_EVENTS = ("sessionStart", "beforeSubmitPrompt", "stop")
 NESTED_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
+GEMINI_HOOK_EVENTS = ("SessionStart", "BeforeAgent", "AfterTool", "AfterAgent")
 SKILLS_DIR = MEMORY_ROOT / "skills"
 
 MD_START = "<!-- unified-memory:managed:start -->"
 MD_END = "<!-- unified-memory:managed:end -->"
+GEMINI_MD_OWNER = "<!-- unified-memory:client:gemini -->"
 TOML_START = "# BEGIN unified-memory managed"
 TOML_END = "# END unified-memory managed"
 TOML_SECTION_HEADER = "[mcp_servers.unified_memory]"
@@ -161,6 +164,14 @@ trigger: always_on
 
 {MANAGED_MD_BODY}
 """
+
+
+def desired_agent_instructions(agent_id):
+    if agent_id == "gemini":
+        # Antigravity's legacy migration also used GEMINI.md. Ownership must
+        # survive a lost restore record, so keep it in the managed block itself.
+        return MANAGED_MD_BODY.replace(MD_START, MD_START + "\n" + GEMINI_MD_OWNER, 1)
+    return MANAGED_MD_BODY
 
 
 def initialize_library(target_root=None, shared=False):
@@ -638,11 +649,38 @@ def _agent_mcp_path(agent_id, spec, restore):
     return spec["mcp_path"]
 
 
+def gemini_instructions_path(settings_path, data=None):
+    """Honor Gemini's context.fileName without changing it or accepting traversal."""
+    data = read_json_mcp(settings_path) if data is None else data
+    context = data.get("context", {})
+    if not isinstance(context, dict):
+        raise ValueError(f"Gemini CLI context 必须是 JSON 对象，请检查 {settings_path}")
+    names = context.get("fileName", "GEMINI.md")
+    names = [names] if isinstance(names, str) else names
+    if not isinstance(names, list) or not names:
+        raise ValueError(f"Gemini CLI context.fileName 需要至少一个安全文件名，请检查 {settings_path}")
+    for name in names:
+        if not isinstance(name, str) or not name or name in {".", ".."} \
+                or "/" in name or "\\" in name or "\0" in name:
+            raise ValueError(f"Gemini CLI context.fileName 必须是相对文件名，不能包含路径，请检查 {settings_path}")
+    path = settings_path.parent / ("GEMINI.md" if "GEMINI.md" in names else names[0])
+    if path.name.casefold() == "settings.json" or path.resolve() == settings_path.resolve() \
+            or (path.is_file() and settings_path.is_file() and path.samefile(settings_path)):
+        raise ValueError(f"Gemini CLI 指令文件不能与 settings.json 重合，请检查 {settings_path}")
+    return path
+
+
 def agent_specs(home=None):
     """Return per-agent paths and detection rules."""
     use_env = home is None
     home = home or Path.home()
     dsh_home = Path(os.environ.get("DSH_HOME") or home / ".dsh").expanduser()
+    gemini_settings = home / ".gemini" / "settings.json"
+    try:
+        gemini_instructions = gemini_instructions_path(gemini_settings)
+    except (ValueError, OSError):
+        # Listing clients must remain available to repair a malformed config.
+        gemini_instructions = home / ".gemini" / "GEMINI.md"
     claude_desktop_mcp = _claude_desktop_config_path(home, use_env=use_env)
     claude_desktop_detect = [claude_desktop_mcp.parent]
     if sys.platform == "darwin":
@@ -706,6 +744,23 @@ def agent_specs(home=None):
             "mcp_path": home / ".workbuddy" / "mcp.json",
             "mcp_env": {"UNIFIED_MEMORY_CLIENT": "WorkBuddy"},
             "mcp_key": "unified_memory",
+        },
+        "gemini": {
+            "name": "Gemini CLI",
+            "mode": "gemini",
+            # Antigravity alone creates ~/.gemini; that is not a CLI install.
+            "detect_paths": [
+                gemini_settings, gemini_instructions, home / ".gemini" / "skills",
+                home / ".local" / "bin" / "gemini",
+            ],
+            "instructions": gemini_instructions,
+            "mcp_type": "json",
+            "mcp_path": gemini_settings,
+            "mcp_env": {"UNIFIED_MEMORY_CLIENT": "Gemini CLI"},
+            "mcp_key": "unified-memory",
+            "skills_dir": home / ".gemini" / "skills",
+            "hooks_path": gemini_settings,
+            "hooks_style": "nested",
         },
         "antigravity": {
             "name": "Antigravity",
@@ -975,6 +1030,7 @@ def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
     enabled_folders, disabled_folders = desired_skill_entries()
     target_skills_dir.mkdir(parents=True, exist_ok=True)
     backed_up = set(restore.get("backed_up_skills", []))
+    managed = set(restore.get("managed_skills", [])) | set(enabled_folders)
     backup_root = SKILL_BACKUP_DIR / agent_id
 
     for slug in enabled_folders:
@@ -993,10 +1049,7 @@ def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
             backup_dest = backup_root / slug
             backup_dest.parent.mkdir(parents=True, exist_ok=True)
             if backup_dest.exists() or backup_dest.is_symlink():
-                if backup_dest.is_dir() and not backup_dest.is_symlink():
-                    shutil.rmtree(backup_dest)
-                else:
-                    backup_dest.unlink()
+                raise RuntimeError(f"技能备份已存在，已停止覆盖：{backup_dest}。请先核对或恢复旧备份。")
             shutil.move(str(dest), str(backup_dest))
             backed_up.add(slug)
             changes.append(f"backed up standalone skill {dest} -> {backup_dest}")
@@ -1011,12 +1064,20 @@ def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
             changes.append(f"unlinked disabled skill {dest}")
 
     restore["backed_up_skills"] = sorted(backed_up)
+    restore["managed_skills"] = sorted(managed)
 
 
 def restore_skills_dir(agent_id, target_skills_dir, restore, changes):
     """Remove hub symlinks and restore any backed-up standalone skills."""
     enabled, disabled = desired_skill_entries()
-    all_hub_names = enabled + disabled
+    # A skill can be removed from the hub while a client is connected. Its
+    # broken managed symlink must still be removed before restoring an original.
+    all_hub_names = sorted(
+        set(enabled + disabled)
+        | set(restore.get("managed_skills", []))
+        | set(restore.get("backed_up_skills", []))
+        | set(restore.get("previous_skill_symlinks", {}))
+    )
     if target_skills_dir.is_dir():
         for slug in all_hub_names:
             src = SKILLS_DIR / slug
@@ -1151,9 +1212,10 @@ def desired_cursor_hooks():
 
 
 def desired_nested_hooks(agent_id):
-    """Return {event: command-hook-entry} for Claude Code / Codex nested hook configs."""
+    """Return native command hooks (Gemini timeouts are milliseconds, not seconds)."""
     entries = {}
-    for event in NESTED_HOOK_EVENTS:
+    events = GEMINI_HOOK_EVENTS if agent_id == "gemini" else NESTED_HOOK_EVENTS
+    for event in events:
         command = " ".join(
             shlex.quote(part)
             for part in [
@@ -1165,7 +1227,9 @@ def desired_nested_hooks(agent_id):
                 str(MEMORY_ROOT),
             ]
         )
-        entries[event] = {"type": "command", "command": command, "timeout": 10}
+        entries[event] = {"type": "command", "command": command, "timeout": 10000 if agent_id == "gemini" else 10}
+        if agent_id == "gemini":
+            entries[event]["name"] = f"unified-memory-{event}"
     return entries
 
 
@@ -1174,14 +1238,15 @@ def _is_our_hook(entry):
     return any(marker in command for marker in CURSOR_HOOK_MARKERS)
 
 
-def _strip_our_nested_hooks(groups):
+def _strip_our_nested_hooks(groups, predicate=None):
     """Remove our managed hook entries from nested matcher groups, preserving unrelated hooks."""
     kept_groups = []
     removed = False
+    predicate = predicate or _is_our_hook
     for group in groups or []:
         if isinstance(group, dict) and isinstance(group.get("hooks"), list):
             orig = group["hooks"]
-            kept = [h for h in orig if not _is_our_hook(h)]
+            kept = [h for h in orig if not predicate(h)]
             if len(kept) != len(orig):
                 removed = True
                 if not kept and set(group.keys()) == {"hooks"}:
@@ -1229,6 +1294,8 @@ def inspect_nested_hooks(agent_id, spec):
         return "missing", []
     try:
         data = _read_json_object(hooks_path, f"{spec['name']} hooks 配置")
+        if agent_id == "gemini":
+            _validate_gemini_settings(data, hooks_path)
     except ValueError as exc:
         return "drifted", [str(exc)]
     hooks = data.get("hooks")
@@ -1242,7 +1309,8 @@ def inspect_nested_hooks(agent_id, spec):
         ours = []
         for group in hooks.get(event) or []:
             if isinstance(group, dict) and isinstance(group.get("hooks"), list):
-                ours.extend(h for h in group["hooks"] if _is_our_hook(h))
+                predicate = _is_our_gemini_hook if agent_id == "gemini" else _is_our_hook
+                ours.extend(h for h in group["hooks"] if predicate(h))
         if ours:
             found += 1
             if len(ours) == 1 and ours[0] == want:
@@ -1250,6 +1318,8 @@ def inspect_nested_hooks(agent_id, spec):
     if found == 0:
         return "missing", []
     if exact == len(desired):
+        if agent_id == "gemini" and data.get("hooksConfig", {}).get("enabled") is False:
+            return "disabled", ["Gemini CLI hooksConfig.enabled=false；保留用户的禁用设置。"]
         return "managed", []
     return "drifted", [f"{spec['name']} hooks differ from current script path/args (re-sync to fix)"]
 
@@ -1393,6 +1463,12 @@ def inspect_agent(agent_id, spec):
         restore = {}
         issues.append(str(exc))
     inst_path = spec.get("instructions")
+    if agent_id == "gemini" and restore.get("instructions_path"):
+        saved_path = Path(restore["instructions_path"])
+        if saved_path.parent == spec["mcp_path"].parent:
+            if saved_path != inst_path:
+                issues.append("Gemini CLI context.fileName 已更改；请先断开旧接入，再接入新文件。")
+            inst_path = saved_path
     if inst_path is None:
         inst_state = None
     elif inst_path.is_symlink():
@@ -1412,7 +1488,7 @@ def inspect_agent(agent_id, spec):
             inst_state = "unmanaged"
         else:
             block = parsed[1]
-            expected_hash = sha256_text(MANAGED_MD_BODY)
+            expected_hash = sha256_text(desired_agent_instructions(agent_id))
             saved_hash = restore.get("instructions_block_hash")
             if sha256_text(block) == expected_hash:
                 inst_state = "managed"
@@ -1443,7 +1519,8 @@ def inspect_agent(agent_id, spec):
             else:
                 if current is None:
                     mcp_state = "unmanaged"
-                elif current == desired_json_mcp(spec):
+                elif (gemini_mcp_matches(current, spec, restore) if agent_id == "gemini"
+                      else current == desired_json_mcp(spec)):
                     mcp_state = "managed"
                 else:
                     mcp_state = "drifted"
@@ -1481,12 +1558,22 @@ def inspect_agent(agent_id, spec):
         components["instructions"] = {"path": str(inst_path), "state": inst_state}
     if "skills_dir" in spec:
         skill_state, linked, total, skill_issues = inspect_skills_dir(spec["skills_dir"])
+        if agent_id == "gemini" and mcp_path.is_file():
+            try:
+                settings = read_json_mcp(mcp_path)
+                if isinstance(settings.get("skills"), dict) and settings["skills"].get("enabled") is False:
+                    skill_state = "disabled"
+                    skill_issues.append("Gemini CLI skills.enabled=false；保留用户的禁用设置。")
+            except (ValueError, OSError):
+                pass
         issues.extend(skill_issues)
         components["skill"] = {"path": str(spec["skills_dir"]), "state": skill_state, "linked": linked, "total": total}
     if "hooks_path" in spec:
         hooks_state, hook_issues = inspect_agent_hooks(agent_id, spec)
         issues.extend(hook_issues)
         components["hooks"] = {"path": str(spec["hooks_path"]), "state": hooks_state}
+    if agent_id == "gemini" and restore.get("instructions_path") and inst_path != spec["instructions"]:
+        components["instructions"]["state"] = "drifted"
 
     states = {component["state"] for component in components.values()}
     if states == {"managed"}:
@@ -1514,7 +1601,11 @@ def _cleanup_legacy_agy_loose_files(spec, changes):
     if gem_md.is_file() and not gem_md.is_symlink():
         txt = gem_md.read_text(encoding="utf-8")
         parsed = extract_managed_md(txt, gem_md)
-        if parsed is not None:
+        gemini_restore = load_restore("gemini")
+        owned_by_gemini = (
+            parsed is not None and GEMINI_MD_OWNER in parsed[1]
+        ) or gemini_restore.get("instructions_path") == str(gem_md)
+        if parsed is not None and not owned_by_gemini:
             cleaned = strip_block(parsed[0], parsed[2])
             if cleaned:
                 atomic_write(gem_md, cleaned)
@@ -1537,6 +1628,377 @@ def _cleanup_legacy_agy_loose_files(spec, changes):
         changes.append(f"removed loose skill symlink {slink}")
 
 
+def _is_our_gemini_hook(entry):
+    return (
+        isinstance(entry, dict)
+        and entry.get("name") in {f"unified-memory-{event}" for event in GEMINI_HOOK_EVENTS}
+        and _is_our_hook(entry)
+    )
+
+
+def _validate_gemini_settings(data, path):
+    """Validate every field we merge before touching any client files."""
+    inst_path = gemini_instructions_path(path, data)
+    home = path.parent.parent
+    other_client_roots = [
+        home / relative for relative in (
+            ".gemini/config", ".gemini/antigravity", ".gemini/antigravity-ide",
+            ".claude", ".codex", ".cursor", ".workbuddy", ".dsh",
+            "Library/Application Support/Claude", "Library/Application Support/Claude-3p",
+        )
+    ]
+    other_client_files = []
+    for agent_id, other in agent_specs(home=home).items():
+        if agent_id == "gemini":
+            continue
+        if "mcp_path" in other:
+            other_client_files.append(_agent_mcp_path(agent_id, other, load_restore(agent_id)))
+        other_client_files.extend(other[key] for key in ("instructions", "hooks_path") if key in other)
+        if "plugin_dir" in other:
+            other_client_files.extend(other["plugin_dir"] / relative for relative in desired_agy_plugin_files())
+    for target in (path.resolve(), inst_path.resolve()):
+        protected_roots = (MEMORY_ROOT, FRAMEWORK_ROOT, STATE_DIR.parent, config_base_dir())
+        if any(target == root or root in target.parents for root in protected_roots):
+            raise ValueError(f"Gemini CLI 配置不能位于权威记忆库、框架或内部状态目录内，已停止修改：{target}")
+        if any(target == root.resolve() or root.resolve() in target.parents for root in other_client_roots):
+            raise ValueError(f"Gemini CLI 配置不能改写其他客户端的目录，已停止修改：{target}")
+        if any(target == other.resolve() or (target.is_file() and other.is_file() and target.samefile(other))
+               for other in other_client_files):
+            raise ValueError(f"Gemini CLI 配置与其他客户端文件重合，已停止修改：{target}")
+    if path.parent.is_symlink():
+        raise ValueError(f"Gemini CLI 主目录是符号链接，已停止修改以免影响其他客户端：{path.parent}")
+    for key in ("mcpServers", "hooks", "hooksConfig", "skills"):
+        if key in data and not isinstance(data[key], dict):
+            raise ValueError(f"Gemini CLI {key} 必须是 JSON 对象，请检查 {path}")
+    entry = data.get("mcpServers", {}).get("unified-memory")
+    if "unified-memory" in data.get("mcpServers", {}) and not isinstance(entry, dict):
+        raise ValueError(f"Gemini CLI 同名 MCP 服务必须是 JSON 对象，请检查 {path}")
+    if isinstance(entry, dict) and "env" in entry and not isinstance(entry["env"], dict):
+        raise ValueError(f"Gemini CLI MCP env 必须是 JSON 对象，请检查 {path}")
+    for event in GEMINI_HOOK_EVENTS:
+        groups = data.get("hooks", {}).get(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f"Gemini CLI hooks.{event} 必须是数组，请检查 {path}")
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get("hooks"), list) \
+                    or any(not isinstance(h, dict) for h in group["hooks"]):
+                raise ValueError(f"Gemini CLI hooks.{event} 的 hooks 必须是对象数组，请检查 {path}")
+            for hook in group["hooks"]:
+                if hook.get("name") in {f"unified-memory-{e}" for e in GEMINI_HOOK_EVENTS} \
+                        and not _is_our_gemini_hook(hook):
+                    raise ValueError(f"Gemini CLI 已有同名的非托管 hook，请先核对 {path}")
+
+
+def gemini_mcp_matches(current, spec, restore=None):
+    if not isinstance(current, dict):
+        return False
+    expected = desired_json_mcp(spec)
+    if current.get("command") != expected["command"] or current.get("args") != expected["args"] \
+            or not isinstance(current.get("env"), dict) \
+            or current["env"].get("UNIFIED_MEMORY_CLIENT") != "Gemini CLI":
+        return False
+    saved = (restore or {}).get("gemini_mcp_hash")
+    return not saved or saved == sha256_text(json.dumps(current, sort_keys=True, ensure_ascii=False))
+
+
+def _gemini_settings_with_integration(data, spec):
+    """Project our owned fields without modifying the caller's snapshot."""
+    data = json.loads(json.dumps(data))
+    servers = data.setdefault("mcpServers", {})
+    entry = dict(servers.get(spec["mcp_key"], {}))
+    entry.update(desired_json_mcp(spec))
+    entry["env"] = {**servers.get(spec["mcp_key"], {}).get("env", {}), **spec["mcp_env"]}
+    servers[spec["mcp_key"]] = entry
+    hooks = data.setdefault("hooks", {})
+    for event, want in desired_nested_hooks("gemini").items():
+        kept, _ = _strip_our_nested_hooks(hooks.get(event, []), _is_our_gemini_hook)
+        hooks[event] = kept + [{"hooks": [want]}]
+    return data
+
+
+def _gemini_file_text(path):
+    if path.is_symlink() and not path.is_file():
+        raise RuntimeError(f"Gemini CLI 配置是失效的符号链接，已停止修改：{path}")
+    if path.exists() and not path.is_file():
+        raise RuntimeError(f"Gemini CLI 配置不是普通文件，已停止修改：{path}")
+    # read_text translates CRLF. Snapshots must preserve original bytes.
+    return path.read_bytes().decode("utf-8") if path.is_file() else None
+
+
+def _write_gemini_file(path, text):
+    """Keep settings symlinks, original permissions and byte-identical files."""
+    if _gemini_file_text(path) == text:
+        return
+    target = path.resolve()
+    mode = target.stat().st_mode & 0o777 if target.is_file() else 0o600
+    if text is None:
+        target.unlink(missing_ok=True)
+    else:
+        atomic_write(target, text)
+        target.chmod(mode)
+
+
+def _gemini_skill_preflight(spec, restore, connecting):
+    directory = spec["skills_dir"]
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise RuntimeError(f"Gemini CLI skills 目录不是独立目录，已停止修改：{directory}")
+    resolved = directory.resolve()
+    if resolved == SKILLS_DIR.resolve() or SKILLS_DIR.resolve() in resolved.parents:
+        raise RuntimeError(f"Gemini CLI skills 不能与权威技能库重合：{directory}")
+    if connecting:
+        enabled, _ = desired_skill_entries()
+        restore["managed_skills"] = sorted(set(restore.get("managed_skills", [])) | set(enabled))
+        pending_moves = []
+        for slug in enabled:
+            dest = directory / slug
+            if is_linked_to_hub(dest, SKILLS_DIR / slug):
+                continue
+            if dest.is_symlink():
+                restore.setdefault("previous_skill_symlinks", {}).setdefault(slug, os.readlink(dest))
+            elif dest.exists():
+                backup = SKILL_BACKUP_DIR / "gemini" / slug
+                if backup.exists() or backup.is_symlink():
+                    raise RuntimeError(f"技能备份已存在，已停止覆盖：{backup}")
+                backed_up = set(restore.get("backed_up_skills", []))
+                backed_up.add(slug)
+                restore["backed_up_skills"] = sorted(backed_up)
+                pending_moves.append(slug)
+        restore["gemini_pending_skill_moves"] = pending_moves
+    else:
+        names = set(restore.get("backed_up_skills", [])) | set(restore.get("previous_skill_symlinks", {}))
+        for slug in names:
+            dest = directory / slug
+            if (dest.exists() or dest.is_symlink()) and not is_linked_to_hub(dest, SKILLS_DIR / slug):
+                # During an interrupted first connect the original may not have moved yet.
+                backup = SKILL_BACKUP_DIR / "gemini" / slug
+                if slug in restore.get("gemini_pending_skill_moves", []) \
+                        and not (backup.exists() or backup.is_symlink()):
+                    continue
+                if restore.get("gemini_disconnecting") and slug in restore.get("backed_up_skills", []) \
+                        and not (backup.exists() or backup.is_symlink()):
+                    # An earlier disconnect may have returned this original
+                    # before a later move failed. Do not move/delete it again.
+                    continue
+                if dest.is_symlink() and os.readlink(dest) == restore.get("previous_skill_symlinks", {}).get(slug):
+                    continue
+                raise RuntimeError(f"Gemini CLI 技能已被修改，保留当前文件和备份，请先核对：{dest}")
+
+
+def connect_gemini(spec, restore):
+    """Merge one settings file, with a durable recovery record before any mutation."""
+    settings_path = spec["mcp_path"]
+    original_settings = _gemini_file_text(settings_path)
+    data = read_json_mcp(settings_path)
+    _validate_gemini_settings(data, settings_path)
+    inst_path = gemini_instructions_path(settings_path, data)
+    if restore.get("instructions_path") and restore["instructions_path"] != str(inst_path):
+        raise RuntimeError("Gemini CLI context.fileName 已更改；请先断开旧接入，再接入新文件。")
+    if restore.get("gemini_settings_target") and restore["gemini_settings_target"] != str(settings_path.resolve()):
+        raise RuntimeError("Gemini CLI settings.json 的链接目标已更改，请先核对原备份。")
+    if inst_path.is_symlink():
+        raise RuntimeError(f"Gemini CLI 指令是符号链接，已停止修改：{inst_path}")
+    original_md = _gemini_file_text(inst_path)
+    parsed = extract_managed_md(original_md or "", inst_path)
+    _gemini_skill_preflight(spec, restore, connecting=True)
+
+    restore.setdefault("gemini_original_settings", original_settings)
+    restore.setdefault("gemini_original_instructions", original_md)
+    restore.setdefault("gemini_skills_dir_existed", spec["skills_dir"].exists())
+    restore["instructions_path"] = str(inst_path)
+    restore["gemini_settings_target"] = str(settings_path.resolve())
+    desired_md = desired_agent_instructions("gemini")
+    separator = "\n\n" if original_md else ""
+    new_md = (parsed[0] + desired_md + parsed[2]) if parsed else (original_md or "") + separator + desired_md + "\n"
+    if "gemini_instruction_separator" not in restore:
+        restore["gemini_instruction_separator"] = separator if parsed is None else ""
+    restore["instructions_block_hash"] = sha256_text(desired_md)
+    restore["gemini_instructions_hash"] = sha256_text(new_md)
+
+    data = _gemini_settings_with_integration(data, spec)
+    entry = data["mcpServers"][spec["mcp_key"]]
+    new_settings = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    restore["gemini_settings_hash"] = sha256_text(new_settings)
+    restore["gemini_mcp_hash"] = sha256_text(json.dumps(entry, sort_keys=True, ensure_ascii=False))
+    restore["gemini_pending_settings"] = original_settings
+    restore["gemini_pending_instructions"] = original_md
+    # Includes planned skill moves/symlinks: even an interrupted installation
+    # can be disconnected without destroying an original or an older backup.
+    save_restore("gemini", restore)
+    changes = [f"wrote launcher {p}" for p in ensure_stable_shims()]
+    if new_md != original_md:
+        _write_gemini_file(inst_path, new_md)
+        changes.append(f"configured Gemini CLI instructions in {inst_path}")
+    if new_settings != original_settings:
+        _write_gemini_file(settings_path, new_settings)
+        changes.append(f"configured Gemini CLI MCP and hooks in {settings_path}")
+    sync_skills_into_dir("gemini", spec["skills_dir"], restore, changes)
+    restore.pop("gemini_pending_settings", None)
+    restore.pop("gemini_pending_instructions", None)
+    restore.pop("gemini_pending_skill_moves", None)
+    restore.pop("gemini_disconnecting", None)
+    restore.pop("gemini_disconnected_settings_hash", None)
+    restore.pop("gemini_disconnected_instructions_hash", None)
+    restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
+    save_restore("gemini", restore)
+    return {"id": "gemini", "state": inspect_agent("gemini", spec)["state"],
+            "changes": changes or ["already up to date"]}
+
+
+def disconnect_gemini(spec, restore, force=False):
+    """Validate ownership first; keep unrelated edits and byte-exact originals."""
+    if "gemini_original_settings" not in restore or "gemini_original_instructions" not in restore:
+        # A same-name user MCP entry is not evidence that we own it.
+        return {"id": "gemini", "state": "unmanaged", "changes": ["no recovery record; nothing removed"]}
+    settings_path = spec["mcp_path"]
+    if restore.get("gemini_settings_target") != str(settings_path.resolve()):
+        raise RuntimeError("Gemini CLI settings.json 的链接目标已更改，请先核对原备份。")
+    inst_path = Path(restore["instructions_path"])
+    if inst_path.parent != settings_path.parent or inst_path.is_symlink():
+        raise RuntimeError("Gemini CLI 指令路径已更改，请先核对原备份。")
+    md = _gemini_file_text(inst_path)
+    parsed = extract_managed_md(md or "", inst_path)
+    data = read_json_mcp(settings_path)
+    _validate_gemini_settings(data, settings_path)
+    current_settings = _gemini_file_text(settings_path)
+    original_text = restore["gemini_original_settings"]
+    original_data = json.loads(original_text.lstrip("\ufeff")) if original_text and original_text.lstrip("\ufeff").strip() else {}
+    original_md = restore["gemini_original_instructions"]
+    original_block = extract_managed_md(original_md or "", inst_path)
+    current = data.get("mcpServers", {}).get(spec["mcp_key"])
+    settings_untouched = current_settings == restore["gemini_original_settings"] or (
+        "gemini_pending_settings" in restore and current_settings == restore["gemini_pending_settings"]
+    )
+    md_untouched = md == restore["gemini_original_instructions"] or (
+        "gemini_pending_instructions" in restore and md == restore["gemini_pending_instructions"]
+    )
+    if restore.get("gemini_disconnecting"):
+        # Earlier steps may have restored a previous same-name server/block
+        # before a later file/skill operation failed. Those are originals, not
+        # edits to our installed configuration.
+        settings_untouched = settings_untouched or (
+            "gemini_disconnected_settings_hash" in restore
+            and (sha256_text(current_settings) if current_settings is not None else None)
+            == restore["gemini_disconnected_settings_hash"]
+        )
+        md_untouched = md_untouched or (
+            "gemini_disconnected_instructions_hash" in restore
+            and (sha256_text(md) if md is not None else None) == restore["gemini_disconnected_instructions_hash"]
+        ) or (parsed is not None and original_block is not None and parsed[1] == original_block[1])
+    mcp_returned = restore.get("gemini_disconnecting") and current == original_data.get("mcpServers", {}).get(spec["mcp_key"])
+    if current is not None and not gemini_mcp_matches(current, spec, restore) \
+            and not settings_untouched and not mcp_returned and not force:
+        raise RuntimeError(f"Gemini CLI 同名 MCP 服务已被修改，保留所有配置，请先核对 {settings_path}")
+    if md is not None and sha256_text(md) != restore.get("gemini_instructions_hash") \
+            and (parsed is None or sha256_text(parsed[1]) != restore.get("instructions_block_hash")) \
+            and not md_untouched and not force:
+        raise RuntimeError(f"Gemini CLI 托管指令已被修改，保留所有配置，请先核对 {inst_path}")
+    for event, want in desired_nested_hooks("gemini").items():
+        ours = [h for group in data.get("hooks", {}).get(event, []) for h in group["hooks"]
+                if _is_our_gemini_hook(h)]
+        original_ours = [
+            h for group in original_data.get("hooks", {}).get(event, []) for h in group["hooks"]
+            if _is_our_gemini_hook(h)
+        ]
+        hooks_returned = restore.get("gemini_disconnecting") and ours == original_ours
+        if ours and ours != [want] and not settings_untouched and not hooks_returned and not force:
+            raise RuntimeError(f"Gemini CLI 托管 hooks 已被修改，保留所有配置，请先核对 {settings_path}")
+    _gemini_skill_preflight(spec, restore, connecting=False)
+
+    if current_settings == original_text or data == _gemini_settings_with_integration(original_data, spec):
+        # Compare against a projection of the *first* snapshot, not the most
+        # recently generated file (which may include new user-owned content).
+        new_settings = original_text
+    else:
+        servers = data.get("mcpServers", {})
+        if current is not None:
+            if spec["mcp_key"] in original_data.get("mcpServers", {}):
+                servers[spec["mcp_key"]] = original_data["mcpServers"][spec["mcp_key"]]
+            else:
+                servers.pop(spec["mcp_key"], None)
+        if not servers and "mcpServers" not in original_data:
+            data.pop("mcpServers", None)
+        hooks = data.get("hooks", {})
+        for event in GEMINI_HOOK_EVENTS:
+            if event not in hooks:
+                continue
+            kept, removed = _strip_our_nested_hooks(hooks[event], _is_our_gemini_hook)
+            if removed:
+                original_groups = original_data.get("hooks", {}).get(event, [])
+                original_kept, _ = _strip_our_nested_hooks(original_groups, _is_our_gemini_hook)
+                if kept == original_kept:
+                    # Preserve original matcher/sequential grouping when the
+                    # user edited only other events or unrelated settings.
+                    if event in original_data.get("hooks", {}):
+                        hooks[event] = original_groups
+                    else:
+                        hooks.pop(event, None)
+                    continue
+                # Restore pre-existing named hooks too, without duplicating
+                # unrelated hooks or overwriting ones added while connected.
+                for group in original_data.get("hooks", {}).get(event, []):
+                    original_ours = [h for h in group["hooks"] if _is_our_gemini_hook(h)]
+                    if original_ours:
+                        kept.append({**group, "hooks": original_ours})
+                if kept or event in original_data.get("hooks", {}):
+                    hooks[event] = kept
+                else:
+                    hooks.pop(event, None)
+        if not hooks and "hooks" not in original_data:
+            data.pop("hooks", None)
+        # A reconnect may have incorporated new, unrelated user settings into
+        # the generated file. Its whole-file hash is not an ownership boundary.
+        # Restore exact bytes only when removing our parts recreates the
+        # original data, otherwise keep every unrelated addition/edit.
+        if data == original_data:
+            new_settings = original_text
+        else:
+            new_settings = (json.dumps(data, ensure_ascii=False, indent=2) + "\n") if data or original_text is not None else None
+
+    if md is None or md == original_md:
+        new_md = original_md
+    elif parsed:
+        if original_block:
+            new_md = parsed[0] + original_block[1] + parsed[2]
+        else:
+            before, after = parsed[0], parsed[2]
+            separator = restore.get("gemini_instruction_separator", "")
+            if separator and before.endswith(separator):
+                before = before[:-len(separator)]
+            if after.startswith("\n"):
+                after = after[1:]
+            new_md = before + after
+            if not new_md and original_md is None:
+                new_md = None
+    else:
+        new_md = original_md if force else md
+    # All expected errors have been checked before removing any component.
+    # Persist the phase before returning originals so a partially completed
+    # disconnect can be retried, including after a crash between skill moves.
+    restore["gemini_disconnecting"] = True
+    restore["gemini_disconnected_settings_hash"] = sha256_text(new_settings) if new_settings is not None else None
+    restore["gemini_disconnected_instructions_hash"] = sha256_text(new_md) if new_md is not None else None
+    save_restore("gemini", restore)
+    _write_gemini_file(settings_path, new_settings)
+    _write_gemini_file(inst_path, new_md)
+    changes = [f"removed Gemini CLI integration from {settings_path} and {inst_path}"]
+    restore_skills_dir("gemini", spec["skills_dir"], restore, changes)
+    remaining = [
+        slug for slug in restore.get("backed_up_skills", [])
+        if (SKILL_BACKUP_DIR / "gemini" / slug).exists() or (SKILL_BACKUP_DIR / "gemini" / slug).is_symlink()
+    ]
+    unrestored_links = [
+        slug for slug, target in restore.get("previous_skill_symlinks", {}).items()
+        if not (spec["skills_dir"] / slug).is_symlink() or os.readlink(spec["skills_dir"] / slug) != target
+    ]
+    if remaining or unrestored_links:
+        raise RuntimeError("Gemini CLI 技能原件尚未全部还原；已保留恢复记录和备份，请先核对。")
+    if not restore.get("gemini_skills_dir_existed") and spec["skills_dir"].is_dir() \
+            and not any(spec["skills_dir"].iterdir()):
+        spec["skills_dir"].rmdir()
+    (RESTORE_DIR / "gemini.json").unlink(missing_ok=True)
+    return {"id": "gemini", "state": "unmanaged", "changes": changes}
+
+
 def connect_agent(agent_id, spec, dry_run=False):
     """Connect one agent safely with marker-block, MCP merge, and unified skills sync."""
     if dry_run:
@@ -1547,6 +2009,8 @@ def connect_agent(agent_id, spec, dry_run=False):
 
     with integration_lock():
         restore = load_restore(agent_id)
+        if agent_id == "gemini":
+            return connect_gemini(spec, restore)
         for changed in ensure_stable_shims():
             changes.append(f"wrote launcher {changed}")
         if spec.get("mode") == "dsh_patch":
@@ -1674,6 +2138,8 @@ def disconnect_agent(agent_id, spec, force=False):
 
     with integration_lock():
         restore = load_restore(agent_id)
+        if agent_id == "gemini":
+            return disconnect_gemini(spec, restore, force=force)
         if spec.get("mode") == "dsh_patch":
             path = spec["mcp_path"]
             if edit_dsh_patch(path, connect=False, force=force, created=restore.get("dsh_patch_created", False)):

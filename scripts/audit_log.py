@@ -123,8 +123,10 @@ def normalize_client(name):
         return "Claude Desktop"
     if "claude" in low:
         return "Claude Code"
-    if "gemini" in low or "antigravity" in low or "agy" in low:
+    if "antigravity" in low or "agy" in low:
         return "Antigravity"
+    if "gemini" in low:
+        return "Gemini CLI"
     return raw[:40]
 
 

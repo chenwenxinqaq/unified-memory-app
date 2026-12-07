@@ -69,6 +69,24 @@ class ActivityRoutingTests(unittest.TestCase):
         self.assertEqual(audit_log.normalize_client("Claude"), "Claude Code")
         self.assertEqual(audit_log.normalize_client("workbuddy"), "WorkBuddy")
 
+    def test_normalize_client_distinguishes_gemini_cli_from_antigravity(self):
+        for name in ("gemini", "gemini-cli", "Gemini CLI", "Google Gemini CLI/0.35.0"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Gemini CLI")
+        for name in ("antigravity", "Antigravity IDE", "Gemini Antigravity", "agy", "agy/gemini"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Antigravity")
+
+    def test_activity_summary_keeps_gemini_and_antigravity_separate(self):
+        self.record(tool="memory_search", client=audit_log.normalize_client("gemini-cli"),
+                    query="synthetic gemini note", hits=1)
+        self.record(tool="memory_read", client=audit_log.normalize_client("Gemini Antigravity"),
+                    ref="methods/synthetic.md")
+        clients = {item["client"]: item for item in audit_log.summarize(home=self.home)["clients"]}
+        self.assertEqual(set(clients), {"Gemini CLI", "Antigravity"})
+        self.assertEqual(clients["Gemini CLI"]["calls_7d"], 1)
+        self.assertEqual(clients["Antigravity"]["calls_7d"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

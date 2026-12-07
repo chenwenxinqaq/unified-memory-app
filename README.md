@@ -1,6 +1,6 @@
 # Unified Memory
 
-Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. Nothing leaves your machine unless you set up sync. The desktop app only asks GitHub for the latest release tag once a day; you can turn this off in the app menu.
+Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Gemini CLI, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. Nothing leaves your machine unless you set up sync. The desktop app only asks GitHub for the latest release tag once a day; you can turn this off in the app menu.
 
 ![Unified Memory desktop app](docs/images/demo.gif)
 
@@ -22,7 +22,7 @@ Screenshots use a demo library with sample entries.
 
 ## 中文说明
 
-用一套 Markdown 记忆库为 Claude Code、Codex、Cursor、WorkBuddy、Antigravity 和 DeepSeek Harness 提供上下文。框架包含本地 MCP 服务、中文全文与时间检索、Web 编辑和归档、技能管理、客户端接入与配置恢复。需要 macOS 或 Linux、Python 3.9 以上，仅使用标准库。
+用一套 Markdown 记忆库为 Claude Code、Codex、Cursor、WorkBuddy、Gemini CLI、Antigravity 和 DeepSeek Harness 提供上下文。框架包含本地 MCP 服务、中文全文与时间检索、Web 编辑和归档、技能管理、客户端接入与配置恢复。需要 macOS 或 Linux、Python 3.9 以上，仅使用标准库。
 
 ## 桌面版和命令行版
 
@@ -82,7 +82,7 @@ python3 manager/manager.py
 
 ## Agent 如何决定写什么
 
-公开版的写入规约位于 [空库模板的 §0](templates/library.md)。它规定何时保存、何时跳过、如何选择 L0–L4、怎样合并已有主题，以及何时撤回或归档旧结论。`init` 把规约和三份条目模板放进新库。`connect` 将同一份公开规约写入 Claude Code、Codex 和 Antigravity 各自的接入指令。Cursor 通过全局 MCP 配置和本地技能目录接入。接入时只读取公开模板，个人索引和正文留在私有库。
+公开版的写入规约位于 [空库模板的 §0](templates/library.md)。它规定何时保存、何时跳过、如何选择 L0–L4、怎样合并已有主题，以及何时撤回或归档旧结论。`init` 把规约和三份条目模板放进新库。`connect` 将同一份公开规约写入 Claude Code、Codex、Gemini CLI 和 Antigravity 各自的接入指令。Cursor 通过全局 MCP 配置和本地技能目录接入。接入时只读取公开模板，个人索引和正文留在私有库。
 
 从早期公开版升级时，在原数据目录配置下重跑 `init` 补齐缺少的模板，再对已接入的客户端重跑 `connect` 并重开会话。新规约随客户端指令生效，已有私有索引和自定义模板会保留。
 
@@ -96,14 +96,33 @@ python3 manager/manager.py
 | --- | --- |
 | Codex | 自动读取 v1/v2 本地会话记忆和摘要，按会话去重。仅保留汇总时可导入汇总。 |
 | Claude Code | 自动读取本机各项目的 Auto Memory，以及用户设置中指定的 `autoMemoryDirectory`。 |
+| Gemini CLI | 选择记忆文件或粘贴原文；不自动扫描会话或 `GEMINI.md` 指令。 |
 | Antigravity | 自动读取本机 Antigravity 和 Antigravity IDE 的 `knowledge/` Markdown。 |
 | Cursor | 粘贴「设置 → Rules」里保存的记忆，或选择想导入的 `.mdc` 文件。 |
 | WorkBuddy | 粘贴「设置 → 记忆与进化」的内容，或选择工作空间的 `MEMORY.md`。 |
 | DeepSeek Harness | 选择已有的记忆文件或粘贴内容，审核后归层。 |
 
-五个客户端都可导入 UTF-8 的 Markdown 或纯文本。待确认的副本留在本机，支持按来源搜索。核对原文并选定 L0–L4 后，点「确认归入所选层」写入个人库。此时该条才进入普通搜索和个人库 Git 同步。
+表中客户端都可导入 UTF-8 的 Markdown 或纯文本。待确认的副本留在本机，支持按来源搜索。核对原文并选定 L0–L4 后，点「确认归入所选层」写入个人库。此时该条才进入普通搜索和个人库 Git 同步。
 
-命令行可以运行 `umem import-memory codex`、`umem import-memory claude` 或 `umem import-memory antigravity` 扫描本机。选择文件时用 `umem import-memory cursor --file memory.md`，客户端名称可换成表中任意一项对应的 `codex`、`claude`、`cursor`、`workbuddy`、`antigravity` 或 `deepseek`。归层在管理页完成。
+命令行可以运行 `umem import-memory codex`、`umem import-memory claude` 或 `umem import-memory antigravity` 扫描本机。选择文件时用 `umem import-memory gemini --file memory.md`，客户端名称可换成表中任意一项对应的 `codex`、`claude`、`cursor`、`workbuddy`、`gemini`、`antigravity` 或 `deepseek`。归层在管理页完成。
+
+### Gemini CLI
+
+打开「客户端接入」，在 Gemini CLI 卡片点「接入」，或运行：
+
+```sh
+umem connect gemini --dry-run
+umem connect gemini
+gemini mcp list
+```
+
+接入将 `mcpServers.unified-memory` 合并到用户级 `~/.gemini/settings.json`，服务命令使用本机稳定启动器，参数指向当前选定的私有记忆库。默认在 `~/.gemini/GEMINI.md` 中加入托管指令块；如果设置了 `context.fileName`，会沿用其中安全的用户级指令文件名，不修改该设置或覆盖已有正文。遇到不安全或无法安全选择的指令路径时，接入会拒绝写入。启用的统一技能链接到 `~/.gemini/skills/`。
+
+同一份 `settings.json` 中合并 Gemini CLI 的四个 Hooks：`SessionStart` 注入简短记忆上下文，`BeforeAgent` 记录本轮开始，`AfterTool` 记录工具活动并在必要时提醒阶段沉淀，`AfterAgent` 提醒复查本轮是否有值得保存的结论。已有设置、其他 MCP 服务和其他 Hooks 保留；已有信任策略、MCP 启用状态、Skills 与 Hooks 禁用设置不会被自动改成启用。配置存在不代表客户端已经允许加载，需要时请在 Gemini CLI 中按自己的选择启用。
+
+重新打开 Gemini CLI 后，`gemini mcp list` 可以验证本地服务连接，不发起模型请求，也不需要模型 API Key。确认 `unified-memory` 已连接后，在新会话请求「用 Unified Memory 搜索我的记忆」，可在应用「读写动态」中核对 `Gemini CLI` 的实际调用。模型会话本身仍需要正常的 Gemini CLI 认证。
+
+Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
 ### DeepSeek Harness
 

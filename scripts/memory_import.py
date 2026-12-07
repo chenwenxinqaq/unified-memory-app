@@ -18,6 +18,7 @@ CLIENTS = {
     "codex": "Codex",
     "cursor": "Cursor",
     "workbuddy": "WorkBuddy",
+    "gemini": "Gemini CLI",
     "antigravity": "Antigravity",
     "deepseek": "DeepSeek Harness",
 }
