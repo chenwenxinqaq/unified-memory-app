@@ -128,6 +128,8 @@ gemini mcp list
 
 Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
+Antigravity 插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。同一轮的后续工具往返会跳过重复搜索。记忆写入仍通过 `memory_upsert`。
+
 ### DeepSeek Harness
 
 在「客户端接入」的 DeepSeek Harness 卡片点「接入」，或运行 `umem connect deepseek`。应用通过官方 `@deepseek-ai/dsh-mcp-client` 把本地记忆服务加到 `~/.dsh/cordis.patch.yml`，已有插件配置会保留。Harness 使用自定义 `DSH_HOME` 时，请用同一个环境变量运行 `umem connect deepseek` 和 `umem disconnect deepseek`。重启 Harness 后，在新会话输入「用 Unified Memory 搜索我的记忆」，回到「读写动态」核对调用。可从同一卡片断开。 [DeepSeek Harness 官方记忆 MCP 指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/mcp-memory.zh.md)

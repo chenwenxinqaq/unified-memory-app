@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1052,6 +1053,51 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertIn(str(launcher), changed)
         self.assertIn("unified-memory", initialize(str(launcher)).stdout)
         self.assertEqual(self.cli("install-shims")["changed"], [])  # idempotent
+
+    def test_antigravity_hook_searches_once_per_relevant_user_turn(self):
+        shared = self.home / "shared-library"
+        self.cli("mount", "add", "team", "--path", str(shared), "--mode", "rw")
+        self.tool("memory_upsert", dict(layer="L1", name="ci-release", title="CI release 指南",
+                                       description="打包约定", body="从标签构建", library="team"))
+        self.cli("connect", "antigravity")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        hooks_path = plugin / "hooks.json"
+        hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
+        command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        transcript = self.home / "transcript.jsonl"
+        state = self.home / "plugin-state"
+
+        def invoke(prompt, step, invocation=0):
+            if invocation == 0:
+                with transcript.open("a", encoding="utf-8") as output:
+                    output.write(json.dumps({"type": "USER_INPUT", "step_index": step, "content": prompt}) + "\n")
+            payload = {"hookEventName": "PreInvocation", "conversationId": "one-long-session",
+                       "lastUserInput": prompt, "transcriptPath": str(transcript),
+                       "invocationNum": invocation, "initialNumSteps": step + 1}
+            env = {**self.environment(), "PLUGIN_DATA": str(state)}
+            return json.loads(subprocess.check_output(command, env=env, cwd=plugin, text=True,
+                                                      input=json.dumps(payload)))
+
+        self.assertEqual(invoke("你好", 0), {})
+        prompt = "上次 CI release。只列约定，无需改动文件。"
+        response = invoke(prompt, 1)
+        message = response["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("team:methods/ci-release.md", message)
+        self.assertNotIn("从标签构建", message)
+        self.assertEqual(invoke(prompt, 1, invocation=1), {})
+        self.assertEqual(invoke(prompt, 5), response)  # Same words can be a new turn.
+        self.assertEqual(invoke("上次 ZZZUNMATCHEDSYNTHETICTERM", 7), {})
+        records = (self.home / ".local/state/unified-memory/global/audit.jsonl").read_text(encoding="utf-8")
+        events = [json.loads(line) for line in records.splitlines()]
+        searches = [event for event in events if event.get("tool") == "memory_search"]
+        self.assertEqual([(e["client"], e["hits"]) for e in searches],
+                         [("Antigravity", 1), ("Antigravity", 1), ("Antigravity", 0)])
+
+        hooks["unified-memory-recall"]["enabled"] = False
+        hooks["my-hook"] = {"enabled": False, "Stop": []}
+        hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
+        self.cli("connect", "antigravity")
+        self.assertEqual(json.loads(hooks_path.read_text(encoding="utf-8")), hooks)
 
     def test_memory_root_environment_overrides_managed_client_paths(self):
         default_root = self.home / "UnifiedMemory"

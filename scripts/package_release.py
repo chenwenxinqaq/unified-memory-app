@@ -50,6 +50,7 @@ PUBLIC_FILES = (
     "scripts/sync_git.py",
     "scripts/async_sync.py",
     "scripts/audit_log.py",
+    "scripts/antigravity_hook.py",
     "scripts/cursor_hook.py",
     "scripts/secret_guard.py",
     "scripts/upkeep.py",
