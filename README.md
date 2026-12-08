@@ -128,7 +128,7 @@ gemini mcp list
 
 Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
-Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加载 `memory_libraries`、`memory_search`、`memory_read` 和 `memory_upsert` 供模型直接调用。插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。`Stop` Hook 在每轮正常结束时触发一次记忆复盘，写入通过 `memory_upsert`。复盘期间的文件写入和终端命令会被拦截，MCP 调用失败时模型报告未保存。
+Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加载 `memory_libraries`、`memory_search`、`memory_read` 和 `memory_upsert` 供模型直接调用。插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。`Stop` Hook 在用户明确要求记住或设定长期偏好时发起记忆复盘，也会复盘有至少三次已完成的相关工具调用、且包含编辑、命令或网页检索的轮次。简短问答和明确要求跳过记忆的轮次直接结束。复盘写入通过 `memory_upsert`。复盘期间的文件写入和终端命令会被拦截，MCP 调用失败时模型报告未保存。
 
 ### DeepSeek Harness
 

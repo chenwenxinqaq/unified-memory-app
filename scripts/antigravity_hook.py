@@ -21,6 +21,22 @@ HISTORY_CUE = re.compile(
     re.IGNORECASE,
 )
 QUERY_PUNCTUATION = re.compile(r"[。？！；，、：!?;,]+")
+REVIEW_REQUEST = re.compile(
+    r"(?:^|[。！？；，\n])\s*(?:请|麻烦|帮我|请帮我)?\s*"
+    r"(?:(?:把(?:这|那)(?:条|个|件事)\s*)?(?:记住|记一下|记下来)|保存到(?:我的)?记忆库"
+    r"|从现在起|(?:今后|以后)(?![？?]|能不能|可不可以|怎么|再说|不久))"
+    r"|(?:^|[.!?;\n])\s*(?:please\s+)?(?:remember|make a note of|from now on)\b",
+    re.IGNORECASE,
+)
+REVIEW_OPT_OUT = re.compile(
+    r"(?:^|[。！？；，\n])\s*(?:这次|本轮)?\s*(?:请)?(?:不要|不用|无需|别)(?:把.{0,40})?"
+    r"(?:记住|记录|保存到(?:我的)?记忆库|写入(?:我的)?记忆库)"
+    r"|(?:^|[.!?;\n])\s*(?:please\s+)?(?:do not|don't)\s+(?:remember|save (?:this|it) to memory)\b",
+    re.IGNORECASE,
+)
+REVIEW_WORK_TOOLS = {"edit_file", "write_file", "apply_patch", "run_command", "search_web", "read_url_content"}
+REVIEW_CONTEXT_TOOLS = REVIEW_WORK_TOOLS | {"read_file", "grep_search", "find_by_name", "list_dir"}
+REVIEW_MIN_COMPLETED_TOOLS = 3
 TRANSCRIPT_TAIL_BYTES = 128 * 1024
 REVIEW_TRANSCRIPT_TAIL_BYTES = 1024 * 1024
 REVIEW_MCP_SERVER = "unified_memory"
@@ -44,29 +60,54 @@ REVIEW_REASON = (
 )
 
 
-def latest_user_step(transcript_path, prompt, tail_bytes):
-    """Use an actual turn marker when the transcript includes the latest input."""
+def recent_steps(transcript_path, tail_bytes, *, user_only):
+    """Read a bounded transcript tail, newest step first."""
     if not transcript_path:
-        return None
+        return
     try:
         with Path(transcript_path).expanduser().open("rb") as transcript:
             end = transcript.seek(0, os.SEEK_END)
             transcript.seek(max(0, end - tail_bytes))
             lines = transcript.read(tail_bytes).splitlines()
     except OSError:
-        return None
+        return
     for line in reversed(lines):
-        if b'"USER_INPUT"' not in line:
+        if user_only and b'"USER_INPUT"' not in line:
             continue
         try:
             step = json.loads(line)
         except (ValueError, UnicodeError):
             continue
-        if step.get("type") == "USER_INPUT":
-            content = step.get("content")
-            if isinstance(content, str) and " ".join(content.split()) == prompt:
-                return step.get("step_index")
-            return None
+        if isinstance(step, dict):
+            yield step
+
+
+def latest_turn(transcript_path, prompt, tail_bytes, *, include_work=False):
+    """Return the verified user step and just the steps from that turn."""
+    steps = []
+    for step in recent_steps(transcript_path, tail_bytes, user_only=not include_work):
+        if step.get("type") != "USER_INPUT":
+            steps.append(step)
+            continue
+        content = step.get("content")
+        if isinstance(content, str) and " ".join(content.split()) == prompt:
+            return step.get("step_index"), list(reversed(steps))
+        break
+    return None, []
+
+
+def completed_review_work(steps):
+    """Match completed tool results to the calls that produced them."""
+    pending = iter(())
+    completed = []
+    for step in steps:
+        if step.get("type") == "PLANNER_RESPONSE":
+            pending = iter(step.get("tool_calls") or ())
+        elif step.get("type") == "GENERIC":
+            name = next(pending, {}).get("name")
+            if step.get("status") == "DONE" and not step.get("error") and name in REVIEW_CONTEXT_TOOLS:
+                completed.append(name)
+    return len(completed) >= REVIEW_MIN_COMPLETED_TOOLS and any(name in REVIEW_WORK_TOOLS for name in completed)
     return None
 
 
@@ -82,17 +123,21 @@ def turn_state_path(payload, stage):
     return directory / (sha256(conversation.encode()).hexdigest() + ".json")
 
 
-def claim_turn(payload, prompt, stage):
+def claim_turn(payload, prompt, stage, *, step, allow_start=True):
     """Handle each user turn once at each independent lifecycle stage."""
     path = turn_state_path(payload, stage)
     if path is None:
         return False
-    tail_bytes = REVIEW_TRANSCRIPT_TAIL_BYTES if stage == "review" else TRANSCRIPT_TAIL_BYTES
-    step = latest_user_step(payload.get("transcriptPath"), prompt, tail_bytes)
     initial_steps = payload.get("initialNumSteps") if payload.get("invocationNum") == 0 else None
     prompt_hash = sha256(prompt.encode()).hexdigest()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW
+    if allow_start:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags |= os.O_CREAT
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileNotFoundError:
+        return False
     with os.fdopen(fd, "r+", encoding="utf-8") as state:
         fcntl.flock(state, fcntl.LOCK_EX)
         try:
@@ -104,6 +149,8 @@ def claim_turn(payload, prompt, stage):
                           previous.get("initial_steps") is not None and previous["initial_steps"] != initial_steps)
         repeated = previous.get("prompt") == prompt_hash and same_step and not new_invocation
         finishing_review = stage == "review" and repeated and previous.get("active")
+        if not allow_start and not finishing_review:
+            return False
         if repeated and not finishing_review and (step is None or previous.get("step") is not None):
             return False
         state.seek(0)
@@ -127,7 +174,7 @@ def review_in_progress(payload, prompt):
         return False
     if not previous.get("active") or (prompt and previous.get("prompt") != sha256(prompt.encode()).hexdigest()):
         return False
-    step = latest_user_step(payload.get("transcriptPath"), prompt, REVIEW_TRANSCRIPT_TAIL_BYTES)
+    step, _ = latest_turn(payload.get("transcriptPath"), prompt, REVIEW_TRANSCRIPT_TAIL_BYTES)
     return step is None or previous.get("step") is None or previous["step"] == step
 
 
@@ -185,11 +232,19 @@ def handle(payload, launcher, memory_root):
             and payload.get("terminationReason") in {"NO_TOOL_CALL", "TERMINAL_STEP_TYPE"}
             and not payload.get("error")
             and payload.get("fullyIdle") is not False
-            and claim_turn(payload, prompt, "review")
         ):
-            return {"decision": "continue", "reason": REVIEW_REASON}
+            eligible = not payload.get("continuationActive") and not REVIEW_OPT_OUT.search(raw)
+            explicit = eligible and bool(REVIEW_REQUEST.search(raw))
+            step, steps = latest_turn(payload.get("transcriptPath"), prompt, REVIEW_TRANSCRIPT_TAIL_BYTES,
+                                      include_work=eligible and not explicit)
+            allow_start = eligible and (explicit or completed_review_work(steps))
+            if claim_turn(payload, prompt, "review", step=step, allow_start=allow_start):
+                return {"decision": "continue", "reason": REVIEW_REASON}
         return {"decision": "allow"}
-    if event != "PreInvocation" or not HISTORY_CUE.search(prompt[:500]) or not claim_turn(payload, prompt, "recall"):
+    if event != "PreInvocation" or not HISTORY_CUE.search(prompt[:500]):
+        return {}
+    step, _ = latest_turn(payload.get("transcriptPath"), prompt, TRANSCRIPT_TAIL_BYTES)
+    if not claim_turn(payload, prompt, "recall", step=step):
         return {}
     keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", prompt[:500]))
     query = " ".join(keywords.split()).strip(" .")[:180]

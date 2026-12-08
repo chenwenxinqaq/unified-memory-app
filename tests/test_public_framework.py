@@ -1121,7 +1121,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.cli("connect", "antigravity")
         self.assertEqual(json.loads(hooks_path.read_text(encoding="utf-8")), hooks)
 
-    def test_antigravity_stop_invites_one_memory_review_per_completed_turn(self):
+    def test_antigravity_stop_invites_one_memory_review_per_eligible_turn(self):
         self.cli("connect", "antigravity")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
@@ -1132,9 +1132,14 @@ class PublicFrameworkTests(unittest.TestCase):
                 "lastUserInput": prompt, "transcriptPath": str(transcript), "fullyIdle": True,
                 "terminationReason": "NO_TOOL_CALL"}
 
-        def new_turn(index):
+        def new_turn(index, content=prompt, work=()):
             with transcript.open("a", encoding="utf-8") as output:
-                output.write(json.dumps({"type": "USER_INPUT", "step_index": index, "content": prompt}) + "\n")
+                steps = [{"type": "USER_INPUT", "step_index": index, "content": content}]
+                if work:
+                    steps.append({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": name} for name, _ in work]})
+                    steps.extend({"type": "GENERIC", "status": status} for _, status in work)
+                for step in steps:
+                    output.write(json.dumps(step) + "\n")
 
         def invoke(plugin_data=None, **fields):
             payload = {**base, **fields}
@@ -1173,6 +1178,21 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(invoke(executionNum=3, terminationReason="TERMINAL_STEP_TYPE"), first)
         self.assertEqual(invoke(executionNum=4), {"decision": "allow"})
         self.assertEqual(invoke(plugin_data=transcript), {"decision": "allow"})
+
+        work = (("read_file", "DONE"), ("edit_file", "DONE"), ("run_command", "DONE"))
+        allow = {"decision": "allow"}
+        new_turn(25, "现在运行正常吗", work[:1])
+        self.assertEqual(invoke(lastUserInput="现在运行正常吗"), allow)
+        new_turn(29, "修好了么", (*work[:2], ("run_command", "ERROR")))
+        self.assertEqual(invoke(lastUserInput="修好了么"), allow)
+        new_turn(34, "这次不用记住", work)
+        self.assertEqual(invoke(lastUserInput="这次不用记住"), allow)
+        new_turn(39, "修复并验证", work)
+        self.assertEqual(invoke(lastUserInput="修复并验证"), first)
+        self.assertEqual(invoke(lastUserInput="修复并验证", continuationActive=True), allow)
+        new_turn(44, "好")
+        self.assertEqual(invoke(lastUserInput="好"), allow)
+        self.assertEqual(invoke(lastUserInput="请把这条记一下", transcriptPath=None), first)
         self.assertFalse((self.home / ".local/state/unified-memory/global/audit.jsonl").exists())
 
     def test_memory_root_environment_overrides_managed_client_paths(self):
