@@ -1,4 +1,4 @@
-"""Retrieve relevant Unified Memory entries before an Antigravity model call."""
+"""Run Unified Memory recall and review during Antigravity's turn lifecycle."""
 
 import argparse
 import fcntl
@@ -22,17 +22,27 @@ HISTORY_CUE = re.compile(
 )
 QUERY_PUNCTUATION = re.compile(r"[。？！；，、：!?;,]+")
 TRANSCRIPT_TAIL_BYTES = 128 * 1024
+REVIEW_TRANSCRIPT_TAIL_BYTES = 1024 * 1024
+REVIEW_REASON = (
+    "【Unified Memory 本轮记忆复盘】按记忆库 MEMORY.md §0 检查刚完成的这一轮。"
+    "重点检查已核实的根因和可复用方法、用户明确设定的长期偏好或约束、"
+    "关键项目决策、进展或阻塞，以及用户明确要求记住的内容。如果已经保存，只检查是否还有新增。"
+    "确有可沉淀内容时，先用 memory_search 按主题查重，必要时用 memory_read 核对，"
+    "再用 memory_upsert 保存到用户指定的库（默认个人库），已有条目沿用原 name 并优先局部更新。"
+    "遵循用户对是否保存、范围和期限的明确要求。跳过临时过程，禁止保存密钥和凭据。"
+    "无值得保存的新内容时直接结束。复盘后结束本轮，避免重新执行或重复回答原任务。"
+)
 
 
-def latest_user_step(transcript_path, prompt):
+def latest_user_step(transcript_path, prompt, tail_bytes):
     """Use an actual turn marker when the transcript includes the latest input."""
     if not transcript_path:
         return None
     try:
         with Path(transcript_path).expanduser().open("rb") as transcript:
             end = transcript.seek(0, os.SEEK_END)
-            transcript.seek(max(0, end - TRANSCRIPT_TAIL_BYTES))
-            lines = transcript.read(TRANSCRIPT_TAIL_BYTES).splitlines()
+            transcript.seek(max(0, end - tail_bytes))
+            lines = transcript.read(tail_bytes).splitlines()
     except OSError:
         return None
     for line in reversed(lines):
@@ -50,19 +60,20 @@ def latest_user_step(transcript_path, prompt):
     return None
 
 
-def claim_turn(payload, prompt):
-    """Prevent duplicate searches during tool round trips for the same user input."""
+def claim_turn(payload, prompt, stage):
+    """Handle each user turn once at each independent lifecycle stage."""
     conversation = payload.get("conversationId")
     if not isinstance(conversation, str) or not conversation:
         return False
-    step = latest_user_step(payload.get("transcriptPath"), prompt)
+    tail_bytes = REVIEW_TRANSCRIPT_TAIL_BYTES if stage == "review" else TRANSCRIPT_TAIL_BYTES
+    step = latest_user_step(payload.get("transcriptPath"), prompt, tail_bytes)
     initial_steps = payload.get("initialNumSteps") if payload.get("invocationNum") == 0 else None
     prompt_hash = sha256(prompt.encode()).hexdigest()
     plugin_data = os.environ.get("PLUGIN_DATA")
     root = Path(plugin_data) if plugin_data else Path(
         os.environ.get("UNIFIED_MEMORY_STATE_DIR") or Path.home() / ".local/state/unified-memory"
     )
-    directory = root.expanduser() / "antigravity-recall"
+    directory = root.expanduser() / f"antigravity-{stage}"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / (sha256(conversation.encode()).hexdigest() + ".json")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -110,13 +121,20 @@ def search(launcher, memory_root, query):
 
 
 def handle(payload, launcher, memory_root):
-    if payload.get("hookEventName") != "PreInvocation":
-        return {}
+    event = payload.get("hookEventName")
     raw = payload.get("lastUserInput")
-    if not isinstance(raw, str):
-        return {}
-    prompt = " ".join(raw.split())
-    if not HISTORY_CUE.search(prompt[:500]) or not claim_turn(payload, prompt):
+    prompt = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if event == "Stop":
+        if (
+            prompt
+            and payload.get("terminationReason") in {"NO_TOOL_CALL", "TERMINAL_STEP_TYPE"}
+            and not payload.get("error")
+            and payload.get("fullyIdle") is not False
+            and claim_turn(payload, prompt, "review")
+        ):
+            return {"decision": "continue", "reason": REVIEW_REASON}
+        return {"decision": "allow"}
+    if event != "PreInvocation" or not HISTORY_CUE.search(prompt[:500]) or not claim_turn(payload, prompt, "recall"):
         return {}
     keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", prompt[:500]))
     query = " ".join(keywords.split()).strip(" .")[:180]
@@ -143,10 +161,13 @@ def main():
     parser.add_argument("launcher")
     parser.add_argument("memory_root")
     args = parser.parse_args()
+    payload = {}
     try:
-        response = handle(json.load(sys.stdin), args.launcher, args.memory_root)
+        payload = json.load(sys.stdin)
+        response = handle(payload, args.launcher, args.memory_root)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
-        response = {}  # A failed lookup must not interrupt Antigravity.
+        event = payload.get("hookEventName") if isinstance(payload, dict) else None
+        response = {"decision": "allow"} if event == "Stop" else {}
     print(json.dumps(response, ensure_ascii=False))
 
 

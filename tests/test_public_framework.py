@@ -1094,10 +1094,47 @@ class PublicFrameworkTests(unittest.TestCase):
                          [("Antigravity", 1), ("Antigravity", 1), ("Antigravity", 0)])
 
         hooks["unified-memory-recall"]["enabled"] = False
+        hooks["unified-memory-review"]["enabled"] = False
         hooks["my-hook"] = {"enabled": False, "Stop": []}
         hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
         self.cli("connect", "antigravity")
         self.assertEqual(json.loads(hooks_path.read_text(encoding="utf-8")), hooks)
+
+    def test_antigravity_stop_invites_one_memory_review_per_completed_turn(self):
+        self.cli("connect", "antigravity")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
+        command = shlex.split(hooks["unified-memory-review"]["Stop"][0]["command"])
+        transcript = self.home / "transcript.jsonl"
+        prompt = "以后所有报告使用 CSV"
+        base = {"hookEventName": "Stop", "conversationId": "long-session",
+                "lastUserInput": prompt, "transcriptPath": str(transcript), "fullyIdle": True,
+                "terminationReason": "NO_TOOL_CALL"}
+
+        def new_turn(index):
+            with transcript.open("a", encoding="utf-8") as output:
+                output.write(json.dumps({"type": "USER_INPUT", "step_index": index, "content": prompt}) + "\n")
+
+        def invoke(plugin_data=None, **fields):
+            payload = {**base, **fields}
+            env = {**self.environment(), "PLUGIN_DATA": str(plugin_data or self.home / "plugin-data")}
+            result = subprocess.check_output(command, env=env, cwd=plugin, text=True, input=json.dumps(payload))
+            return json.loads(result)
+
+        new_turn(12)
+        self.assertEqual(invoke(terminationReason="USER_CANCELED"), {"decision": "allow"})
+        self.assertEqual(invoke(terminationReason="ERROR"), {"decision": "allow"})
+        self.assertEqual(invoke(fullyIdle=False), {"decision": "allow"})
+        first = invoke(executionNum=1)
+        self.assertEqual(first["decision"], "continue")
+        self.assertIn("memory_upsert", first["reason"])
+        self.assertIn("§0", first["reason"])
+        self.assertEqual(invoke(executionNum=2), {"decision": "allow"})
+        new_turn(21)
+        self.assertEqual(invoke(executionNum=3, terminationReason="TERMINAL_STEP_TYPE"), first)
+        self.assertEqual(invoke(executionNum=4), {"decision": "allow"})
+        self.assertEqual(invoke(plugin_data=transcript), {"decision": "allow"})
+        self.assertFalse((self.home / ".local/state/unified-memory/global/audit.jsonl").exists())
 
     def test_memory_root_environment_overrides_managed_client_paths(self):
         default_root = self.home / "UnifiedMemory"

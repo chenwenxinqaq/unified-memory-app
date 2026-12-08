@@ -140,7 +140,8 @@ CURSOR_HOOK_EVENTS = ("sessionStart", "beforeSubmitPrompt", "stop")
 NESTED_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop")
 GEMINI_HOOK_EVENTS = ("SessionStart", "BeforeAgent", "AfterTool", "AfterAgent")
 AGY_RECALL_HOOK = "unified-memory-recall"
-AGY_RECALL_SCRIPT = "scripts/antigravity_hook.py"
+AGY_REVIEW_HOOK = "unified-memory-review"
+AGY_HOOK_SCRIPT = "scripts/antigravity_hook.py"
 SKILLS_DIR = MEMORY_ROOT / "skills"
 
 MD_START = "<!-- unified-memory:managed:start -->"
@@ -992,30 +993,36 @@ def desired_agy_plugin_files():
     }
 
 
-def desired_agy_recall_hook():
+def desired_agy_hooks(current):
     command = shlex.join([
-        resolve_python_cmd(), "-B", f"./{AGY_RECALL_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT),
+        resolve_python_cmd(), "-B", f"./{AGY_HOOK_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT),
     ])
-    return {"PreInvocation": [{"type": "command", "command": command, "timeout": 5}]}
+    handler = {"type": "command", "command": command, "timeout": 5}
+    desired = {
+        AGY_RECALL_HOOK: {"PreInvocation": [handler]},
+        AGY_REVIEW_HOOK: {"Stop": [handler]},
+    }
+    for name, entry in desired.items():
+        previous = current.get(name)
+        if isinstance(previous, dict) and previous.get("enabled") is False:
+            entry["enabled"] = False
+    return desired
 
 
-def install_agy_recall_hook(plugin_dir):
-    """Install our named hook alongside any other Antigravity hook handlers."""
+def install_agy_hooks(plugin_dir):
+    """Install managed hooks alongside other Antigravity hook handlers."""
     manifest = plugin_dir / "hooks.json"
     hooks = _read_json_object(manifest, "Antigravity hooks 配置") if manifest.exists() else {}
-    current = hooks.get(AGY_RECALL_HOOK)
-    expected = desired_agy_recall_hook()
-    if isinstance(current, dict) and current.get("enabled") is False:
-        expected["enabled"] = False
+    expected = desired_agy_hooks(hooks)
 
     written = []
-    script = plugin_dir / AGY_RECALL_SCRIPT
-    source = (FRAMEWORK_ROOT / AGY_RECALL_SCRIPT).read_text(encoding="utf-8")
+    script = plugin_dir / AGY_HOOK_SCRIPT
+    source = (FRAMEWORK_ROOT / AGY_HOOK_SCRIPT).read_text(encoding="utf-8")
     if not script.is_file() or script.read_text(encoding="utf-8") != source:
         atomic_write(script, source)
         written.append(script)
-    if current != expected:
-        hooks[AGY_RECALL_HOOK] = expected
+    if any(hooks.get(name) != hook for name, hook in expected.items()):
+        hooks.update(expected)
         atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
         written.append(manifest)
     return written
@@ -1213,23 +1220,21 @@ def inspect_agy_plugin(agent_id, spec):
     skill_state, linked_cnt, total_cnt, skill_issues = inspect_skills_dir(spec["skills_dir"])
     issues.extend(skill_issues)
 
-    hook_script = pdir / AGY_RECALL_SCRIPT
+    hook_script = pdir / AGY_HOOK_SCRIPT
     hook_state = "missing"
     if hooks_path.is_file() and hook_script.is_file():
         try:
-            actual = _read_json_object(hooks_path, "Antigravity hooks 配置").get(AGY_RECALL_HOOK)
-            desired = desired_agy_recall_hook()
-            if isinstance(actual, dict) and actual.get("enabled") is False:
-                desired["enabled"] = False
+            actual = _read_json_object(hooks_path, "Antigravity hooks 配置")
+            desired = desired_agy_hooks(actual)
             hook_state = "managed" if (
-                actual == desired
-                and hook_script.read_bytes() == (FRAMEWORK_ROOT / AGY_RECALL_SCRIPT).read_bytes()
+                all(actual.get(name) == hook for name, hook in desired.items())
+                and hook_script.read_bytes() == (FRAMEWORK_ROOT / AGY_HOOK_SCRIPT).read_bytes()
             ) else "drifted"
         except (OSError, ValueError) as exc:
             hook_state = "modified"
             issues.append(str(exc))
     if hook_state != "managed":
-        issues.append("Antigravity PreInvocation memory hook needs sync")
+        issues.append("Antigravity Unified Memory hooks need sync")
 
     states = {inst_state, mcp_state, skill_state, hook_state}
     if states == {"managed"}:
@@ -1719,7 +1724,7 @@ def _validate_gemini_settings(data, path):
         other_client_files.extend(other[key] for key in ("instructions", "hooks_path") if key in other)
         if "plugin_dir" in other:
             other_client_files.extend(other["plugin_dir"] / relative for relative in desired_agy_plugin_files())
-            other_client_files.extend(other["plugin_dir"] / relative for relative in ("hooks.json", AGY_RECALL_SCRIPT))
+            other_client_files.extend(other["plugin_dir"] / relative for relative in ("hooks.json", AGY_HOOK_SCRIPT))
     for target in (path.resolve(), inst_path.resolve()):
         protected_roots = (MEMORY_ROOT, FRAMEWORK_ROOT, STATE_DIR.parent, config_base_dir())
         if any(target == root or root in target.parents for root in protected_roots):
@@ -2092,7 +2097,7 @@ def connect_agent(agent_id, spec, dry_run=False):
                 if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
                     atomic_write(dest, content)
                     changes.append(f"wrote {dest}")
-            changes.extend(f"wrote {path}" for path in install_agy_recall_hook(pdir))
+            changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir))
             # Remove old copied unified-memory directory inside plugin/skills if non-symlink
             old_copied_um = spec["skills_dir"] / "unified-memory"
             if old_copied_um.is_dir() and not old_copied_um.is_symlink():

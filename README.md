@@ -128,7 +128,7 @@ gemini mcp list
 
 Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
-Antigravity 插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。同一轮的后续工具往返会跳过重复搜索。记忆写入仍通过 `memory_upsert`。
+Antigravity 插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。同一轮的后续工具往返会跳过重复搜索。`Stop` Hook 在每轮正常结束时触发一次记忆复盘。模型按记忆库 §0 判断，只有发现值得保存的新内容时才通过 `memory_upsert` 写入。
 
 ### DeepSeek Harness
 
