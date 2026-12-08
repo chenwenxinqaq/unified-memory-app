@@ -1164,6 +1164,9 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
             "name": "call_mcp_tool", "args": {"ServerName": "another-server", "ToolName": "write_file"},
         })["decision"], "deny")
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
+            "name": "call_mcp_tool", "args": {"ServerName": "unified-memory_unified-memory", "ToolName": "memory_search"},
+        })["decision"], "deny")
         self.assertEqual(invoke(executionNum=2), {"decision": "allow"})
         self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={"name": "write_file"})["decision"], "allow")
         new_turn(21)

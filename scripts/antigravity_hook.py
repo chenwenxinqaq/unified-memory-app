@@ -23,7 +23,7 @@ HISTORY_CUE = re.compile(
 QUERY_PUNCTUATION = re.compile(r"[。？！；，、：!?;,]+")
 TRANSCRIPT_TAIL_BYTES = 128 * 1024
 REVIEW_TRANSCRIPT_TAIL_BYTES = 1024 * 1024
-REVIEW_MCP_SERVERS = {"unified_memory", "unified_memory_unified_memory"}
+REVIEW_MCP_SERVER = "unified_memory"
 REVIEW_MCP_TOOLS = {
     "memory_libraries", "memory_search", "memory_list", "memory_read", "memory_history", "memory_lint",
     "memory_upsert",
@@ -34,8 +34,10 @@ REVIEW_REASON = (
     "关键项目决策、进展或阻塞，以及用户明确要求记住的内容。如果已经保存，只检查是否还有新增。"
     "确有可沉淀内容时，先用 memory_search 按主题查重，必要时用 memory_read 核对，"
     "再用 memory_upsert 保存到用户指定的库（默认个人库），已有条目沿用原 name 并优先局部更新。"
-    "请调用当前工具列表内 unified-memory 的 MCP 工具，优先直接调用公开的 mcp_unified-memory_memory_* 函数。"
-    "只有工具列表实际提供 call_mcp_tool 时才用它作为入口。"
+    "使用全局 MCP 服务器 unified-memory 的直接工具 mcp_unified-memory_memory_search、"
+    "mcp_unified-memory_memory_read、mcp_unified-memory_memory_upsert。"
+    "如果工具列表只提供通用入口 call_mcp_tool，ServerName 必须是 unified-memory，"
+    "不能用旧插件命名空间 unified-memory_unified-memory 或它的缓存 schema。"
     "工具不存在、被拒绝或调用失败时，结束复盘并说明未保存。禁止改用命令、写文件或编辑索引来保存。"
     "遵循用户对是否保存、范围和期限的明确要求。跳过临时过程，禁止保存密钥和凭据。"
     "无值得保存的新内容时直接结束。复盘后结束本轮，避免重新执行或重复回答原任务。"
@@ -137,8 +139,8 @@ def review_tool_allowed(tool):
         args = tool.get("args") or {}
         server = str(args.get("ServerName", "")).strip('"').replace("-", "_")
         method = str(args.get("ToolName", "")).strip('"')
-        return server in REVIEW_MCP_SERVERS and method in REVIEW_MCP_TOOLS
-    return any(name == f"mcp_{server}_{method}" for server in REVIEW_MCP_SERVERS for method in REVIEW_MCP_TOOLS)
+        return server == REVIEW_MCP_SERVER and method in REVIEW_MCP_TOOLS
+    return any(name == f"mcp_{REVIEW_MCP_SERVER}_{method}" for method in REVIEW_MCP_TOOLS)
 
 
 def search(launcher, memory_root, query):
