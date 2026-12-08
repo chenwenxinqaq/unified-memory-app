@@ -23,12 +23,20 @@ HISTORY_CUE = re.compile(
 QUERY_PUNCTUATION = re.compile(r"[。？！；，、：!?;,]+")
 TRANSCRIPT_TAIL_BYTES = 128 * 1024
 REVIEW_TRANSCRIPT_TAIL_BYTES = 1024 * 1024
+REVIEW_MCP_SERVERS = {"unified_memory", "unified_memory_unified_memory"}
+REVIEW_MCP_TOOLS = {
+    "memory_libraries", "memory_search", "memory_list", "memory_read", "memory_history", "memory_lint",
+    "memory_upsert",
+}
 REVIEW_REASON = (
     "【Unified Memory 本轮记忆复盘】按记忆库 MEMORY.md §0 检查刚完成的这一轮。"
     "重点检查已核实的根因和可复用方法、用户明确设定的长期偏好或约束、"
     "关键项目决策、进展或阻塞，以及用户明确要求记住的内容。如果已经保存，只检查是否还有新增。"
     "确有可沉淀内容时，先用 memory_search 按主题查重，必要时用 memory_read 核对，"
     "再用 memory_upsert 保存到用户指定的库（默认个人库），已有条目沿用原 name 并优先局部更新。"
+    "请调用当前工具列表内 unified-memory 的 MCP 工具，优先直接调用公开的 mcp_unified-memory_memory_* 函数。"
+    "只有工具列表实际提供 call_mcp_tool 时才用它作为入口。"
+    "工具不存在、被拒绝或调用失败时，结束复盘并说明未保存。禁止改用命令、写文件或编辑索引来保存。"
     "遵循用户对是否保存、范围和期限的明确要求。跳过临时过程，禁止保存密钥和凭据。"
     "无值得保存的新内容时直接结束。复盘后结束本轮，避免重新执行或重复回答原任务。"
 )
@@ -60,22 +68,28 @@ def latest_user_step(transcript_path, prompt, tail_bytes):
     return None
 
 
-def claim_turn(payload, prompt, stage):
-    """Handle each user turn once at each independent lifecycle stage."""
+def turn_state_path(payload, stage):
     conversation = payload.get("conversationId")
     if not isinstance(conversation, str) or not conversation:
-        return False
-    tail_bytes = REVIEW_TRANSCRIPT_TAIL_BYTES if stage == "review" else TRANSCRIPT_TAIL_BYTES
-    step = latest_user_step(payload.get("transcriptPath"), prompt, tail_bytes)
-    initial_steps = payload.get("initialNumSteps") if payload.get("invocationNum") == 0 else None
-    prompt_hash = sha256(prompt.encode()).hexdigest()
+        return None
     plugin_data = os.environ.get("PLUGIN_DATA")
     root = Path(plugin_data) if plugin_data else Path(
         os.environ.get("UNIFIED_MEMORY_STATE_DIR") or Path.home() / ".local/state/unified-memory"
     )
     directory = root.expanduser() / f"antigravity-{stage}"
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = directory / (sha256(conversation.encode()).hexdigest() + ".json")
+    return directory / (sha256(conversation.encode()).hexdigest() + ".json")
+
+
+def claim_turn(payload, prompt, stage):
+    """Handle each user turn once at each independent lifecycle stage."""
+    path = turn_state_path(payload, stage)
+    if path is None:
+        return False
+    tail_bytes = REVIEW_TRANSCRIPT_TAIL_BYTES if stage == "review" else TRANSCRIPT_TAIL_BYTES
+    step = latest_user_step(payload.get("transcriptPath"), prompt, tail_bytes)
+    initial_steps = payload.get("initialNumSteps") if payload.get("invocationNum") == 0 else None
+    prompt_hash = sha256(prompt.encode()).hexdigest()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+", encoding="utf-8") as state:
         fcntl.flock(state, fcntl.LOCK_EX)
@@ -87,12 +101,44 @@ def claim_turn(payload, prompt, stage):
         new_invocation = (step is None and initial_steps is not None and
                           previous.get("initial_steps") is not None and previous["initial_steps"] != initial_steps)
         repeated = previous.get("prompt") == prompt_hash and same_step and not new_invocation
-        if repeated and (step is None or previous.get("step") is not None):
+        finishing_review = stage == "review" and repeated and previous.get("active")
+        if repeated and not finishing_review and (step is None or previous.get("step") is not None):
             return False
         state.seek(0)
-        json.dump({"prompt": prompt_hash, "step": step, "initial_steps": initial_steps}, state)
+        json.dump({
+            "prompt": prompt_hash, "step": previous.get("step") if repeated and step is None else step,
+            "initial_steps": initial_steps, "active": stage == "review" and not repeated,
+        }, state)
         state.truncate()
         return not repeated
+
+
+def review_in_progress(payload, prompt):
+    path = turn_state_path(payload, "review")
+    if path is None:
+        return False
+    try:
+        with path.open(encoding="utf-8") as state:
+            fcntl.flock(state, fcntl.LOCK_SH)
+            previous = json.load(state)
+    except FileNotFoundError:
+        return False
+    if not previous.get("active") or (prompt and previous.get("prompt") != sha256(prompt.encode()).hexdigest()):
+        return False
+    step = latest_user_step(payload.get("transcriptPath"), prompt, REVIEW_TRANSCRIPT_TAIL_BYTES)
+    return step is None or previous.get("step") is None or previous["step"] == step
+
+
+def review_tool_allowed(tool):
+    name = str(tool.get("name", "")).replace("-", "_")
+    if name in {"read_file", "send_message"}:
+        return True
+    if name == "call_mcp_tool":
+        args = tool.get("args") or {}
+        server = str(args.get("ServerName", "")).strip('"').replace("-", "_")
+        method = str(args.get("ToolName", "")).strip('"')
+        return server in REVIEW_MCP_SERVERS and method in REVIEW_MCP_TOOLS
+    return any(name == f"mcp_{server}_{method}" for server in REVIEW_MCP_SERVERS for method in REVIEW_MCP_TOOLS)
 
 
 def search(launcher, memory_root, query):
@@ -124,6 +170,13 @@ def handle(payload, launcher, memory_root):
     event = payload.get("hookEventName")
     raw = payload.get("lastUserInput")
     prompt = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if event == "PreToolUse":
+        if review_in_progress(payload, prompt) and not review_tool_allowed(payload.get("toolCall") or {}):
+            return {
+                "decision": "deny",
+                "reason": "记忆复盘只能通过 Unified Memory MCP 保存。请调用 memory_upsert，工具不可用时结束复盘。",
+            }
+        return {"decision": "allow"}
     if event == "Stop":
         if (
             prompt
@@ -167,7 +220,7 @@ def main():
         response = handle(payload, args.launcher, args.memory_root)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
         event = payload.get("hookEventName") if isinstance(payload, dict) else None
-        response = {"decision": "allow"} if event == "Stop" else {}
+        response = {"decision": "allow"} if event in {"Stop", "PreToolUse"} else {}
     print(json.dumps(response, ensure_ascii=False))
 
 

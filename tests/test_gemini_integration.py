@@ -529,7 +529,7 @@ class GeminiIntegrationTests(unittest.TestCase):
 
     def test_settings_symlink_cannot_modify_antigravity_plugin_configuration(self):
         self.cli("connect", "antigravity")
-        target = self.gemini_dir / "config/plugins/unified-memory/mcp_config.json"
+        target = self.gemini_dir / "config/mcp_config.json"
         target_before = target.read_bytes()
         self.settings.symlink_to(target)
         self.assert_preflight_preserves_home_and_library()

@@ -1054,6 +1054,27 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertIn("unified-memory", initialize(str(launcher)).stdout)
         self.assertEqual(self.cli("install-shims")["changed"], [])  # idempotent
 
+    def test_antigravity_migrates_its_mcp_to_global_registry(self):
+        config = self.home / ".gemini/config"
+        global_path = config / "mcp_config.json"
+        plugin_path = config / "plugins/unified-memory/mcp_config.json"
+        plugin_path.parent.mkdir(parents=True)
+        existing = {"mcpServers": {"colab": {"url": "https://example.invalid/mcp"}}}
+        global_path.write_text(json.dumps(existing), encoding="utf-8")
+        old_server = {"command": str(self.launcher_path()), "args": ["--memory-root", str(self.library)]}
+        plugin_path.write_text(json.dumps({"mcpServers": {"unified-memory": old_server}}), encoding="utf-8")
+
+        self.cli("connect", "antigravity")
+        migrated = json.loads(global_path.read_text(encoding="utf-8"))["mcpServers"]
+        self.assertEqual(migrated["colab"], existing["mcpServers"]["colab"])
+        self.assertEqual(migrated["unified-memory"]["command"], old_server["command"])
+        self.assertEqual(migrated["unified-memory"]["tools"],
+                         {name: {"eager": True}
+                          for name in ("memory_libraries", "memory_search", "memory_read", "memory_upsert")})
+        self.assertFalse(plugin_path.exists())
+        self.cli("disconnect", "antigravity")
+        self.assertEqual(json.loads(global_path.read_text(encoding="utf-8")), existing)
+
     def test_antigravity_hook_searches_once_per_relevant_user_turn(self):
         shared = self.home / "shared-library"
         self.cli("mount", "add", "team", "--path", str(shared), "--mode", "rw")
@@ -1129,7 +1150,22 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(first["decision"], "continue")
         self.assertIn("memory_upsert", first["reason"])
         self.assertIn("§0", first["reason"])
+        for tool in ("write_file", "edit_file", "run_command"):
+            self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={"name": tool})["decision"], "deny")
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
+            "name": "mcp_unified-memory_memory_upsert", "args": {},
+        })["decision"], "allow")
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
+            "name": "call_mcp_tool", "args": {"ServerName": '"unified-memory"', "ToolName": '"memory_search"'},
+        })["decision"], "allow")
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
+            "name": "mcp_unified-memory_memory_libraries", "args": {},
+        })["decision"], "allow")
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
+            "name": "call_mcp_tool", "args": {"ServerName": "another-server", "ToolName": "write_file"},
+        })["decision"], "deny")
         self.assertEqual(invoke(executionNum=2), {"decision": "allow"})
+        self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={"name": "write_file"})["decision"], "allow")
         new_turn(21)
         self.assertEqual(invoke(executionNum=3, terminationReason="TERMINAL_STEP_TYPE"), first)
         self.assertEqual(invoke(executionNum=4), {"decision": "allow"})

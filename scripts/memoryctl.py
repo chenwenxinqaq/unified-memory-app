@@ -142,6 +142,8 @@ GEMINI_HOOK_EVENTS = ("SessionStart", "BeforeAgent", "AfterTool", "AfterAgent")
 AGY_RECALL_HOOK = "unified-memory-recall"
 AGY_REVIEW_HOOK = "unified-memory-review"
 AGY_HOOK_SCRIPT = "scripts/antigravity_hook.py"
+AGY_MCP_KEY = "unified-memory"
+AGY_REVIEW_TOOLS = ("memory_libraries", "memory_search", "memory_read", "memory_upsert")
 SKILLS_DIR = MEMORY_ROOT / "skills"
 
 MD_START = "<!-- unified-memory:managed:start -->"
@@ -171,6 +173,8 @@ MANAGED_MD_BODY = f"""{MD_START}
 AGY_RULE_CONTENT = f"""---
 trigger: always_on
 ---
+
+Antigravity 的自动记忆复盘只使用 Unified Memory MCP。搜索、读取和写入优先调用模型当前可见的直接 MCP 工具；如果工具不可用或调用失败，结束复盘并说明未保存，不手工编辑条目或索引。
 
 {MANAGED_MD_BODY}
 """
@@ -780,7 +784,7 @@ def agent_specs(home=None):
             "plugin_dir": home / ".gemini" / "config" / "plugins" / "unified-memory",
             "skills_dir": home / ".gemini" / "config" / "plugins" / "unified-memory" / "skills",
             "legacy_gemini_md": home / ".gemini" / "GEMINI.md",
-            "legacy_mcp_json": home / ".gemini" / "config" / "mcp_config.json",
+            "mcp_path": home / ".gemini" / "config" / "mcp_config.json",
             "legacy_skill_link": home / ".gemini" / "config" / "skills" / "unified-memory",
         },
         "deepseek": {
@@ -970,7 +974,6 @@ def desired_toml_block(command=None, args=None, *, configure_env=True):
 
 def desired_agy_plugin_files():
     """Return expected core files inside ~/.gemini/config/plugins/unified-memory/."""
-    py_cmd, args = desired_mcp_args()
     plugin_json = json.dumps(
         {
             "name": "unified-memory",
@@ -981,16 +984,75 @@ def desired_agy_plugin_files():
         ensure_ascii=False,
         indent=2,
     ) + "\n"
-    mcp_json = json.dumps(
-        {"mcpServers": {"unified-memory": {"command": py_cmd, "args": args}}},
-        ensure_ascii=False,
-        indent=2,
-    ) + "\n"
     return {
         "plugin.json": plugin_json,
-        "mcp_config.json": mcp_json,
         "rules/unified-memory.md": AGY_RULE_CONTENT,
     }
+
+
+def is_our_agy_mcp(entry):
+    if not isinstance(entry, dict):
+        return False
+    args = entry.get("args", [])
+    return isinstance(args, list) and all(isinstance(arg, str) for arg in args) and is_our_mcp_entry(
+        entry.get("command"), args
+    )
+
+
+def desired_agy_mcp_entry(current):
+    command, args = desired_mcp_args()
+    env = current.get("env", {})
+    tools = current.get("tools", {})
+    if not isinstance(env, dict) or not isinstance(tools, dict):
+        raise ValueError("Antigravity Unified Memory MCP env 和 tools 必须是 JSON 对象。")
+    for name in AGY_REVIEW_TOOLS:
+        if not isinstance(tools.get(name, {}), dict):
+            raise ValueError(f"Antigravity MCP 工具配置 {name} 必须是 JSON 对象。")
+    eager = {name: {**tools.get(name, {}), "eager": True} for name in AGY_REVIEW_TOOLS}
+    return {
+        **current, "command": command, "args": args,
+        "env": {**env, "UNIFIED_MEMORY_CLIENT": "Antigravity"},
+        "tools": {**tools, **eager},
+    }
+
+
+def configure_agy_mcp(spec, changes, *, connect):
+    """Keep one managed server in the global registry, preserving other entries."""
+    path = spec["mcp_path"]
+    if path.is_symlink():
+        raise ValueError(f"Antigravity MCP 配置是符号链接：{path}")
+    data = read_json_mcp(path)
+    servers = data.get("mcpServers") or {}
+    current = servers.get(AGY_MCP_KEY)
+    if not connect:
+        if is_our_agy_mcp(current):
+            del servers[AGY_MCP_KEY]
+            atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            changes.append(f"removed Unified Memory MCP from {path}")
+        return
+
+    old_path = spec["plugin_dir"] / "mcp_config.json"
+    if old_path.is_symlink():
+        raise ValueError(f"Antigravity 插件 MCP 配置是符号链接：{old_path}")
+    old_data = read_json_mcp(old_path)
+    old_servers = old_data.get("mcpServers") or {}
+    legacy = old_servers.get(AGY_MCP_KEY)
+    for candidate, candidate_path in ((servers, path), (old_servers, old_path)):
+        if AGY_MCP_KEY in candidate and not is_our_agy_mcp(candidate[AGY_MCP_KEY]):
+            raise ValueError(f"{candidate_path} 已有另一个同名 MCP 服务，请先核对。")
+    desired = desired_agy_mcp_entry(current or legacy or {})
+    if current != desired:
+        servers[AGY_MCP_KEY] = desired
+        data["mcpServers"] = servers
+        atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        changes.append(f"registered Unified Memory MCP in {path}")
+    if legacy is not None:
+        del old_servers[AGY_MCP_KEY]
+        if not old_servers and set(old_data) == {"mcpServers"}:
+            old_path.unlink()
+        else:
+            atomic_write(old_path, json.dumps(old_data, ensure_ascii=False, indent=2) + "\n")
+        changes.append(f"removed duplicate Unified Memory MCP from {old_path}")
 
 
 def desired_agy_hooks(current):
@@ -1000,7 +1062,7 @@ def desired_agy_hooks(current):
     handler = {"type": "command", "command": command, "timeout": 5}
     desired = {
         AGY_RECALL_HOOK: {"PreInvocation": [handler]},
-        AGY_REVIEW_HOOK: {"Stop": [handler]},
+        AGY_REVIEW_HOOK: {"Stop": [handler], "PreToolUse": [{"matcher": ".*", "hooks": [handler]}]},
     }
     for name, entry in desired.items():
         previous = current.get(name)
@@ -1169,7 +1231,7 @@ def inspect_agy_plugin(agent_id, spec):
         issues.append(str(exc))
 
     rule_path = pdir / "rules" / "unified-memory.md"
-    mcp_path = pdir / "mcp_config.json"
+    mcp_path = spec["mcp_path"]
     manifest_path = pdir / "plugin.json"
     hooks_path = pdir / "hooks.json"
 
@@ -1205,17 +1267,25 @@ def inspect_agy_plugin(agent_id, spec):
                 inst_state = "drifted"
                 issues.append("plugin rules/unified-memory.md differs from current template")
 
-    if not mcp_path.is_file() or not manifest_path.is_file():
-        mcp_state = "missing"
-        issues.append("plugin.json or mcp_config.json missing")
-    elif (
-        mcp_path.read_text(encoding="utf-8") == expected["mcp_config.json"]
-        and manifest_path.read_text(encoding="utf-8") == expected["plugin.json"]
-    ):
-        mcp_state = "managed"
-    else:
-        mcp_state = "drifted"
-        issues.append("plugin mcp_config.json or plugin.json drifted")
+    try:
+        global_servers = read_json_mcp(mcp_path).get("mcpServers") or {}
+        legacy_servers = read_json_mcp(pdir / "mcp_config.json").get("mcpServers") or {}
+        entry = global_servers.get(AGY_MCP_KEY)
+        if AGY_MCP_KEY in global_servers and not is_our_agy_mcp(entry):
+            mcp_state = "modified"
+            issues.append("Global Antigravity MCP already has a different unified-memory server")
+        elif entry is None or not manifest_path.is_file():
+            mcp_state = "missing"
+            issues.append("Global Antigravity Unified Memory MCP or plugin manifest needs sync")
+        elif (entry == desired_agy_mcp_entry(entry) and AGY_MCP_KEY not in legacy_servers
+              and manifest_path.read_text(encoding="utf-8") == expected["plugin.json"]):
+            mcp_state = "managed"
+        else:
+            mcp_state = "drifted"
+            issues.append("Global Antigravity Unified Memory MCP or plugin manifest needs sync")
+    except (OSError, ValueError) as exc:
+        mcp_state = "modified"
+        issues.append(str(exc))
 
     skill_state, linked_cnt, total_cnt, skill_issues = inspect_skills_dir(spec["skills_dir"])
     issues.extend(skill_issues)
@@ -1681,15 +1751,6 @@ def _cleanup_legacy_agy_loose_files(spec, changes):
                 gem_md.unlink()
             changes.append(f"cleaned legacy block from {gem_md}")
 
-    mcp_json = spec["legacy_mcp_json"]
-    if mcp_json.is_file():
-        data = _read_json_object(mcp_json, "Antigravity 旧版 MCP 配置")
-        servers = data.get("mcpServers") or {}
-        if isinstance(servers, dict) and "unified-memory" in servers:
-            del servers["unified-memory"]
-            atomic_write(mcp_json, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-            changes.append(f"migrated unified-memory out of loose {mcp_json} into plugin")
-
     slink = spec["legacy_skill_link"]
     if slink.is_symlink():
         slink.unlink()
@@ -1724,7 +1785,8 @@ def _validate_gemini_settings(data, path):
         other_client_files.extend(other[key] for key in ("instructions", "hooks_path") if key in other)
         if "plugin_dir" in other:
             other_client_files.extend(other["plugin_dir"] / relative for relative in desired_agy_plugin_files())
-            other_client_files.extend(other["plugin_dir"] / relative for relative in ("hooks.json", AGY_HOOK_SCRIPT))
+            other_client_files.extend(other["plugin_dir"] / relative
+                                      for relative in ("mcp_config.json", "hooks.json", AGY_HOOK_SCRIPT))
     for target in (path.resolve(), inst_path.resolve()):
         protected_roots = (MEMORY_ROOT, FRAMEWORK_ROOT, STATE_DIR.parent, config_base_dir())
         if any(target == root or root in target.parents for root in protected_roots):
@@ -2091,6 +2153,7 @@ def connect_agent(agent_id, spec, dry_run=False):
             return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
         if spec.get("mode") == "agy_plugin":
             pdir = spec["plugin_dir"]
+            configure_agy_mcp(spec, changes, connect=True)
             expected = desired_agy_plugin_files()
             for rel, content in expected.items():
                 dest = pdir / rel
@@ -2226,6 +2289,7 @@ def disconnect_agent(agent_id, spec, force=False):
                     raise RuntimeError(
                         f"Managed rule in {rule_path} was edited manually; reconcile or re-run with --force."
                     )
+            configure_agy_mcp(spec, changes, connect=False)
             if pdir.exists():
                 shutil.rmtree(pdir)
                 changes.append(f"removed Antigravity plugin {pdir}")
