@@ -152,6 +152,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
     ``memory_search`` agree on what matches and how strongly.
     """
     has_temporal_cue, pure_temporal, raw_terms, subtokens, procedure_variants = query_plan(q)
+    text_search = bool(q.strip()) and not pure_temporal
 
     now_ep = datetime.now().astimezone().timestamp()
     window_cutoff = now_ep - 7 * 86400 if window == "7d" else None
@@ -166,7 +167,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
             if window_cutoff is not None and topic.updated_epoch < window_cutoff:
                 continue
             score = 1
-            if raw_terms:
+            if text_search:
                 name, description, body_text = topic_search_fields(library, topic)
                 score, _, _ = mcp_server.relevance(
                     raw_terms, subtokens, procedure_variants, name, topic.title, description, body_text
@@ -186,7 +187,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
             if window_cutoff is not None and item.updated_epoch < window_cutoff:
                 continue
             score = 1
-            if raw_terms:
+            if text_search:
                 score, _, _ = mcp_server.relevance(
                     raw_terms, subtokens, procedure_variants, item.name, item.title, item.description, item.body
                 )
@@ -210,6 +211,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
 def filter_skills(skills_matrix, q, cat, sk_state):
     """Filter unified skills by category, enabled state, and search query."""
     raw_terms, subtokens = mcp_server.build_query_features(q)
+    text_search = bool(q.strip())
     out = []
     for sk in skills_matrix:
         if cat and sk["category"] != cat:
@@ -219,7 +221,7 @@ def filter_skills(skills_matrix, q, cat, sk_state):
         if sk_state == "disabled" and sk["enabled"]:
             continue
         score = 1
-        if raw_terms:
+        if text_search:
             body_txt = ""
             sk_md = Path(sk["path"]) / "SKILL.md"
             if sk_md.is_file():

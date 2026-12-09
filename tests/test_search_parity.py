@@ -44,7 +44,7 @@ class SearchParityTests(unittest.TestCase):
         return sorted((hit["path"], hit["score"]) for hit in self.store.search(q, limit=50, ranker="legacy"))
 
     def test_same_matches_and_scores_as_mcp_search(self):
-        for q in ("版本手册", "打包流程", "docker", "构建", "最近 构建", "recipe", "不存在的词组"):
+        for q in ("版本手册", "打包流程", "docker", "构建", "最近 构建", "recipe", "不存在的词组", "a and the"):
             with self.subTest(q=q):
                 self.assertEqual(self.manager_hits(q), self.mcp_hits(q))
 

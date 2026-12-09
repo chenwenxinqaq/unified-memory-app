@@ -150,6 +150,26 @@ class MatchStrengthTests(unittest.TestCase):
         self.assertTrue(all(h["match"] == "fuzzy" for h in fuzzy))
         self.assertEqual(self.store.search("最近")[0]["match"], "recent")
 
+    def test_incidental_words_do_not_make_a_longer_query_relevant(self):
+        _write(self.store, "L1", "image-build", "镜像制作", "Build an image", "配置图表。")
+        _write(self.store, "L1", "hipporag", "HippoRAG 记忆检索", "Embedding 搜索", "研究笔记。")
+        for ranker in mcp_server.SEARCH_RANKERS:
+            for query in ("draw a hippo riding a bicycle", "画 河马 骑 自行车", "image generation hippo bicycle",
+                          "a and the"):
+                with self.subTest(query=query, ranker=ranker):
+                    self.assertEqual(self.store.search(query, ranker=ranker), [])
+        self.assertEqual(self.store.search("docker 缓存 失效")[0]["match"], "full")
+        hits = self.store.search("docker 缓存 过期")
+        self.assertEqual([(hit["ref"], hit["match"]) for hit in hits],
+                         [("methods/docker-build-cache-fix.md", "partial")])
+
+    def test_topics_and_identifiers_can_support_partial_matches(self):
+        _write(self.store, "L3", "review", "项目审查", "P2 待确认", "完成审查。")
+        _write(self.store, "L3", "calculation", "Token 成本", "测算记录", "记录一次开销。")
+        _write(self.store, "L3", "counter", "Token 计数", "Token 字段", "Token 样本。")
+        self.assertEqual([hit["ref"] for hit in self.store.search("P2 问题 没修")], ["projects/review.md"])
+        self.assertEqual(self.store.search("token 开销测量")[0]["ref"], "projects/calculation.md")
+
     def test_eval_axes_and_abstention(self):
         class _Wrap:
             def __init__(self, store):

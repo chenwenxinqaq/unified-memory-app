@@ -67,6 +67,7 @@ INDEX_LINK_RE = re.compile(
     r"^\s*[-*+]\s+\[(.+?)\]\((?:<([^>]+)>|([^\s()]+))\)(?:\s+[—–-]\s+(.+))?$"
 )
 CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+CJK_CHARACTER_RE = re.compile(r"[\u4e00-\u9fff]")
 # Chinese has no spaces, so queries are matched by overlapping bigrams. These
 # function particles carry no topic, and bigrams that straddle one (的打 in
 # 桌面版的打包) match unrelated entries while pushing up the number of bigrams a
@@ -78,6 +79,10 @@ PROCEDURE_SUFFIXES = ("步骤", "方法", "流程")
 ALNUM_RUN_RE = re.compile(r"[a-z0-9_.-]{2,}")
 WORD_RUN_RE = re.compile(r"[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?")
 WORD_PART_RE = re.compile(r"[a-z0-9]+")
+QUERY_STOP_WORDS = frozenset(
+    "a an and are as at be by for from in is it of on or that the this to was were with".split()
+)
+QUERY_IDENTIFIER_RE = re.compile(r"(?=[a-z0-9_.-]*[a-z])(?=[a-z0-9_.-]*[0-9])[a-z0-9_.-]+")
 # BM25F field weights: a match in the entry name or title says more than one in the body.
 BM25F_FIELDS = (("name", 3.0), ("title", 3.0), ("description", 2.0), ("body", 1.0))
 BM25_K1 = 1.2
@@ -582,8 +587,12 @@ def cjk_chunks(cjk_run):
 
 def build_query_features(query):
     """Extract whitespace terms plus CJK bigrams/subtokens for partial phrase recall."""
-    q_cf = query.strip().casefold()
-    raw_terms = [t for t in q_cf.split() if t]
+    words = query.casefold().split()
+    raw_terms = list(dict.fromkeys(
+        word for word in words
+        if word.strip(".,!?;:'\"()[]{}") not in QUERY_STOP_WORDS
+        and (len(words) == 1 or not CJK_CHARACTER_RE.fullmatch(word))
+    ))
     subtokens = []
     seen = set()
     for term in raw_terms:
@@ -702,8 +711,26 @@ def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf):
         if hit:
             matched_terms.append(term)
 
-    if score > 0 or not subtokens:
+    # One shared word in a longer query is often incidental. Require evidence
+    # covering at least half of its distinct terms before returning a literal hit.
+    min_terms = 1 if len(raw_terms) < 3 else (len(raw_terms) + 1) // 2
+    anchored_identifier = len(matched_terms) == 1 and any(
+        QUERY_IDENTIFIER_RE.fullmatch(term)
+        and any(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", field)
+                for field in (name_cf, title_cf, desc_cf))
+        for term in matched_terms
+    )
+    if len(matched_terms) >= min_terms or anchored_identifier:
+        if len(raw_terms) == 2 and len(matched_terms) == 1 and not anchored_identifier:
+            # Preserve short partials, but prefer entries that also cover a
+            # fragment of the second term over incidental one-term matches.
+            if not any(CJK_RUN_RE.fullmatch(tok) and tok not in matched_terms[0]
+                       and any(tok in field for field in (name_cf, title_cf, desc_cf, body_cf))
+                       for tok in subtokens):
+                score = max(1, score * 3 // 5)
         return score, matched_terms
+    if not subtokens:
+        return 0, []
 
     sub_hits = []
     sub_score = 0
@@ -721,7 +748,7 @@ def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf):
         if hit:
             sub_hits.append(tok)
 
-    min_required = 1 if len(subtokens) == 1 else max(2, (len(subtokens) + 1) // 2)
+    min_required = min_terms if len(subtokens) == 1 else max(min_terms, 2, (len(subtokens) + 1) // 2)
     if len(sub_hits) >= min_required:
         return sub_score, sub_hits
     return 0, []
@@ -2792,7 +2819,7 @@ TOOLS = [
     },
     {
         "name": "memory_search",
-        "description": "Search the personal library and available mounted shared libraries by default. Pass library='personal' or a shared mount id to search only that library. Each hit has match=full (every space-separated query word found), partial (some words) or fuzzy (fragments or a title variant shown as matched_phrase). Check the snippet before relying on partial or fuzzy hits, and say memory has no answer when none fits instead of using the closest entry. The best hit may carry see_also: entries it cites that this search did not return; read one when the answer needs the cited detail.",
+        "description": "Look up past decisions, project context, preferences, or methods using a few specific topic keywords. Default scope is the personal library plus available mounted shared libraries. Pass library='personal' or a shared mount id to narrow it. Match is full (all topic terms), partial (some topic terms), or fuzzy (fragments or a title variant shown as matched_phrase). Treat weak results as leads and use a hit only if it is relevant to the task. The best hit may carry see_also links to cited entries.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3207,7 +3234,7 @@ def process_one_message(store, msg):
                 "serverInfo": {"name": "unified-memory", "version": "1.2.0"},
                 "instructions": (
                     "Unified Memory stores persistent personal and shared knowledge across sessions. "
-                    "At task start, call memory_search(compact=true) for relevant constraints, methods, preferences, and project context, then use memory_read (paths, outline, or section) to inspect details. "
+                    "When a task depends on prior decisions, project context, preferences, or constraints, use memory_search(compact=true) with specific topic keywords, then inspect relevant hits with memory_read. Skip memory lookup for self-contained requests, such as a standalone image prompt, unless the user refers to past work or asks for recall. "
                     "Capture verified root causes, non-obvious fixes, reusable workflows, key decisions, and user preferences or corrections as soon as they are confirmed—do not wait to be reminded. "
                     "Prefer memory_upsert(mode='append') or memory_upsert(section='...') to update an existing entry incrementally without rewriting the whole file, and do a quick capture check before ending substantial work. "
                     "Follow MEMORY.md §0 for layering and never store plaintext secrets or credentials."
