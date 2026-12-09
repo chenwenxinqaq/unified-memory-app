@@ -271,7 +271,22 @@ def search(launcher, memory_root, query):
     return []
 
 
+def skill_only():
+    # This hook is copied into the client plugin and must remain standalone.
+    configured = os.environ.get("UNIFIED_MEMORY_CONFIG_DIR")
+    directory = Path(configured).expanduser() if configured else Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser() / "unified-memory"
+    try:
+        data = json.loads((directory / "activation.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return not isinstance(data, dict) or data.get("mode") != "automatic"
+
+
 def handle(payload, launcher, memory_root):
+    if skill_only():
+        return {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
     event = payload.get("hookEventName")
     raw = payload.get("lastUserInput")
     prompt = " ".join(raw.split()) if isinstance(raw, str) else ""

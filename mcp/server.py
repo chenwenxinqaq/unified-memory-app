@@ -28,6 +28,7 @@ from library_paths import (
     resolve_libraries,
     unlock_file,
 )
+import activation_policy
 import audit_log
 import handoff
 import l0_guard
@@ -3297,7 +3298,7 @@ def process_one_message(store, msg):
                 "protocolVersion": negotiated,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "unified-memory", "version": "1.2.0"},
-                "instructions": (
+                "instructions": activation_policy.MANUAL_INSTRUCTIONS if activation_policy.skill_only() else (
                     "Unified Memory stores persistent personal and shared knowledge across sessions. "
                     "When a task depends on prior decisions, project context, preferences, or constraints, use memory_search(compact=true) with specific topic keywords, then inspect relevant hits with memory_read. Skip memory lookup for self-contained requests, such as a standalone image prompt, unless the user refers to past work or asks for recall. "
                     "Capture verified root causes, non-obvious fixes, reusable workflows, key decisions, and user preferences or corrections as soon as they are confirmed—do not wait to be reminded. "
@@ -3308,7 +3309,11 @@ def process_one_message(store, msg):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": TOOLS}
+            tools = TOOLS
+            if activation_policy.skill_only():
+                tools = [dict(tool, description=activation_policy.MANUAL_INSTRUCTIONS + "\n\n" + tool["description"])
+                         for tool in TOOLS]
+            result = {"tools": tools}
         elif method == "tools/call":
             result = handle_tool_call(store, params.get("name", ""), params.get("arguments") or {})
         else:

@@ -201,7 +201,8 @@ class WriteSafetyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "title must be a single non-empty line"):
             self.store.upsert_entry(layer="L1", name="brand-new", body="没有标题的新条目。", mode="append")
 
-    def test_mcp_initialize_returns_write_guidance_instructions_for_all_clients(self):
+    @patch.object(mcp_server.activation_policy, "skill_only", return_value=False)
+    def test_mcp_initialize_returns_write_guidance_instructions_for_all_clients(self, _mode):
         resp = mcp_server.process_one_message(
             self.store,
             {

@@ -188,3 +188,14 @@ python3 scripts/memoryctl.py sync run all
 ## 许可证
 
 本项目以 MIT 许可证发布，见 `LICENSE`。随桌面应用分发的 Git 和 Git Credential Manager 沿用各自的许可证，见 `desktop/licenses/`。
+
+
+### 按需使用统一记忆（仅 skill 模式）
+
+在控制 App 的「客户端接入」页，将「统一记忆启用方式」切换为「仅 skill 模式」。设置只作用于本机，会同步更新已接入客户端的受管规则、移除自动记忆 hooks，并保留 MCP 工具和技能分发；新接入客户端也沿用该设置。切换后重启客户端或打开新会话，以刷新缓存的规则、技能描述和 MCP 提示。
+
+仅 skill 模式下，普通任务不会自动搜索、读取、写入记忆或提醒沉淀。只有用户手动调用 `unified-memory` 技能，或明确要求「使用统一记忆 / 统一内存 / Unified Memory」时，才在当前请求内按技能和 `MEMORY.md` §0 使用记忆。其他技能调用不会启用统一记忆。Git 同步与控制 App 中的主动操作仍可使用。
+
+CLI：`umem activation` 查看设置；`umem activation skill-only` 开启；`umem activation automatic` 恢复自动模式。已有安装默认保持自动模式。客户端同步失败时保留所选模式并列出失败项，可再次执行命令重试；不自动接入尚未配置的客户端。
+
+此开关控制集成规则、hooks 和工具提示，不是按用户原话鉴权的存储访问控制。MCP 不掌握完整用户意图；明确调用后的读写工具仍正常工作。
