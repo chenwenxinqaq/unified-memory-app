@@ -1100,6 +1100,7 @@ class PublicFrameworkTests(unittest.TestCase):
                                                       input=json.dumps(payload)))
 
         self.assertEqual(invoke("你好", 0), {})
+        self.assertEqual(invoke("画河马骑自行车", 0), {})
         prompt = "上次 CI release。只列约定，无需改动文件。"
         response = invoke(prompt, 1)
         message = response["injectSteps"][0]["systemMessage"]["systemMessage"]
