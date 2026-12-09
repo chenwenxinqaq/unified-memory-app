@@ -1412,7 +1412,8 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         nested.mkdir()
         self.assertFalse(sync_git.is_git_repo(nested))
         self.assertTrue(sync_git.is_git_repo(parent))
-        sync_git.ensure_repo(nested)
+        with mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": str(self.home / "state-nested")}):
+            sync_git.ensure_repo(nested)
         self.assertTrue(sync_git.is_git_repo(nested))
 
     def test_multi_library_mounts_permissions_and_web_ro_guard(self):

@@ -1,8 +1,10 @@
 """Integration tests for MCP write-triggered asynchronous sync enqueueing."""
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import sys
 
@@ -38,6 +40,13 @@ def _make_library(path):
 
 
 class McpAsyncSyncTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        environment = mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": state.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_successful_upsert_enqueues_after_local_write(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "library"

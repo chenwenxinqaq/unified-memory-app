@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -77,7 +78,9 @@ class UsageStatsTests(unittest.TestCase):
             for folder in ("constraints", "methods", "preferences", "projects", "archive", "user-managed"):
                 (root / folder).mkdir()
             events = []
-            with mock.patch.object(mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True):
+            with mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": str(Path(tmp) / "state")}), mock.patch.object(
+                mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True
+            ):
                 store = mcp_server.MemoryStore(root)
                 store.upsert_entry("L1", "one", "条目一", "摘要一", "机密正文一")
                 store.upsert_entry("L1", "two", "条目二", "摘要二", "机密正文二")
@@ -98,7 +101,9 @@ class ToolCallAuditSizeTests(unittest.TestCase):
             for folder in ("constraints", "methods", "preferences", "projects", "archive", "user-managed"):
                 (root / folder).mkdir()
             events = []
-            with mock.patch.object(mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True):
+            with mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": str(Path(tmp) / "state")}), mock.patch.object(
+                mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True
+            ):
                 store = mcp_server.MemoryStore(root)
                 store.upsert_entry("L1", "csv-report", "周报用 CSV", "周报一律用 CSV", "正文内容")
                 result = mcp_server.handle_tool_call(store, "memory_search", {"query": "CSV"})
@@ -155,7 +160,9 @@ class ToolCallAuditSizeTests(unittest.TestCase):
             for folder in ("constraints", "methods", "preferences", "projects", "archive", "user-managed"):
                 (root / folder).mkdir()
             events = []
-            with mock.patch.object(mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True):
+            with mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": str(Path(tmp) / "state")}), mock.patch.object(
+                mcp_server.audit_log, "record", side_effect=lambda event, **_: events.append(event) or True
+            ):
                 store = mcp_server.MemoryStore(root)
                 mcp_server.handle_tool_call(
                     store,

@@ -1,10 +1,12 @@
 """Consolidation checks must find real mess and stay quiet about the rest."""
 
+import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "scripts"))
@@ -119,6 +121,9 @@ class LintStoreTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        environment = mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": str(Path(tmp.name) / "local-state")})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.store = _store(Path(tmp.name), "personal")
 
     def test_fresh_entry_passes_and_stale_snapshot_is_caught(self):

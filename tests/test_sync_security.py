@@ -18,6 +18,13 @@ import sync_git  # noqa: E402
 
 
 class SyncSecurityTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        environment = mock.patch.dict(os.environ, {"UNIFIED_MEMORY_STATE_DIR": state.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_sync_tolerates_leftover_index_conflict_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
