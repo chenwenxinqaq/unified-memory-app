@@ -3,7 +3,7 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 import json
 import math
@@ -67,7 +67,6 @@ INDEX_LINK_RE = re.compile(
     r"^\s*[-*+]\s+\[(.+?)\]\((?:<([^>]+)>|([^\s()]+))\)(?:\s+[—–-]\s+(.+))?$"
 )
 CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
-CJK_CHARACTER_RE = re.compile(r"[\u4e00-\u9fff]")
 # Chinese has no spaces, so queries are matched by overlapping bigrams. These
 # function particles carry no topic, and bigrams that straddle one (的打 in
 # 桌面版的打包) match unrelated entries while pushing up the number of bigrams a
@@ -83,6 +82,8 @@ QUERY_STOP_WORDS = frozenset(
     "a an and are as at be by for from in is it of on or that the this to was were with".split()
 )
 QUERY_IDENTIFIER_RE = re.compile(r"(?=[a-z0-9_.-]*[a-z])(?=[a-z0-9_.-]*[0-9])[a-z0-9_.-]+")
+CARD_LABEL_RE = re.compile(r"(?<![a-z0-9])([a-z])\s+卡(?![a-z0-9])")
+CARD_TERM_RE = re.compile(r"[a-z]卡")
 # BM25F field weights: a match in the entry name or title says more than one in the body.
 BM25F_FIELDS = (("name", 3.0), ("title", 3.0), ("description", 2.0), ("body", 1.0))
 BM25_K1 = 1.2
@@ -587,11 +588,11 @@ def cjk_chunks(cjk_run):
 
 def build_query_features(query):
     """Extract whitespace terms plus CJK bigrams/subtokens for partial phrase recall."""
-    words = query.casefold().split()
+    words = CARD_LABEL_RE.sub(r"\g<1>卡", query.casefold()).split()
     raw_terms = list(dict.fromkeys(
         word for word in words
         if word.strip(".,!?;:'\"()[]{}") not in QUERY_STOP_WORDS
-        and (len(words) == 1 or not CJK_CHARACTER_RE.fullmatch(word))
+        and (len(words) == 1 or len(word) > 1)
     ))
     subtokens = []
     seen = set()
@@ -693,19 +694,25 @@ def bm25f_scores(docs, query_terms):
     return scores
 
 
+def literal_query_match(term, field):
+    if CARD_TERM_RE.fullmatch(term):
+        return bool(re.search(rf"(?<![a-z0-9]){term[0]}\s*卡", field))
+    return term in field
+
+
 def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf):
     """Score an entry against exact query terms and fallback CJK bigrams."""
     score = 0
     matched_terms = []
     for term in raw_terms:
         hit = False
-        if term in name_cf or term in title_cf:
+        if literal_query_match(term, name_cf) or literal_query_match(term, title_cf):
             score += 8
             hit = True
-        if term in desc_cf:
+        if literal_query_match(term, desc_cf):
             score += 5
             hit = True
-        if term in body_cf:
+        if literal_query_match(term, body_cf):
             score += 2
             hit = True
         if hit:
@@ -796,9 +803,7 @@ def relevance(raw_terms, subtokens, procedure_variants, name, title, description
     Returns ``(score, matched, matched_phrase)``. A score of 0 means no match.
     """
     title_cf = title.casefold()
-    score, matched = score_fields(
-        raw_terms, subtokens, name.casefold(), title_cf, description.casefold(), body.casefold()
-    )
+    score, matched = score_fields(raw_terms, subtokens, name.casefold(), title_cf, description.casefold(), body.casefold())
     if score:
         return score, matched, ""
     # A complete variant in a title provides better evidence than
@@ -1299,10 +1304,10 @@ class MemoryStore:
                 if (include_archived or layer == "L4")
                 else [it for it in all_items if it["layer"] != "L4"] or all_items
             )
-            candidates.sort(key=lambda it: (-it["updated_epoch"], it["layer"], it["path"]))
+            candidates.sort(key=lambda it: (bool(it.get("expired")), -it["updated_epoch"], it["layer"], it["path"]))
             return [
                 {
-                    "score": 10,
+                    "score": 7 if it.get("expired") else 10,
                     "match": "recent",
                     **self._result_metadata(),
                     "ref": self._entry_ref(it["path"]),
@@ -1314,6 +1319,9 @@ class MemoryStore:
                     "status": it["status"],
                     "created_at": it["created_at"],
                     "updated_at": it["updated_at"],
+                    **({"verified_at": it["verified_at"]} if it.get("verified_at") else {}),
+                    **({"valid_until": it["valid_until"]} if it.get("valid_until") else {}),
+                    **({"expired": True} if it.get("expired") else {}),
                     "snippet": first_summary_snippet(it["body"]),
                 }
                 for it in candidates[:capped_limit]
@@ -1363,7 +1371,7 @@ class MemoryStore:
             snippet = ""
             for line in item["body"].splitlines():
                 line_cf = line.casefold()
-                if any(tok in line_cf for tok in matched):
+                if any(literal_query_match(tok, line_cf) for tok in matched):
                     snippet = line.strip()[:240]
                     break
 
@@ -1584,7 +1592,7 @@ class MemoryStore:
 
     def upsert_entry(self, layer, name, title="", description="", body="", topic_type="", user_managed=False,
                      expected_updated_at="", mode="replace", section="", verified_at=None, valid_until=None,
-                     require_l0_approval=False, client_name=""):
+                     require_l0_approval=False, client_name="", _approved_proposal=None, _in_batch=False):
         """Create or update a memory entry under lock, backing up previous versions to trash.
 
         ``expected_updated_at`` turns the write into a compare-and-set: if the entry
@@ -1634,7 +1642,8 @@ class MemoryStore:
             if title or description:
                 related = self._similar_entries(f"{title} {description}", name)
 
-        with self.write_lock():
+        approval = self._consume_l0_proposal(_approved_proposal) if _approved_proposal else nullcontext()
+        with (nullcontext() if _in_batch else self.write_lock()), approval:
             ts_now = now_iso()
             if user_managed:
                 target = self.root / "user-managed" / f"{name}.md"
@@ -1733,6 +1742,8 @@ class MemoryStore:
                 and (self.root / other_folder / f"{name}.md").is_file()
             ]
             current_paths = ([target] if target.is_file() else []) + [path for path, _ in stale_files]
+            if _approved_proposal and _approved_proposal.get("action") == "create" and current_paths:
+                raise ValueError("该 L0 提案提交后已创建同名条目，请重新核对。")
             if (expected_updated_at or "").strip() and len(current_paths) > 1:
                 raise ValueError(
                     "Entry changed since you read it: multiple layers contain this name. "
@@ -1812,7 +1823,7 @@ class MemoryStore:
 
             if stage_only:
                 action = "update" if current_paths else "create"
-                base_updated_at = str(existing_meta.get("updated_at") or "").strip() if previous is not None else ""
+                base_updated_at = prior_timestamps[0][1] if prior_timestamps else ""
                 proposal = l0_guard.stage_proposal(
                     self.root,
                     name=name,
@@ -1879,8 +1890,10 @@ class MemoryStore:
                 migrated_from.append(stale_rel)
 
             message = f"memory({self.library_id}): upsert {rel_path}"
-            sync_status = self._maybe_auto_commit(message)
-            self._enqueue_async_sync(message)
+            sync_status = None
+            if not _in_batch:
+                sync_status = self._maybe_auto_commit(message)
+                self._enqueue_async_sync(message)
             res = {
                 **self._result_metadata(),
                 "ref": self._entry_ref(rel_path),
@@ -1934,34 +1947,42 @@ class MemoryStore:
     def list_l0_proposals(self):
         return l0_guard.list_proposals(self.root)
 
+    @contextmanager
+    def _consume_l0_proposal(self, proposal):
+        """Validate and remove only this revision, with the library lock held."""
+        with l0_guard.queue_lock(self.root) as directory:
+            pending = l0_guard.read_proposal(self.root, proposal["id"])
+            if pending.get("revision") != proposal.get("revision"):
+                raise ValueError("该 L0 提案内容已更新，请刷新后重新核对。")
+            yield
+            (directory / f"{pending['id']}.json").unlink(missing_ok=True)
+
     def approve_l0_proposal(self, proposal_id, revision="", *, title=None, description=None, body=None):
         """Approve one staged L0 constraint proposal and write it into constraints/."""
         if self.mode == "ro":
             raise ValueError(f"Library '{self.library_id}' is read-only.")
         if "L0" not in self.allowed_layers:
             raise ValueError(f"Layer L0 is not allowed in library '{self.library_id}'.")
-        with l0_guard.queue_lock(self.root):
-            proposal = l0_guard.read_proposal(self.root, proposal_id)
-            if revision and revision != proposal.get("revision"):
-                raise ValueError("该 L0 提案内容已更新，请刷新后重新核对。")
-            eff_title = proposal["title"] if title is None else str(title).strip()
-            eff_desc = proposal["description"] if description is None else str(description).strip()
-            eff_body = proposal["body"] if body is None else str(body).strip()
-            res = self.upsert_entry(
-                layer="L0",
-                name=proposal["name"],
-                title=eff_title,
-                description=eff_desc,
-                body=eff_body,
-                topic_type=proposal.get("topic_type") or "feedback",
-                mode="replace",
-                verified_at=proposal.get("verified_at") or None,
-                valid_until=proposal.get("valid_until") or None,
-                require_l0_approval=False,
-            )
-            (l0_guard.queue_dir(self.root) / f"{proposal['id']}.json").unlink(missing_ok=True)
-            res["approved_proposal"] = proposal["id"]
-            return res
+        proposal = l0_guard.read_proposal(self.root, proposal_id)
+        if revision and revision != proposal.get("revision"):
+            raise ValueError("该 L0 提案内容已更新，请刷新后重新核对。")
+        if proposal.get("action") == "update" and not proposal.get("base_updated_at"):
+            raise ValueError("该 L0 提案缺少原条目版本，请重新提交后复核。")
+        res = self.upsert_entry(
+            layer="L0",
+            name=proposal["name"],
+            title=proposal["title"] if title is None else str(title).strip(),
+            description=proposal["description"] if description is None else str(description).strip(),
+            body=proposal["body"] if body is None else str(body).strip(),
+            topic_type=proposal.get("topic_type") or "feedback",
+            mode="replace",
+            verified_at=proposal.get("verified_at") or None,
+            valid_until=proposal.get("valid_until") or None,
+            expected_updated_at=proposal.get("base_updated_at") or "",
+            _approved_proposal=proposal,
+        )
+        res["approved_proposal"] = proposal["id"]
+        return res
 
     def reject_l0_proposal(self, proposal_id):
         """Discard one staged L0 constraint proposal without modifying the library."""
@@ -2363,7 +2384,8 @@ class MemoryStore:
         res.pop("content_warning", None)
         return res
 
-    def archive_entry(self, name="", user_managed=False, *, orig_rel="", before_archive=None):
+    def archive_entry(self, name="", user_managed=False, *, orig_rel="", before_archive=None,
+                      expected_updated_at="", _in_batch=False):
         """Archive a user-managed entry or move a standard topic into archive/."""
         if self.mode == "ro":
             raise ValueError(f"Library '{self.library_id}' is read-only.")
@@ -2373,7 +2395,7 @@ class MemoryStore:
             raise ValueError(f"Layer L4 (archive) is not enabled in library '{self.library_id}'.")
         if not orig_rel and before_archive is None and not NAME_RE.fullmatch(name):
             raise ValueError("Invalid entry name.")
-        with self.write_lock():
+        with nullcontext() if _in_batch else self.write_lock():
             if user_managed:
                 target = self.root / "user-managed" / f"{name}.md"
                 if not target.is_file():
@@ -2440,6 +2462,7 @@ class MemoryStore:
                 idx_info = indexed.get(old_rel, {})
                 raw = candidate.read_text(encoding="utf-8")
                 meta, body = parse_frontmatter(raw)
+                self._check_expected_updated(expected_updated_at, meta, candidate)
                 cre_at, old_updated, _, _ = file_timestamps(candidate, meta)
                 ts_now = now_iso(old_updated)
                 title = idx_info.get("title") or extract_title(body, name)
@@ -2464,8 +2487,10 @@ class MemoryStore:
                 )
                 candidate.unlink(missing_ok=True)
                 message = f"memory({self.library_id}): archive {old_rel} -> {new_rel}"
-                sync_status = self._maybe_auto_commit(message)
-                self._enqueue_async_sync(message)
+                sync_status = None
+                if not _in_batch:
+                    sync_status = self._maybe_auto_commit(message)
+                    self._enqueue_async_sync(message)
                 return self._with_sync_warning({
                     **self._result_metadata(),
                     "from": old_rel,
@@ -2475,6 +2500,37 @@ class MemoryStore:
                 }, sync_status)
 
         raise ValueError(f"Active entry not found: {name}")
+
+    def merge_and_archive(self, keep_rel, source_rel, layer, body, *, keep_version, source_version):
+        """Validate both draft bases, and roll back a failed second write."""
+        if self.mode != "rw" or layer not in self.allowed_layers or "L4" not in self.allowed_layers:
+            raise ValueError("This library does not allow merging and archiving these entries.")
+        with self.write_lock():
+            keep = self.resolve_safe(keep_rel)
+            source = self.resolve_safe(source_rel)
+            archive = self.resolve_safe(f"archive/{source.name}")
+            if keep != self.root / keep_rel or source != self.root / source_rel or archive != self.root / "archive" / source.name:
+                raise ValueError("Cannot merge linked memory entries.")
+            if not keep.is_file() or not source.is_file() or keep.stem == source.stem:
+                raise ValueError("The merge entries changed. Refresh the suggestion and try again.")
+            if archive.exists():
+                raise ValueError(f"Archive file already exists: archive/{source.name}")
+            originals = {path: path.read_text(encoding="utf-8") for path in (keep, source, self.index_path)}
+            self._check_expected_updated(keep_version, parse_frontmatter(originals[keep])[0], keep)
+            self._check_expected_updated(source_version, parse_frontmatter(originals[source])[0], source)
+            try:
+                updated = self.upsert_entry(layer, keep.stem, body=body, expected_updated_at=keep_version, _in_batch=True)
+                archived = self.archive_entry(orig_rel=source_rel, expected_updated_at=source_version, _in_batch=True)
+            except (OSError, ValueError, RuntimeError):
+                for path, original in originals.items():
+                    if not path.is_file() or path.read_text(encoding="utf-8") != original:
+                        atomic_write(path, original)
+                archive.unlink(missing_ok=True)
+                raise
+            message = f"memory({self.library_id}): merge {source_rel} into {keep_rel}"
+            sync_status = self._maybe_auto_commit(message)
+            self._enqueue_async_sync(message)
+            return self._with_sync_warning(updated, sync_status), archived
 
 
 class WorkspaceStore:
@@ -2674,12 +2730,19 @@ class WorkspaceStore:
         merged.sort(
             key=lambda pair: (
                 -pair[0].get("score", 0),
+                0 if pair[0].get("match") == "recent" or pair[0].get("library") == "personal" else 1,
                 -pair[1],
-                0 if pair[0].get("library") == "personal" else 1,
                 pair[0].get("layer", ""),
                 pair[0].get("path", ""),
             )
         )
+        # Preserve chronology for recent results while reserving room for one
+        # eligible personal result when shared volume would fill the list.
+        if capped_limit > 1 and merged and merged[0][0].get("match") == "recent":
+            personal = next((i for i, (hit, _) in enumerate(merged)
+                             if hit.get("library") == "personal" and not hit.get("expired")), None)
+            if personal is not None and personal >= capped_limit:
+                merged.insert(capped_limit - 1, merged.pop(personal))
         hits = [pair[0] for pair in merged[:capped_limit]]
         # Each library attached see_also to its own best hit; only the overall
         # top hit keeps it, so the agent gets one expansion, not one per library.
@@ -3193,6 +3256,8 @@ def _handle_tool_call(store, name, args):
                 "handoffs": handoff.list_handoffs(
                     personal.root,
                     include_done=bool(args.get("include_done", False)),
+                    workspace=args.get("workspace"),
+                    target_client=args.get("target_client"),
                 )
             }
         elif action == "read":

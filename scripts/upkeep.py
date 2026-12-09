@@ -311,6 +311,8 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "diff": diff,
                 "can_apply": store.mode == "rw",
                 "_merged_body": merged_body,
+                "_target_version": keep.get("updated_at"),
+                "_source_version": src.get("updated_at"),
             }
         )
 
@@ -353,6 +355,7 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "fingerprint": fp,
                 "diff": "",
                 "can_apply": store.mode == "rw",
+                "_target_version": entry.get("updated_at"),
             }
         )
 
@@ -402,6 +405,7 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "diff": diff,
                 "can_apply": store.mode == "rw",
                 "_compacted_body": compacted,
+                "_target_version": entry.get("updated_at"),
             }
         )
 
@@ -484,14 +488,10 @@ def apply_suggestion(store, suggestion_id, *, expected_fingerprint="", stale_day
 
     kind = item["kind"]
     if kind == "merge_duplicate":
-        merged_body = item["_merged_body"]
-        updated = store.upsert_entry(
-            layer=item["target_layer"],
-            name=item["target_name"],
-            body=merged_body,
-            mode="replace",
+        updated, archived = store.merge_and_archive(
+            item["target_path"], item["secondary_path"], item["target_layer"], item["_merged_body"],
+            keep_version=item["_target_version"], source_version=item["_source_version"],
         )
-        archived = store.archive_entry(name=item["secondary_name"])
         return {
             "applied": item["id"],
             "kind": kind,
@@ -499,7 +499,7 @@ def apply_suggestion(store, suggestion_id, *, expected_fingerprint="", stale_day
             "archived_path": archived.get("to") or archived.get("path"),
         }
     if kind == "archive_stale":
-        archived = store.archive_entry(name=item["target_name"])
+        archived = store.archive_entry(orig_rel=item["target_path"], expected_updated_at=item["_target_version"])
         return {
             "applied": item["id"],
             "kind": kind,
@@ -512,6 +512,7 @@ def apply_suggestion(store, suggestion_id, *, expected_fingerprint="", stale_day
             name=item["target_name"],
             body=item["_compacted_body"],
             mode="replace",
+            expected_updated_at=item["_target_version"],
         )
         return {
             "applied": item["id"],

@@ -170,6 +170,15 @@ class MatchStrengthTests(unittest.TestCase):
         self.assertEqual([hit["ref"] for hit in self.store.search("P2 问题 没修")], ["projects/review.md"])
         self.assertEqual(self.store.search("token 开销测量")[0]["ref"], "projects/calculation.md")
 
+    def test_card_labels_preserve_the_whole_search_term(self):
+        _write(self.store, "L1", "alpha-card", "A 卡配置", "第一类卡", "A卡的说明。")
+        _write(self.store, "L1", "beta-card", "B卡配置", "第二类卡", "B 卡的说明。")
+        _write(self.store, "L1", "cuda", "CUDA卡", "beta 库", "CUDA卡的数据。")
+        for query, ref in (("A 卡", "alpha-card"), ("B 卡", "beta-card"), ("B卡", "beta-card")):
+            with self.subTest(query=query):
+                self.assertEqual([(hit["ref"], hit["match"]) for hit in self.store.search(query)],
+                                 [(f"methods/{ref}.md", "full")])
+
     def test_eval_axes_and_abstention(self):
         class _Wrap:
             def __init__(self, store):

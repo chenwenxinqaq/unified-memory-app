@@ -190,6 +190,12 @@ class LintStoreTests(unittest.TestCase):
         self.assertEqual(hits[1]["path"], "projects/temp-token-policy.md")
         self.assertTrue(hits[1]["expired"])
 
+        recent = {hit["path"]: hit for hit in self.store.search("最近工作", limit=50)}
+        self.assertEqual(recent["projects/temp-token-policy.md"]["valid_until"], "2026-01-15")
+        self.assertTrue(recent["projects/temp-token-policy.md"]["expired"])
+        self.assertGreater(recent["projects/current-token-policy.md"]["score"],
+                           recent["projects/temp-token-policy.md"]["score"])
+
         lint_res = self.store.lint()
         expired_findings = [f for f in lint_res["findings"] if f["check"] == "expired-entry"]
         self.assertEqual(len(expired_findings), 1)

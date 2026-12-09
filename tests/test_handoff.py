@@ -99,10 +99,13 @@ class SessionHandoffTests(unittest.TestCase):
         self.assertIn("memory_read(paths=", created["briefing"])
 
         # 2. SessionStart hook in Claude Code surfaces the open handoff pack.
-        hook_out = cursor_hook.handle("SessionStart", {"session_id": "s-claude"}, self.root, client="claude")
+        hook_out = cursor_hook.handle("SessionStart", {"session_id": "s-claude", "cwd": "/repo/demo"},
+                                      self.root, client="claude")
         ctx = hook_out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("待接力会话交接包", ctx)
         self.assertIn(hid, ctx)
+        self.assertNotIn(hid, cursor_hook.build_context(self.root, workspace="/repo/other", client_name="Claude Code"))
+        self.assertNotIn(hid, cursor_hook.build_context(self.root, workspace="/repo/demo", client_name="Codex"))
 
         # 3. Desktop UI renders the handoff card with copyable briefing and controls.
         html = render_handoff_panel("tok", "primary", self.library)

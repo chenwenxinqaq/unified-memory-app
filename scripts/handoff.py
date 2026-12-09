@@ -211,7 +211,7 @@ def create_handoff(
     return result
 
 
-def list_handoffs(root, *, include_done=False, limit=20):
+def list_handoffs(root, *, include_done=False, limit=20, workspace=None, target_client=None):
     """List session handoff packs for a library, newest first."""
     directory = handoff_dir(root)
     if not directory.is_dir():
@@ -228,6 +228,13 @@ def list_handoffs(root, *, include_done=False, limit=20):
             continue
         if not include_done and item.get("status") == "done":
             continue
+        item_client = str(item.get("target_client") or "").strip()
+        item_workspace = str(item.get("workspace") or "").strip()
+        if target_client is not None and item_client and item_client.casefold() != target_client.strip().casefold():
+            continue
+        if workspace is not None and item_workspace:
+            if not workspace or Path(item_workspace).expanduser().resolve() != Path(workspace).expanduser().resolve():
+                continue
         items.append(item)
     items.sort(key=lambda it: (it.get("updated_at") or "", it.get("id") or ""), reverse=True)
     cap = max(1, min(int(limit or 20), 100))
@@ -306,10 +313,10 @@ def delete_handoff(root, handoff_id):
         return item
 
 
-def active_handoff_hint(root):
+def active_handoff_hint(root, *, workspace="", target_client=""):
     """Return a concise one-line SessionStart hint when an open handoff pack awaits pickup."""
     try:
-        active = list_handoffs(root, include_done=False, limit=3)
+        active = list_handoffs(root, include_done=False, limit=3, workspace=workspace, target_client=target_client)
     except Exception:
         return ""
     open_items = [it for it in active if it.get("status") == "open"] or active

@@ -17,6 +17,10 @@ from urllib.request import Request, urlopen
 CODE = Path(__file__).resolve().parent.parent
 
 
+def wrapped_request(prompt):
+    return f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nfixture\n</ADDITIONAL_METADATA>"
+
+
 class PublicFrameworkTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1080,6 +1084,8 @@ class PublicFrameworkTests(unittest.TestCase):
         self.cli("mount", "add", "team", "--path", str(shared), "--mode", "rw")
         self.tool("memory_upsert", dict(layer="L1", name="ci-release", title="CI release 指南",
                                        description="打包约定", body="从标签构建", library="team"))
+        self.tool("memory_upsert", dict(layer="L1", name="tailscale-connect", title="Tailscale 连接方法",
+                                       description="内网互联", body="先核对接入配置。"))
         self.cli("connect", "antigravity")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         hooks_path = plugin / "hooks.json"
@@ -1091,7 +1097,7 @@ class PublicFrameworkTests(unittest.TestCase):
         def invoke(prompt, step, invocation=0):
             if invocation == 0:
                 with transcript.open("a", encoding="utf-8") as output:
-                    output.write(json.dumps({"type": "USER_INPUT", "step_index": step, "content": prompt}) + "\n")
+                    output.write(json.dumps({"type": "USER_INPUT", "step_index": step, "content": wrapped_request(prompt)}) + "\n")
             payload = {"hookEventName": "PreInvocation", "conversationId": "one-long-session",
                        "lastUserInput": prompt, "transcriptPath": str(transcript),
                        "invocationNum": invocation, "initialNumSteps": step + 1}
@@ -1105,15 +1111,17 @@ class PublicFrameworkTests(unittest.TestCase):
         response = invoke(prompt, 1)
         message = response["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("team:methods/ci-release.md", message)
+        self.assertIn('"trust": "shared"', message)
         self.assertNotIn("从标签构建", message)
         self.assertEqual(invoke(prompt, 1, invocation=1), {})
         self.assertEqual(invoke(prompt, 5), response)  # Same words can be a new turn.
         self.assertEqual(invoke("上次 ZZZUNMATCHEDSYNTHETICTERM", 7), {})
+        self.assertIn("methods/tailscale-connect.md", str(invoke("之前咱们 Tailscale 怎么连的？", 9)))
         records = (self.home / ".local/state/unified-memory/global/audit.jsonl").read_text(encoding="utf-8")
         events = [json.loads(line) for line in records.splitlines()]
         searches = [event for event in events if event.get("tool") == "memory_search"]
         self.assertEqual([(e["client"], e["hits"]) for e in searches],
-                         [("Antigravity", 1), ("Antigravity", 1), ("Antigravity", 0)])
+                         [("Antigravity", 1), ("Antigravity", 1), ("Antigravity", 0), ("Antigravity", 1)])
 
         hooks["unified-memory-recall"]["enabled"] = False
         hooks["unified-memory-review"]["enabled"] = False
@@ -1135,10 +1143,10 @@ class PublicFrameworkTests(unittest.TestCase):
 
         def new_turn(index, content=prompt, work=()):
             with transcript.open("a", encoding="utf-8") as output:
-                steps = [{"type": "USER_INPUT", "step_index": index, "content": content}]
+                steps = [{"type": "USER_INPUT", "step_index": index, "content": wrapped_request(content)}]
                 if work:
                     steps.append({"type": "PLANNER_RESPONSE", "tool_calls": [{"name": name} for name, _ in work]})
-                    steps.extend({"type": "GENERIC", "status": status} for _, status in work)
+                    steps.extend({"type": "GENERIC", "status": status, "content": "x" * 400_000} for _, status in work)
                 for step in steps:
                     output.write(json.dumps(step) + "\n")
 
@@ -1190,11 +1198,84 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(invoke(lastUserInput="这次不用记住"), allow)
         new_turn(39, "修复并验证", work)
         self.assertEqual(invoke(lastUserInput="修复并验证"), first)
-        self.assertEqual(invoke(lastUserInput="修复并验证", continuationActive=True), allow)
+        for tool in ("memory_archive", "memory_restore", "memory_handoff"):
+            self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
+                                    toolCall={"name": f"mcp_unified-memory_{tool}"}), allow)
+        self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
+                                toolCall={"name": "update_focus"}), allow)
+        self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
+                                toolCall={"name": "run_command"})["decision"], "deny")
+        self.assertEqual(invoke(lastUserInput="修复并验证", error="failed", fullyIdle=False), allow)
+        self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
+                                toolCall={"name": "run_command"}), allow)
         new_turn(44, "好")
         self.assertEqual(invoke(lastUserInput="好"), allow)
+        new_turn(45, "好的，以后再改")
+        self.assertEqual(invoke(lastUserInput="好的，以后再改"), allow)
+        new_turn(46, "修复并验证", work)
+        self.assertEqual(invoke(lastUserInput="修复并验证"), first)
+        new_turn(52, "修复并验证")
+        self.assertEqual(invoke(hookEventName="PreInvocation", lastUserInput="修复并验证", invocationNum=0), {})
+        self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
+                                toolCall={"name": "run_command"}), allow)
         self.assertEqual(invoke(lastUserInput="请把这条记一下", transcriptPath=None), first)
         self.assertFalse((self.home / ".local/state/unified-memory/global/audit.jsonl").exists())
+
+    def test_refresh_stock_library_instructions_keeps_custom_edits_and_index(self):
+        check = """
+import memoryctl as ctl
+
+index = ctl.MEMORY_ROOT / 'MEMORY.md'
+skill = ctl.SKILLS_DIR / 'unified-memory' / 'SKILL.md'
+separator = '\\n## L0 '
+tail = index.read_text().partition(separator)[2] + '\\n<!-- keep index tail -->\\n'
+old_policy = '# §0 Old bundled policy'
+old_skill = '# Old bundled skill'
+index.write_text(old_policy + '\\n' + separator + tail)
+skill.write_text(old_skill)
+ctl.STOCK_LIBRARY_DOCS = {
+    'MEMORY.md': {ctl.sha256_text(old_policy)},
+    'skills/unified-memory/SKILL.md': {ctl.sha256_text(old_skill)},
+}
+assert len(ctl.refresh_stock_library_docs()[1]) == 2
+changed, issues = ctl.refresh_stock_library_docs(fix=True)
+assert len(changed) == 2 and not issues
+assert index.read_text().partition(separator)[2] == tail
+assert '独立的绘图' in index.read_text() and 'compact=true' in skill.read_text()
+skill.write_text('# User edits')
+assert len(ctl.refresh_stock_library_docs(fix=True)[1]) == 1
+assert skill.read_text() == '# User edits'
+"""
+        subprocess.run([sys.executable, "-B", "-c", check], env=self.environment(),
+                       cwd=CODE / "scripts", check=True)
+
+    def test_l0_approval_rejects_an_entry_changed_after_the_proposal(self):
+        check = """
+import os
+from server import MemoryStore
+
+store = MemoryStore(os.environ['UNIFIED_MEMORY_ROOT'])
+store.upsert_entry('L0', 'policy', 'Current policy', 'Current summary', 'Original text.')
+store.upsert_entry('L0', 'policy', body='Proposed replacement.', require_l0_approval=True)
+proposal = store.list_l0_proposals()[0]
+store.upsert_entry('L0', 'policy', body='Manual edit.')
+try:
+    store.approve_l0_proposal(proposal['id'], proposal['revision'])
+except ValueError as error:
+    assert 'expected_updated_at' in str(error)
+else:
+    raise AssertionError('approved a stale proposal')
+assert 'Manual edit.' in store.read_entry('constraints/policy.md')['content']
+assert store.list_l0_proposals()[0]['revision'] == proposal['revision']
+
+store.upsert_entry('L0', 'policy', body='Replacement based on the new version.', require_l0_approval=True)
+proposal = store.list_l0_proposals()[0]
+store.approve_l0_proposal(proposal['id'], proposal['revision'])
+assert not store.list_l0_proposals()
+assert 'Replacement based on the new version.' in store.read_entry('constraints/policy.md')['content']
+"""
+        subprocess.run([sys.executable, "-B", "-c", check], env=self.environment(),
+                       cwd=CODE / "mcp", check=True, timeout=15)
 
     def test_memory_root_environment_overrides_managed_client_paths(self):
         default_root = self.home / "UnifiedMemory"

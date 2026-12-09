@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "scripts"))
@@ -19,6 +20,24 @@ from manager import Library, render_upkeep_panel  # noqa: E402
 
 
 class UpkeepTests(unittest.TestCase):
+    def test_merge_rolls_back_if_archive_raises_after_its_file_writes(self):
+        keep = self.store.upsert_entry("L1", "keep", "Keep", "Keep topic", "First body.")
+        source = self.store.upsert_entry("L1", "source", "Source", "Source topic", "Second body.")
+        paths = [self.root / keep["path"], self.root / source["path"], self.root / "MEMORY.md"]
+        original = [path.read_bytes() for path in paths]
+        original_archive = self.store.archive_entry
+
+        def fail_after_archive(**kwargs):
+            original_archive(**kwargs)
+            raise OSError("simulated archive failure")
+
+        with mock.patch.object(self.store, "archive_entry", side_effect=fail_after_archive):
+            with self.assertRaisesRegex(OSError, "simulated archive failure"):
+                self.store.merge_and_archive(keep["path"], source["path"], "L1", "Combined entry.",
+                                             keep_version=keep["updated_at"], source_version=source["updated_at"])
+        self.assertEqual([path.read_bytes() for path in paths], original)
+        self.assertFalse((self.root / "archive/source.md").exists())
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

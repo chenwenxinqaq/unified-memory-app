@@ -22,6 +22,7 @@ finish well under a second.
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -113,6 +114,7 @@ def prune_state(max_age=14 * 86400):
 
 
 INDEX_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+VALID_UNTIL_RE = re.compile(r"^valid_until:[ \t]*[\"']?(\d{4}-\d{2}-\d{2})[\"']?[ \t]*$", re.MULTILINE)
 
 
 def _trim_line(text, limit=136):
@@ -149,7 +151,7 @@ def index_digest(memory_root, max_lines_per_layer=6):
         if current in wanted and line.lstrip().startswith("- "):
             content = line.lstrip()[2:].strip()
             mtime = 0.0
-            if wanted[current][2]:
+            if current == "L0" or wanted[current][2]:
                 match = INDEX_LINK_RE.search(content)
                 if match:
                     rel = match.group(1).strip()
@@ -157,7 +159,14 @@ def index_digest(memory_root, max_lines_per_layer=6):
                         target = (root / rel).resolve()
                         if target.is_relative_to(root.resolve()) and target.is_file():
                             mtime = target.stat().st_mtime
-                    except OSError:
+                            if current == "L0":
+                                with target.open(encoding="utf-8") as entry:
+                                    frontmatter = entry.read(8192)
+                                if frontmatter.startswith("---\n"):
+                                    expiry = VALID_UNTIL_RE.search(frontmatter[4:].partition("\n---\n")[0])
+                                    if expiry and date.fromisoformat(expiry[1]) < date.today():
+                                        continue
+                    except (OSError, ValueError):
                         mtime = 0.0
             buckets[current].append((mtime, order, content))
     out = []
@@ -191,18 +200,18 @@ def _shared_libraries_summary(memory_root):
     return f"- 已挂载共享库：{'、'.join(shared[:4])}；跨库检索请传 library='*'。"
 
 
-def build_context(memory_root, mcp_name="unified_memory"):
+def build_context(memory_root, mcp_name="unified_memory", *, workspace="", client_name=""):
     lines = [
         f"【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `{mcp_name}` 接入"
         "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries）。",
-        "- 任务开始、或涉及用户偏好/历史决策/项目背景时：先 memory_search(compact=true) 再用 memory_read(paths=...) 批量核对。",
+        "- 任务依赖用户偏好、历史决策、已有项目或操作约束时，先 memory_search(compact=true) 再用 memory_read(paths=...) 核对。独立请求直接处理。",
         "- 核实根因、踩坑、方法、偏好或项目进展后及时 memory_upsert（已有条目局部补充可用 mode='append' 或 section='小节名'）；最终回复前再查一次是否遗漏。",
         "- 不要把一次性过程、密钥、凭据写入记忆。",
     ]
     shared_note = _shared_libraries_summary(memory_root)
     if shared_note:
         lines.append(shared_note)
-    handoff_note = handoff.active_handoff_hint(memory_root)
+    handoff_note = handoff.active_handoff_hint(memory_root, workspace=workspace, target_client=client_name)
     if handoff_note:
         lines.append(handoff_note)
     digest = index_digest(memory_root)
@@ -250,7 +259,8 @@ def handle(event, payload, memory_root, client="cursor"):
             return {}
         prune_state()
         context = build_context(
-            memory_root, mcp_name="unified-memory" if protocol == "gemini" else "unified_memory"
+            memory_root, mcp_name="unified-memory" if protocol == "gemini" else "unified_memory",
+            workspace=payload.get("cwd") or "", client_name=client_name,
         )
         audit_log.record(
             {

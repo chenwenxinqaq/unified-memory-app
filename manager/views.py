@@ -166,7 +166,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
                 continue
             if window_cutoff is not None and topic.updated_epoch < window_cutoff:
                 continue
-            score = 1
+            score = (7 if mcp_server.is_date_expired(topic.valid_until) else 10) if pure_temporal else 1
             if text_search:
                 name, description, body_text = topic_search_fields(library, topic)
                 score, _, _ = mcp_server.relevance(
@@ -186,7 +186,7 @@ def filter_and_score(library, topics, entries, q, layer, status, source, window=
                 continue
             if window_cutoff is not None and item.updated_epoch < window_cutoff:
                 continue
-            score = 1
+            score = (7 if mcp_server.is_date_expired(getattr(item, "valid_until", "")) else 10) if pure_temporal else 1
             if text_search:
                 score, _, _ = mcp_server.relevance(
                     raw_terms, subtokens, procedure_variants, item.name, item.title, item.description, item.body
