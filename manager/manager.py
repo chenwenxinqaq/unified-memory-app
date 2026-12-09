@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from socketserver import TCPServer
 import stat
 from string import Template
 import subprocess
@@ -1027,6 +1028,12 @@ class ManagerServer(ThreadingHTTPServer):
     # Let requests that are still writing finish before the process exits.
     daemon_threads = False
     block_on_close = True
+
+    def server_bind(self):
+        # HTTPServer.server_bind() performs blocking reverse DNS even for
+        # loopback. Use the bound address: the manager never needs an FQDN.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def server_close(self):
         super().server_close()

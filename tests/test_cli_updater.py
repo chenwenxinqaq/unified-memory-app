@@ -64,6 +64,21 @@ def _stage_cli_dir(dest: Path, version: str) -> None:
 
 
 class CliUpdaterTests(unittest.TestCase):
+    def test_web_manager_binds_without_reverse_dns(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("web_updater_test_manager", CODE / "manager/manager.py")
+        manager = importlib.util.module_from_spec(spec)
+        # The dataclass definitions require the dynamically loaded module to be registered.
+        with patch.dict(sys.modules, {spec.name: manager}):
+            spec.loader.exec_module(manager)
+            with patch("socket.getfqdn", side_effect=AssertionError("The local manager must not use DNS")):
+                with manager.ManagerServer(("127.0.0.1", 0), manager.Handler) as server:
+                    self.assertEqual(server.server_name, "127.0.0.1")
+                    self.assertEqual(server.server_port, server.server_address[1])
+                    self.assertGreater(server.server_port, 0)
+
     def test_web_upgrade_checks_confirmation_and_restarts_on_the_same_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
