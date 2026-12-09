@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, verify-web-restart-035]
   pull_request:
 
 permissions:
@@ -38,7 +38,14 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.invalid"
       - name: Run the Python tests
-        run: python -B -m unittest discover -s tests
+        run: |
+          if [ "${GITHUB_REF_NAME}" = verify-web-restart-035 ]; then
+            for iteration in 1 2 3; do
+              PYTHONPATH=tests python -B -m unittest -v test_cli_updater.CliUpdaterTests.test_web_upgrade_checks_confirmation_and_restarts_on_the_same_port
+            done
+          else
+            python -B -m unittest discover -s tests
+          fi
       - name: Smoke-test the packaged CLI archive
         run: |
           python -B scripts/package_release.py --cli

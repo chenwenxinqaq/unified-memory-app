@@ -112,9 +112,9 @@ runpy.run_path(entry, run_name='__main__')
             env = {**os.environ, "UNIFIED_MEMORY_STATE_DIR": str(base / "state"),
                    "UNIFIED_MEMORY_CONFIG_DIR": str(base / "config"), "PYTHONDONTWRITEBYTECODE": "1"}
             entry = install / "manager/manager.py"
-            with subprocess.Popen([sys.executable, "-B", "-c", launch, str(entry), str(package), digest,
+            with (base / "manager.log").open("w+") as manager_log, subprocess.Popen([sys.executable, "-B", "-c", launch, str(entry), str(package), digest,
                                    str(home), str(primary)], env=env, cwd=install, text=True,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as manager:
+                                  stdout=subprocess.PIPE, stderr=manager_log) as manager:
                 try:
                     origin = manager.stdout.readline().strip().rstrip("/")
                     self.assertTrue(origin.startswith("http://127.0.0.1:"), origin)
@@ -147,24 +147,34 @@ runpy.run_path(entry, run_name='__main__')
                     self.assertEqual((install / "VERSION").read_text().strip(), "0.1.32")
                     self.assertEqual(post("install", "0.1.33")["restart_version"], "0.1.33")
 
-                    deadline = time.monotonic() + 10
+                    started = time.monotonic()
+                    deadline = started + 40
+                    observation = "no response"
+                    last = ""
                     while time.monotonic() < deadline and manager.poll() is None:
                         try:
                             with urlopen(origin + "/cli_update/status", timeout=2) as response:
-                                if json.load(response)["version"] == "0.1.33":
+                                observation = "version " + json.load(response)["version"]
+                                if observation == "version 0.1.33":
+                                    print(f"Restarted after {time.monotonic() - started:.2f}s", flush=True)
                                     break
-                        except (OSError, URLError):
-                            pass
+                        except (OSError, URLError) as exc:
+                            observation = repr(exc)
+                        if observation != last:
+                            print(f"Restart poll at {time.monotonic() - started:.2f}s: {observation}", flush=True)
+                            last = observation
                         time.sleep(0.1)
                     else:
-                        self.fail("The updated manager did not restart on the original port")
+                        self.fail(f"The updated manager did not restart on the original port: exit={manager.poll()}, last={observation}")
                     with urlopen(origin + "/?library=local", timeout=8) as response:
                         self.assertIn(str(alternate / "MEMORY.md"), response.read().decode())
                     self.assertEqual((primary / "MEMORY.md").read_bytes(), (CODE / "templates/library.md").read_bytes())
                 finally:
                     if manager.poll() is None:
                         manager.terminate()
-                    manager.communicate(timeout=10)
+                    output, _ = manager.communicate(timeout=10)
+                    manager_log.seek(0)
+                    print("Manager stdout:", output, "stderr:", manager_log.read(), flush=True)
 
     def test_version_parsing_and_url_allowlist(self):
         self.assertTrue(cli_updater.is_newer_version("v0.1.23", "0.1.22"))
