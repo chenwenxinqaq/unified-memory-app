@@ -175,6 +175,8 @@ STOCK_LIBRARY_DOCS = {
         "b2d0e4ee0280c384f897c88a8bc3b05614c71da48e3168fbaa358e3e4cb672cb",
     },
     "skills/unified-memory/SKILL.md": {
+        "bb9c0bc95f013482eb11eb501a1f218936e8a7e4f4b622b7c582fe4181246390",
+        "05ce6a857b346e7dcb71ceebaf6073c3ba494269ed1176030510d79cc802b4d8",
         "031f0cb0589d8918709eb0b5283cb4515669bfa43f732b4948160c4ce3fe6d1e",
         "5bff3d435e3e02bedec5b4a252a4308e8899dcb1c87ee64b7ae4b11a8dbfd5c1",
         "d637920a2347959264341e70011b87a2c2356d0af4f76148b2d4e42a31207243",
@@ -264,13 +266,15 @@ def atomic_write(path, content):
             staged.unlink(missing_ok=True)
 
 
-def refresh_stock_library_docs(*, fix=False):
+def refresh_stock_library_docs(*, fix=False, only=None):
     """Migrate known personal-library defaults and leave custom edits intact."""
     changed, findings = [], []
     if not (MEMORY_ROOT / "MEMORY.md").is_file():
         return changed, findings
     with sync_git._library_lock(MEMORY_ROOT) if fix else nullcontext():
         for relative, fingerprints in STOCK_LIBRARY_DOCS.items():
+            if only is not None and relative != only:
+                continue
             path = MEMORY_ROOT / relative
             if not path.is_file():
                 continue
@@ -873,11 +877,21 @@ def agent_specs(home=None):
     }
 
 
+def restore_record_paths(agent_id):
+    name = f"{agent_id}.json"
+    return RESTORE_DIR / name, LEGACY_STATE_DIR / "restore" / name
+
+
+def forget_restore(agent_id):
+    """Clear legacy ownership too, so a later mode switch cannot reconnect the client."""
+    for path in reversed(restore_record_paths(agent_id)):
+        path.unlink(missing_ok=True)
+
+
 def load_restore(agent_id):
     """Load saved pre-integration metadata for an agent (with legacy .state fallback)."""
-    path = RESTORE_DIR / f"{agent_id}.json"
+    path, legacy = restore_record_paths(agent_id)
     if not path.is_file():
-        legacy = LEGACY_STATE_DIR / "restore" / f"{agent_id}.json"
         if legacy.is_file():
             return _read_json_object(legacy, f"{agent_id} 接入状态记录")
         return {}
@@ -1414,7 +1428,7 @@ def inspect_agy_plugin(agent_id, spec):
 
     hook_script = pdir / AGY_HOOK_SCRIPT
     hook_state = "missing"
-    if hooks_path.is_file() and hook_script.is_file():
+    if not activation_policy.skill_only() and hooks_path.is_file() and hook_script.is_file():
         try:
             actual = _read_json_object(hooks_path, "Antigravity hooks 配置")
             desired = desired_agy_hooks(actual)
@@ -1656,7 +1670,7 @@ def apply_nested_hooks(agent_id, spec, restore, changes):
 
 def apply_agent_hooks(agent_id, spec, restore, changes):
     if activation_policy.skill_only():
-        remove_agent_hooks(agent_id, spec, restore, changes)
+        remove_agent_hooks(agent_id, spec, restore, changes, strict=True)
         return
     if spec.get("hooks_style") == "nested":
         apply_nested_hooks(agent_id, spec, restore, changes)
@@ -1664,17 +1678,23 @@ def apply_agent_hooks(agent_id, spec, restore, changes):
         apply_cursor_hooks(spec["hooks_path"], restore, changes)
 
 
-def remove_cursor_hooks(hooks_path, restore, changes):
+def remove_cursor_hooks(hooks_path, restore, changes, *, strict=False):
     """Remove only managed hook entries; delete the file if we created it and nothing else is left."""
     if not hooks_path.is_file():
         return
     try:
         data = _read_json_object(hooks_path, "Cursor hooks 配置")
     except ValueError:
+        if strict:
+            raise
         return
     if not isinstance(data.get("hooks", {}), dict):
+        if strict:
+            raise ValueError(f"{hooks_path}: hooks must be an object")
         return
     hooks = data.get("hooks") or {}
+    if strict and any(not isinstance(entries, list) for entries in hooks.values()):
+        raise ValueError(f"{hooks_path}: hook events must be arrays")
     touched = False
     for event in list(hooks):
         kept = [e for e in (hooks.get(event) or []) if not _is_our_hook(e)]
@@ -1686,7 +1706,8 @@ def remove_cursor_hooks(hooks_path, restore, changes):
             del hooks[event]
     if not touched:
         return
-    if not hooks and not restore.get("cursor_hooks_file_existed", True):
+    if (not hooks and not restore.get("cursor_hooks_file_existed", True)
+            and data == {"version": 1, "hooks": {}}):
         hooks_path.unlink()
         changes.append(f"removed {hooks_path}")
     else:
@@ -1695,7 +1716,7 @@ def remove_cursor_hooks(hooks_path, restore, changes):
         changes.append(f"removed managed Cursor hooks from {hooks_path}")
 
 
-def remove_nested_hooks(agent_id, spec, restore, changes):
+def remove_nested_hooks(agent_id, spec, restore, changes, *, strict=False):
     """Remove only managed nested hook entries while preserving unrelated hooks and settings."""
     hooks_path = spec["hooks_path"]
     if not hooks_path.is_file():
@@ -1703,10 +1724,16 @@ def remove_nested_hooks(agent_id, spec, restore, changes):
     try:
         data = _read_json_object(hooks_path, f"{spec['name']} hooks 配置")
     except ValueError:
+        if strict:
+            raise
         return
-    if not isinstance(data.get("hooks"), dict):
+    if not isinstance(data.get("hooks", {}), dict):
+        if strict:
+            raise ValueError(f"{hooks_path}: hooks must be an object")
         return
-    hooks = data["hooks"]
+    hooks = data.get("hooks", {})
+    if strict and any(not isinstance(entries, list) for entries in hooks.values()):
+        raise ValueError(f"{hooks_path}: hook events must be arrays")
     touched = False
     for event in list(hooks):
         kept, removed = _strip_our_nested_hooks(hooks.get(event) or [])
@@ -1728,11 +1755,11 @@ def remove_nested_hooks(agent_id, spec, restore, changes):
         changes.append(f"removed managed {spec['name']} hooks from {hooks_path}")
 
 
-def remove_agent_hooks(agent_id, spec, restore, changes):
+def remove_agent_hooks(agent_id, spec, restore, changes, *, strict=False):
     if spec.get("hooks_style") == "nested":
-        remove_nested_hooks(agent_id, spec, restore, changes)
+        remove_nested_hooks(agent_id, spec, restore, changes, strict=strict)
     else:
-        remove_cursor_hooks(spec["hooks_path"], restore, changes)
+        remove_cursor_hooks(spec["hooks_path"], restore, changes, strict=strict)
 
 
 def inspect_agent(agent_id, spec):
@@ -2207,12 +2234,15 @@ def disconnect_gemini(spec, restore, force=False):
             data.pop("mcpServers", None)
         hooks = data.get("hooks", {})
         for event in GEMINI_HOOK_EVENTS:
-            if event not in hooks:
-                continue
-            kept, removed = _strip_our_nested_hooks(hooks[event], _is_our_gemini_hook)
-            if removed:
-                original_groups = original_data.get("hooks", {}).get(event, [])
-                original_kept, _ = _strip_our_nested_hooks(original_groups, _is_our_gemini_hook)
+            original_groups = original_data.get("hooks", {}).get(event, [])
+            original_kept, had_original = _strip_our_nested_hooks(original_groups, _is_our_gemini_hook)
+            current_groups = hooks.get(event, [])
+            kept, removed = _strip_our_nested_hooks(current_groups, _is_our_gemini_hook)
+            # A skill-only switch already removed our entries; the original
+            # snapshot still owns the legacy entries we must restore.
+            if removed or (activation_policy.skill_only() and had_original):
+                if "hooks" not in data:
+                    data["hooks"] = hooks
                 if kept == original_kept:
                     # Preserve original matcher/sequential grouping when the
                     # user edited only other events or unrelated settings.
@@ -2283,7 +2313,7 @@ def disconnect_gemini(spec, restore, force=False):
     if not restore.get("gemini_skills_dir_existed") and spec["skills_dir"].is_dir() \
             and not any(spec["skills_dir"].iterdir()):
         spec["skills_dir"].rmdir()
-    (RESTORE_DIR / "gemini.json").unlink(missing_ok=True)
+    forget_restore("gemini")
     return {"id": "gemini", "state": "unmanaged", "changes": changes}
 
 
@@ -2320,12 +2350,18 @@ def connect_agent(agent_id, spec, dry_run=False):
                 current_rule = rule.read_text(encoding="utf-8")
                 if current_rule != expected["rules/unified-memory.md"] and sha256_text(current_rule) != restore["agy_rule_hash"]:
                     raise ValueError(f"Antigravity 插件规则已有手工修改，请核对后再接入：{rule}")
+            hooks_path = pdir / "hooks.json"
+            if hooks_path.exists():
+                _read_json_object(hooks_path, "Antigravity hooks 配置")
             configure_agy_mcp(spec, changes, connect=True)
             for rel, content in expected.items():
                 dest = pdir / rel
                 if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
                     atomic_write(dest, content)
                     changes.append(f"wrote {dest}")
+            # Persist rule ownership before later config operations can fail.
+            restore["agy_rule_hash"] = sha256_text(expected["rules/unified-memory.md"])
+            save_restore(agent_id, restore)
             changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir, restore))
             # Remove old copied unified-memory directory inside plugin/skills if non-symlink
             old_copied_um = spec["skills_dir"] / "unified-memory"
@@ -2333,7 +2369,6 @@ def connect_agent(agent_id, spec, dry_run=False):
                 shutil.rmtree(old_copied_um)
             sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
             _cleanup_legacy_agy_loose_files(spec, changes)
-            restore["agy_rule_hash"] = sha256_text(expected["rules/unified-memory.md"])
             restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
             save_restore(agent_id, restore)
             return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
@@ -2443,19 +2478,27 @@ def set_activation_mode(mode, home=None):
 
 def _set_activation_mode(mode, home=None):
     # Capture targets before changing expected templates. Do not connect new clients.
-    targets = []
+    targets, errors = [], []
     for aid, spec in agent_specs(home=home).items():
-        if (RESTORE_DIR / f"{aid}.json").is_file():
+        if any(path.is_file() for path in restore_record_paths(aid)):
             targets.append((aid, spec))
             continue
-        components = inspect_agent(aid, spec)["components"]
+        try:
+            components = inspect_agent(aid, spec)["components"]
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append({"id": aid, "error": str(exc)})
+            continue
         # Missing hooks count as compliant in skill-only mode, not as enrollment.
         # An unrelated MCP entry may be drifted; do not take it over implicitly.
         if any(components.get(name, {}).get("state") == "managed" for name in ("mcp", "instructions")):
             targets.append((aid, spec))
     with integration_lock():
         activation_policy.save_activation_mode(mode)
-    results, errors = [], []
+    results = []
+    try:
+        refresh_stock_library_docs(fix=True, only="skills/unified-memory/SKILL.md")
+    except (OSError, ValueError, RuntimeError) as exc:
+        errors.append({"id": "library-skill", "error": str(exc)})
     for aid, spec in targets:
         try:
             results.append(connect_agent(aid, spec))
@@ -2480,7 +2523,7 @@ def disconnect_agent(agent_id, spec, force=False):
             path = spec["mcp_path"]
             if edit_dsh_patch(path, connect=False, force=force, created=restore.get("dsh_patch_created", False)):
                 changes.append(f"removed Unified Memory MCP from {path}")
-            (RESTORE_DIR / f"{agent_id}.json").unlink(missing_ok=True)
+            forget_restore(agent_id)
             return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
         if spec.get("mode") == "agy_plugin":
             pdir = spec["plugin_dir"]
@@ -2497,9 +2540,7 @@ def disconnect_agent(agent_id, spec, force=False):
                 shutil.rmtree(pdir)
                 changes.append(f"removed Antigravity plugin {pdir}")
             _cleanup_legacy_agy_loose_files(spec, changes)
-            restore_file = RESTORE_DIR / f"{agent_id}.json"
-            if restore_file.exists():
-                restore_file.unlink()
+            forget_restore(agent_id)
             return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
 
         inst_path = spec.get("instructions")
@@ -2585,9 +2626,7 @@ def disconnect_agent(agent_id, spec, force=False):
         if "skills_dir" in spec:
             restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
 
-        restore_file = RESTORE_DIR / f"{agent_id}.json"
-        if restore_file.exists():
-            restore_file.unlink()
+        forget_restore(agent_id)
 
     return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
 

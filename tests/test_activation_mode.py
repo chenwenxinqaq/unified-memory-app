@@ -180,10 +180,102 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
         self.assertFalse(self.settings.exists())
         self.assertFalse(self.instructions.exists())
 
-    def test_skill_description_requires_explicit_invocation(self):
-        text = (self.library / "skills/unified-memory/SKILL.md").read_text()
-        self.assertIn("仅在用户手动调用本技能", text)
-        self.assertIn("其他技能调用", text)
+    def test_skill_is_mode_neutral_across_switches(self):
+        path = self.library / "skills/unified-memory/SKILL.md"
+        original = path.read_text()
+        self.assertIn("本机激活模式", original)
+        self.assertIn("只有用户手动调用", original)
+        self.cli("connect", "gemini")
+        for mode in ("skill-only", "automatic"):
+            self.assertFalse(self.cli("activation", mode)["errors"])
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual((self.skills / "unified-memory/SKILL.md").read_text(), original)
+
+    def test_cursor_custom_top_level_fields_survive(self):
+        self.cli("connect", "cursor")
+        path = self.home / ".cursor/hooks.json"
+        data = json.loads(path.read_text())
+        data["userOption"] = {"keep": True}
+        path.write_text(json.dumps(data))
+        self.assertFalse(self.cli("activation", "skill-only")["errors"])
+        self.assertEqual(json.loads(path.read_text())["userOption"], {"keep": True})
+
+    def test_claude_hook_error_is_reported(self):
+        self.cli("connect", "claude")
+        path = self.home / ".claude/settings.json"
+        original = path.read_text()
+        path.write_text("{invalid")
+        result = self.run_cli("activation", "skill-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("claude", [item["id"] for item in json.loads(result.stdout)["errors"]])
+        self.assertEqual(path.read_text(), "{invalid")
+        path.write_text(original)
+        self.assertFalse(self.cli("activation", "skill-only")["errors"])
+        self.assertFalse(json.loads(path.read_text()).get("hooks") if path.exists() else {})
+
+    def test_unmanaged_codex_read_error_does_not_block_gemini(self):
+        self.cli("connect", "gemini")
+        path = self.home / ".codex/config.toml"
+        path.parent.mkdir()
+        path.write_bytes(bytes([0xff]))
+        result = self.run_cli("activation", "skill-only")
+        self.assertEqual(result.returncode, 1)
+        body = json.loads(result.stdout)
+        self.assertIn("codex", [item["id"] for item in body["errors"]])
+        self.assertEqual(self.cli("activation")["mode"], "skill-only")
+        self.assertIn("仅 skill 模式", self.instructions.read_text())
+        self.assertEqual(path.read_bytes(), bytes([0xff]))
+
+    def test_antigravity_invalid_hooks_do_not_break_roundtrip(self):
+        self.cli("connect", "antigravity")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        rule = plugin / "rules/unified-memory.md"
+        hooks = plugin / "hooks.json"
+        initial_rule, initial_hooks = rule.read_bytes(), hooks.read_bytes()
+        hooks.write_text("{invalid")
+        result = self.run_cli("activation", "skill-only")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(rule.read_bytes(), initial_rule)
+        issues = self.agent("antigravity")["issues"]
+        self.assertEqual(sum("hooks 配置" in issue for issue in issues), 1)
+        hooks.write_bytes(initial_hooks)
+        self.assertFalse(self.cli("activation", "automatic")["errors"])
+        self.assertEqual(self.agent("antigravity")["state"], "managed")
+
+    def test_gemini_disconnect_restores_original_hook_after_mode_switch(self):
+        self.cli("connect", "gemini")
+        generated = json.loads(self.settings.read_text())["hooks"]["BeforeAgent"]
+        self.cli("disconnect", "gemini")
+        self.settings.parent.mkdir(exist_ok=True)
+        original = {"hooks": {"BeforeAgent": generated}}
+        self.settings.write_text(json.dumps(original))
+        self.cli("connect", "gemini")
+        self.assertFalse(self.cli("activation", "skill-only")["errors"])
+        edited = json.loads(self.settings.read_text())
+        edited["newUserSetting"] = True
+        self.settings.write_text(json.dumps(edited))
+        self.cli("disconnect", "gemini")
+        final = json.loads(self.settings.read_text())
+        self.assertEqual(final["hooks"], original["hooks"])
+        self.assertTrue(final["newUserSetting"])
+
+    def test_activation_loads_legacy_restore_record(self):
+        self.cli("connect", "antigravity")
+        restore = self.state / "global/restore/antigravity.json"
+        legacy = self.library / ".state/restore/antigravity.json"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        restore.rename(legacy)
+        rule = self.home / ".gemini/config/plugins/unified-memory/rules/unified-memory.md"
+        self.config.mkdir(exist_ok=True)
+        (self.config / "activation.json").write_text(json.dumps({"mode": "skill-only"}))
+        result = self.cli("activation", "skill-only")
+        self.assertIn("antigravity", [item["id"] for item in result["results"]])
+        self.assertIn("仅 skill 模式", rule.read_text())
+        self.cli("disconnect", "antigravity")
+        self.assertFalse(legacy.exists())
+        result = self.cli("activation", "automatic")
+        self.assertNotIn("antigravity", [item["id"] for item in result["results"]])
+        self.assertFalse(rule.exists())
 
     def test_antigravity_hooks_roundtrip_and_standalone_guard(self):
         self.cli("connect", "antigravity")
