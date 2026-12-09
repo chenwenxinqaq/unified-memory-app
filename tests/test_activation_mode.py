@@ -60,6 +60,8 @@ class ActivationModeTests(unittest.TestCase):
             self.assertEqual(result["errors"], [])
             self.assertEqual(self.settings.read_text(), original)
             self.assertFalse(self.instructions.exists())
+            for client in ("claude", "codex", "cursor"):
+                self.assertEqual(self.agent(client)["state"], "unmanaged")
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
 

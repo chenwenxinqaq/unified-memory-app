@@ -1860,7 +1860,8 @@ def inspect_agent(agent_id, spec):
     if agent_id == "gemini" and restore.get("instructions_path") and inst_path != spec["instructions"]:
         components["instructions"]["state"] = "drifted"
 
-    states = {component["state"] for component in components.values()}
+    states = {component["state"] for name, component in components.items()
+              if not (activation_policy.skill_only() and name == "hooks" and component["state"] == "managed")}
     if states == {"managed"}:
         overall = "managed"
     elif states & {"modified", "conflict", "drifted", "symlink"}:
