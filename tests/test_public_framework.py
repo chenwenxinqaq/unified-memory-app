@@ -646,14 +646,16 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(custom_template.read_text(), "Custom project template")
         self.assertTrue((self.library / "templates/entry.md").is_file())
         self.cli("connect", "all")
-        for relative in (".claude/CLAUDE.md", ".codex/AGENTS.md",
-                         ".gemini/GEMINI.md",
-                         ".gemini/config/plugins/unified-memory/rules/unified-memory.md"):
+        for relative in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"):
             with self.subTest(client=relative):
                 instructions = (self.home / relative).read_text()
                 self.assertIn(public_policy, instructions)
                 self.assertIn(str(self.library), instructions)
                 self.assertNotIn("Private index fixture", instructions)
+        rule = (self.home / ".gemini/config/plugins/unified-memory/rules/unified-memory.md").read_text()
+        self.assertNotIn(public_policy, rule)
+        self.assertNotIn("Private index fixture", rule)
+        self.assertIn("自动记忆复盘只使用 Unified Memory MCP", rule)
 
     def test_web_console_uses_requested_library(self):
         self.cli("init", root=self.other)
