@@ -64,6 +64,21 @@ def _stage_cli_dir(dest: Path, version: str) -> None:
 
 
 class CliUpdaterTests(unittest.TestCase):
+    def test_web_manager_binds_without_reverse_dns(self):
+        import importlib.util
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("web_updater_test_manager", CODE / "manager/manager.py")
+        manager = importlib.util.module_from_spec(spec)
+        # The dataclass definitions require the dynamically loaded module to be registered.
+        with patch.dict(sys.modules, {spec.name: manager}):
+            spec.loader.exec_module(manager)
+            with patch("socket.getfqdn", side_effect=AssertionError("The local manager must not use DNS")):
+                with manager.ManagerServer(("127.0.0.1", 0), manager.Handler) as server:
+                    self.assertEqual(server.server_name, "127.0.0.1")
+                    self.assertEqual(server.server_port, server.server_address[1])
+                    self.assertGreater(server.server_port, 0)
+
     def test_web_upgrade_checks_confirmation_and_restarts_on_the_same_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -112,9 +127,9 @@ runpy.run_path(entry, run_name='__main__')
             env = {**os.environ, "UNIFIED_MEMORY_STATE_DIR": str(base / "state"),
                    "UNIFIED_MEMORY_CONFIG_DIR": str(base / "config"), "PYTHONDONTWRITEBYTECODE": "1"}
             entry = install / "manager/manager.py"
-            with (base / "manager.log").open("w+") as manager_log, subprocess.Popen([sys.executable, "-B", "-c", launch, str(entry), str(package), digest,
+            with subprocess.Popen([sys.executable, "-B", "-c", launch, str(entry), str(package), digest,
                                    str(home), str(primary)], env=env, cwd=install, text=True,
-                                  stdout=subprocess.PIPE, stderr=manager_log) as manager:
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as manager:
                 try:
                     origin = manager.stdout.readline().strip().rstrip("/")
                     self.assertTrue(origin.startswith("http://127.0.0.1:"), origin)
@@ -147,34 +162,24 @@ runpy.run_path(entry, run_name='__main__')
                     self.assertEqual((install / "VERSION").read_text().strip(), "0.1.32")
                     self.assertEqual(post("install", "0.1.33")["restart_version"], "0.1.33")
 
-                    started = time.monotonic()
-                    deadline = started + 40
-                    observation = "no response"
-                    last = ""
+                    deadline = time.monotonic() + 10
                     while time.monotonic() < deadline and manager.poll() is None:
                         try:
                             with urlopen(origin + "/cli_update/status", timeout=2) as response:
-                                observation = "version " + json.load(response)["version"]
-                                if observation == "version 0.1.33":
-                                    print(f"Restarted after {time.monotonic() - started:.2f}s", flush=True)
+                                if json.load(response)["version"] == "0.1.33":
                                     break
-                        except (OSError, URLError) as exc:
-                            observation = repr(exc)
-                        if observation != last:
-                            print(f"Restart poll at {time.monotonic() - started:.2f}s: {observation}", flush=True)
-                            last = observation
+                        except (OSError, URLError):
+                            pass
                         time.sleep(0.1)
                     else:
-                        self.fail(f"The updated manager did not restart on the original port: exit={manager.poll()}, last={observation}")
+                        self.fail("The updated manager did not restart on the original port")
                     with urlopen(origin + "/?library=local", timeout=8) as response:
                         self.assertIn(str(alternate / "MEMORY.md"), response.read().decode())
                     self.assertEqual((primary / "MEMORY.md").read_bytes(), (CODE / "templates/library.md").read_bytes())
                 finally:
                     if manager.poll() is None:
                         manager.terminate()
-                    output, _ = manager.communicate(timeout=10)
-                    manager_log.seek(0)
-                    print("Manager stdout:", output, "stderr:", manager_log.read(), flush=True)
+                    manager.communicate(timeout=10)
 
     def test_version_parsing_and_url_allowlist(self):
         self.assertTrue(cli_updater.is_newer_version("v0.1.23", "0.1.22"))

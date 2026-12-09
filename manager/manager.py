@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from socketserver import TCPServer
 import stat
 from string import Template
 import subprocess
@@ -1028,10 +1029,14 @@ class ManagerServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
 
+    def server_bind(self):
+        # HTTPServer.server_bind() performs blocking reverse DNS even for
+        # loopback. Use the bound address: the manager never needs an FQDN.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
     def server_close(self):
-        print(f"{time.monotonic():.3f} closing server", file=sys.stderr, flush=True)
         super().server_close()
-        print(f"{time.monotonic():.3f} requests drained", file=sys.stderr, flush=True)
         scheduler = getattr(self, "async_scheduler", None)
         if scheduler is not None:
             scheduler.shutdown()
@@ -2518,7 +2523,6 @@ def main():
         for lib in libraries.values():
             if lib.mode == "rw" and (lib.sync_config or {}).get("auto_push"):
                 async_scheduler.recover_stale(lib.root, sync_config=lib.sync_config, mode=lib.mode)
-        print(f"{time.monotonic():.3f} binding to port {args.port}", file=sys.stderr, flush=True)
         server = ManagerServer(("127.0.0.1", args.port), Handler)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
@@ -2577,13 +2581,11 @@ def main():
             pass
 
     if server.restart_requested:
-        print(f"{time.monotonic():.3f} resetting working directory", file=sys.stderr, flush=True)
         os.chdir(launch_dir if launch_dir.is_dir() else ROOT_DIR)
         command = [sys.executable, "-B", str(APP / "manager.py"), "--memory-root", str(primary),
                    "--port", str(server.server_port)]
         if also_root is not None:
             command.extend(("--also-root", str(also_root)))
-        print(f"{time.monotonic():.3f} starting new executable", file=sys.stderr, flush=True)
         os.execv(sys.executable, command)
 
 
