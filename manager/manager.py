@@ -1198,6 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
             "workbuddy_connected": "WorkBuddy 配置已保存。如果当前会话还看不到记忆工具，请重新打开 WorkBuddy 会话。",
             "gemini_connected": "Gemini CLI 配置已保存。请重新打开 Gemini CLI，用 gemini mcp list 核对 unified-memory。已有信任、MCP 启用状态、Skills 与 Hooks 禁用设置均保留；需要使用时请按自己的选择启用。",
             "deepseek_connected": "DeepSeek Harness 配置已保存。重启 Harness 后，在新会话中试用 Unified Memory。",
+            "activation_saved": "记忆启用方式已保存并同步到已接入客户端。请重启客户端或打开新会话，使规则与 MCP 提示生效。",
             "disconnected": "客户端接入已干净移除，原备份已还原。",
             "doctored": "自检完成，所有可自动修复项已同步对齐。",
             "skill_enabled": "技能已启用并同步到已连通客户端。",
@@ -1941,7 +1942,12 @@ class Handler(BaseHTTPRequestHandler):
                 target = fields.get("target", "all")
                 op = fields.get("op", "")
                 targets = memoryctl.resolve_targets(target, home=agent_home)
-                if op == "connect":
+                if op == "activation":
+                    result = memoryctl.set_activation_mode(fields.get("activation_mode", ""), home=agent_home)
+                    if result["errors"]:
+                        raise RuntimeError("启用方式已保存，部分客户端待同步：" + "；".join(item["id"] + "：" + item["error"] for item in result["errors"]))
+                    notice = "activation_saved"
+                elif op == "connect":
                     for aid, spec in targets:
                         try:
                             memoryctl.connect_agent(aid, spec)

@@ -35,6 +35,7 @@ from library_paths import (
     validate_library_path,
     validate_mount_id,
 )
+import activation_policy
 import audit_log
 import async_sync
 import sync_git
@@ -202,11 +203,20 @@ Antigravity 的自动记忆复盘只使用 Unified Memory MCP。搜索、读取�
 
 
 def desired_agent_instructions(agent_id):
+    body = MANAGED_MD_BODY
+    if activation_policy.skill_only():
+        body = f"""{MD_START}
+## 统一记忆：仅 skill 模式
+
+仅当用户手动调用 unified-memory skill，或明确要求使用统一记忆 / 统一内存 / Unified Memory 时，才为当前请求启用记忆。普通任务不要自动查询、读取、写入或沉淀记忆。调用其他技能不构成启用授权，后续任务也不自动沿用。
+
+记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。启用后读取实际记忆库目录中的 `skills/unified-memory/SKILL.md` 和 `MEMORY.md` §0，再按其流程操作。MCP 不可用时可从该目录读取 Markdown。
+{MD_END}"""
     if agent_id == "gemini":
         # Antigravity's legacy migration also used GEMINI.md. Ownership must
         # survive a lost restore record, so keep it in the managed block itself.
-        return MANAGED_MD_BODY.replace(MD_START, MD_START + "\n" + GEMINI_MD_OWNER, 1)
-    return MANAGED_MD_BODY
+        return body.replace(MD_START, MD_START + "\n" + GEMINI_MD_OWNER, 1)
+    return body
 
 
 def initialize_library(target_root=None, shared=False):
@@ -622,6 +632,14 @@ def validate_toml_change(old_text, new_text, path):
 
 def parse_toml_mcp_section(section_text):
     """Parse command and args from a simple [mcp_servers.unified_memory] TOML section."""
+    try:
+        import tomllib
+        section = tomllib.loads(section_text)["mcp_servers"]["unified_memory"]
+        return section.get("command"), section.get("args")
+    except ImportError:
+        pass
+    except (ValueError, KeyError, TypeError):
+        pass
     cmd = None
     args = None
     for raw in section_text.splitlines():
@@ -1043,12 +1061,13 @@ def desired_agy_plugin_files(spec=None):
         ensure_ascii=False,
         indent=2,
     ) + "\n"
-    rule = AGY_REVIEW_RULE + "\n" + MANAGED_MD_BODY + "\n"
+    prefix = "---\ntrigger: always_on\n---\n" if activation_policy.skill_only() else AGY_REVIEW_RULE
+    rule = prefix + "\n" + desired_agent_instructions("antigravity") + "\n"
     if spec:
         path = spec["legacy_gemini_md"]
         if path.is_file() and not path.is_symlink():
             if desired_agent_instructions("gemini") in path.read_text(encoding="utf-8"):
-                rule = AGY_REVIEW_RULE
+                rule = prefix
     return {
         "plugin.json": plugin_json,
         "rules/unified-memory.md": rule,
@@ -1154,10 +1173,15 @@ def desired_agy_hooks(current):
     return desired
 
 
-def install_agy_hooks(plugin_dir):
+def install_agy_hooks(plugin_dir, restore=None):
     """Install managed hooks alongside other Antigravity hook handlers."""
     manifest = plugin_dir / "hooks.json"
     hooks = _read_json_object(manifest, "Antigravity hooks 配置") if manifest.exists() else {}
+    restore = restore if restore is not None else {}
+    saved = restore.get("agy_skill_only_hooks", {})
+    if not activation_policy.skill_only() and saved:
+        for name, entry in saved.items():
+            hooks.setdefault(name, entry)
     expected = desired_agy_hooks(hooks)
 
     written = []
@@ -1166,6 +1190,21 @@ def install_agy_hooks(plugin_dir):
     if not script.is_file() or script.read_text(encoding="utf-8") != source:
         atomic_write(script, source)
         written.append(script)
+    if activation_policy.skill_only():
+        existing = {name: hooks[name] for name in expected if name in hooks}
+        if existing:
+            restore.setdefault("agy_skill_only_hooks", existing)
+            save_restore("antigravity", restore)
+            for name in expected:
+                hooks.pop(name, None)
+            atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
+            written.append(manifest)
+        return written
+    if saved:
+        restore.pop("agy_skill_only_hooks", None)
+        # Persist restored entries even if their commands already match.
+        atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
+        written.append(manifest)
     if any(hooks.get(name) != hook for name, hook in expected.items()):
         hooks.update(expected)
         atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
@@ -1386,6 +1425,13 @@ def inspect_agy_plugin(agent_id, spec):
         except (OSError, ValueError) as exc:
             hook_state = "modified"
             issues.append(str(exc))
+    if activation_policy.skill_only():
+        try:
+            actual = _read_json_object(hooks_path, "Antigravity hooks 配置") if hooks_path.is_file() else {}
+            hook_state = "drifted" if any(name in actual for name in (AGY_RECALL_HOOK, AGY_REVIEW_HOOK)) else "managed"
+        except (OSError, ValueError) as exc:
+            hook_state = "modified"
+            issues.append(str(exc))
     if hook_state != "managed":
         issues.append("Antigravity Unified Memory hooks need sync")
 
@@ -1546,6 +1592,21 @@ def inspect_nested_hooks(agent_id, spec):
 
 
 def inspect_agent_hooks(agent_id, spec):
+    if activation_policy.skill_only():
+        path = spec["hooks_path"]
+        try:
+            data = _read_json_object(path, "hooks") if path.is_file() else {}
+            hooks = data.get("hooks", {})
+            if not isinstance(hooks, dict):
+                raise ValueError("hooks must be an object")
+            entries = []
+            for groups in hooks.values():
+                for group in groups or []:
+                    entries.extend(group.get("hooks", []) if isinstance(group, dict) and "hooks" in group else [group])
+            ours = any(_is_our_hook(entry) for entry in entries)
+            return ("drifted", ["仅 skill 模式仍有自动记忆 hooks，请同步。"]) if ours else ("managed", [])
+        except (OSError, ValueError, TypeError) as exc:
+            return "drifted", [str(exc)]
     if spec.get("hooks_style") == "nested":
         return inspect_nested_hooks(agent_id, spec)
     return inspect_cursor_hooks(spec["hooks_path"])
@@ -1594,6 +1655,9 @@ def apply_nested_hooks(agent_id, spec, restore, changes):
 
 
 def apply_agent_hooks(agent_id, spec, restore, changes):
+    if activation_policy.skill_only():
+        remove_agent_hooks(agent_id, spec, restore, changes)
+        return
     if spec.get("hooks_style") == "nested":
         apply_nested_hooks(agent_id, spec, restore, changes)
     else:
@@ -1924,6 +1988,15 @@ def _gemini_settings_with_integration(data, spec):
     entry["env"] = {**servers.get(spec["mcp_key"], {}).get("env", {}), **spec["mcp_env"]}
     servers[spec["mcp_key"]] = entry
     hooks = data.setdefault("hooks", {})
+    if activation_policy.skill_only():
+        for event in list(hooks):
+            kept, removed = _strip_our_nested_hooks(hooks[event], _is_our_gemini_hook)
+            if removed:
+                if kept:
+                    hooks[event] = kept
+                else:
+                    del hooks[event]
+        return data
     for event, want in desired_nested_hooks("gemini").items():
         kept, _ = _strip_our_nested_hooks(hooks.get(event, []), _is_our_gemini_hook)
         hooks[event] = kept + [{"hooks": [want]}]
@@ -2252,7 +2325,7 @@ def connect_agent(agent_id, spec, dry_run=False):
                 if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
                     atomic_write(dest, content)
                     changes.append(f"wrote {dest}")
-            changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir))
+            changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir, restore))
             # Remove old copied unified-memory directory inside plugin/skills if non-symlink
             old_copied_um = spec["skills_dir"] / "unified-memory"
             if old_copied_um.is_dir() and not old_copied_um.is_symlink():
@@ -2281,16 +2354,16 @@ def connect_agent(agent_id, spec, dry_run=False):
             parsed = extract_managed_md(working_text, inst_path)
             if parsed is None:
                 prefix = working_text.rstrip("\n")
-                new_text = f"{prefix}\n\n{MANAGED_MD_BODY}\n" if prefix else f"{MANAGED_MD_BODY}\n"
+                new_text = f"{prefix}\n\n{desired_agent_instructions(agent_id)}\n" if prefix else f"{desired_agent_instructions(agent_id)}\n"
                 if new_text != orig_text:
                     atomic_write(inst_path, new_text)
                     changes.append(f"injected managed block into {inst_path}")
             else:
-                rebuilt = parsed[0] + MANAGED_MD_BODY + parsed[2]
+                rebuilt = parsed[0] + desired_agent_instructions(agent_id) + parsed[2]
                 if rebuilt != orig_text:
                     atomic_write(inst_path, rebuilt)
                     changes.append(f"updated managed block in {inst_path}")
-            restore["instructions_block_hash"] = sha256_text(MANAGED_MD_BODY)
+            restore["instructions_block_hash"] = sha256_text(desired_agent_instructions(agent_id))
 
         # 2. MCP config
         if spec["mcp_type"] == "json":
@@ -2355,6 +2428,34 @@ def connect_agent(agent_id, spec, dry_run=False):
         save_restore(agent_id, restore)
 
     return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
+
+
+def set_activation_mode(mode, home=None):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with (STATE_DIR / "activation.lock").open("a+", encoding="utf-8") as handle:
+        lock_file(handle.fileno())
+        try:
+            return _set_activation_mode(mode, home=home)
+        finally:
+            unlock_file(handle.fileno())
+
+
+def _set_activation_mode(mode, home=None):
+    # Capture targets before changing expected templates. Do not connect new clients.
+    targets = [(aid, spec) for aid, spec in agent_specs(home=home).items()
+               if (RESTORE_DIR / f"{aid}.json").is_file()
+               or inspect_agent(aid, spec)["state"] in {"managed", "partial", "drifted"}]
+    with integration_lock():
+        activation_policy.save_activation_mode(mode)
+    results, errors = [], []
+    for aid, spec in targets:
+        try:
+            results.append(connect_agent(aid, spec))
+        except (OSError, ValueError, RuntimeError) as exc:
+            errors.append({"id": aid, "error": str(exc)})
+    # Retain the requested policy if a client fails. Hooks/MCP consult it live.
+    return {"mode": mode, "results": results, "errors": errors,
+            "restart_required": True}
 
 
 def disconnect_agent(agent_id, spec, force=False):
@@ -3040,6 +3141,7 @@ def run_doctor(fix=False, home=None):
     hub = discover_hub_skills()
     return {
         "ok": not any(f["severity"] == "error" for f in findings),
+        "activation_mode": activation_policy.activation_mode(),
         "indexed_topics": indexed_count,
         "disk_topics": disk_count,
         "total_skills": len(hub),
@@ -3264,6 +3366,9 @@ def main():
     p_ssetup.add_argument("--branch", default="main")
     p_ssetup.add_argument("--auto-commit", type=_parse_bool_flag, default=True)
     p_ssetup.add_argument("--auto-push", type=_parse_bool_flag, default=False)
+
+    p_mode = sub.add_parser("activation", help="Inspect or set automatic / skill-only memory activation.")
+    p_mode.add_argument("mode", nargs="?", choices=activation_policy.MODES)
 
     p_agent = sub.add_parser("agent", help="Inspect or manage agent integrations.")
     agent_sub = p_agent.add_subparsers(dest="agent_cmd", required=True)
@@ -3505,6 +3610,7 @@ def main():
                         "multi_library_mounts": True,
                         "git_sync_driver": True,
                         "deterministic_index_rebuild": True,
+                        "skill_only_activation": True,
                     },
                     "paths": {
                         "memory_root": str(MEMORY_ROOT),
@@ -3545,6 +3651,11 @@ def main():
             print(json.dumps(set_skill_enabled(args.folder, True), ensure_ascii=False, indent=2))
         elif args.skill_cmd == "disable":
             print(json.dumps(set_skill_enabled(args.folder, False), ensure_ascii=False, indent=2))
+    elif args.command == "activation":
+        result = set_activation_mode(args.mode) if args.mode else {"mode": activation_policy.activation_mode()}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("errors"):
+            raise SystemExit(1)
     elif args.command == "connect":
         results = [connect_agent(aid, spec, dry_run=args.dry_run) for aid, spec in resolve_targets(args.target)]
         updated_docs, document_issues = refresh_stock_library_docs(fix=not args.dry_run)

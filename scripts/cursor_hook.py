@@ -32,6 +32,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import activation_policy
 import audit_log  # noqa: E402
 import handoff  # noqa: E402
 from library_paths import data_root, global_state_dir, resolve_libraries  # noqa: E402
@@ -267,6 +268,8 @@ def _normalize_event(event):
 
 
 def handle(event, payload, memory_root, client="cursor"):
+    if activation_policy.skill_only():
+        return {}
     client_key, client_name, protocol = _resolve_client(client, event)
     kind = _normalize_event(event)
     conv_id = payload.get("conversation_id") or payload.get("session_id")

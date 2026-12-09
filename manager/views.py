@@ -872,6 +872,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
     sync_meta = render_library_sync_bar(library, key, token, tab=tab) if library is not None else None
     try:
         import memoryctl
+        import activation_policy
 
         specs = memoryctl.agent_specs(home=agent_home)
         cards = []
@@ -940,10 +941,14 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
             comp = info["components"]
             sk_comp = comp.get("skill", {})
             sk_suffix = f" ({sk_comp.get('linked', 0)}/{sk_comp.get('total', 0)})" if "total" in sk_comp else ""
+            hooks_label = "自动读写 Hooks"
+            if activation_policy.skill_only():
+                hooks_ready = comp.get("hooks", {}).get("state") == "managed"
+                hooks_label = "自动记忆 Hooks 已关闭" if hooks_ready else "自动记忆 Hooks 待关闭"
             chips = "".join(
                 [
                     format_comp_chip("指令规则", comp["instructions"]["state"]) if "instructions" in comp else "",
-                    format_comp_chip("自动读写 Hooks", comp["hooks"]["state"]) if "hooks" in comp else "",
+                    format_comp_chip(hooks_label, comp["hooks"]["state"]) if "hooks" in comp else "",
                     format_comp_chip("MCP 服务", comp["mcp"]["state"]),
                     format_comp_chip("Skills", sk_comp["state"], sk_suffix) if sk_comp else "",
                 ]
@@ -1052,7 +1057,25 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 f'<a href="{escape(c_href)}">进入可视化对比合并 →</a></p>'
             )
 
-        actions_html = f"""
+        current_mode = activation_policy.activation_mode()
+        automatic_selected = " selected" if current_mode == "automatic" else ""
+        skill_only_selected = " selected" if current_mode == "skill-only" else ""
+        activation_html = f"""
+          <section class="ops-callout ops-callout-info" aria-label="统一记忆启用方式">
+            <form method="post" action="/agent#feedback">
+              {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
+              {hidden("target", "all")}{hidden("op", "activation")}
+              <label>统一记忆启用方式（本机所有已接入客户端）
+                <select name="activation_mode">
+                  <option value="automatic"{automatic_selected}>自动记忆</option>
+                  <option value="skill-only"{skill_only_selected}>仅 skill 模式</option>
+                </select>
+              </label>
+              <button class="btn btn-secondary btn-compact" type="submit">保存启用方式</button>
+            </form>
+            <p>仅 skill 模式关闭自动记忆规则和 hooks。只有手动调用 unified-memory skill，或明确要求使用统一记忆 / 统一内存时才启用。其他技能和 Git 同步照常可用。切换后请重启客户端或打开新会话。</p>
+          </section>"""
+        actions_html = activation_html + f"""
                 <div class="agents-global-actions" role="group" aria-label="客户端管理操作">
                   {connect_all_btn}
                   {rebuild_btn}
