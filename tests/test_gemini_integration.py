@@ -781,6 +781,9 @@ class GeminiIntegrationTests(unittest.TestCase):
         plugin = self.gemini_dir / "config/plugins/unified-memory"
         gemini_before = self.snapshot(*gemini_paths)
         antigravity_before = self.snapshot(plugin)
+        rule = plugin / "rules/unified-memory.md"
+        self.assertNotIn("# §0 记忆维护规则", rule.read_text(encoding="utf-8"))
+        self.assertIn("# §0 记忆维护规则", self.instructions.read_text(encoding="utf-8"))
         self.cli("connect", "antigravity")
         self.assertEqual(self.snapshot(*gemini_paths), gemini_before)
         self.cli("disconnect", "antigravity")
@@ -789,7 +792,11 @@ class GeminiIntegrationTests(unittest.TestCase):
         self.cli("connect", "antigravity")
         self.assertEqual(self.snapshot(plugin), antigravity_before)
         self.cli("disconnect", "gemini")
-        self.assertEqual(self.snapshot(plugin), antigravity_before)
+        self.assertIn("# §0 记忆维护规则", rule.read_text(encoding="utf-8"))
+        after = self.snapshot(plugin)
+        rule_key = next(key for key in after if key[-1] == "rules/unified-memory.md")
+        antigravity_before[rule_key] = after[rule_key]
+        self.assertEqual(after, antigravity_before)
         self.assertEqual(self.agent("antigravity")["state"], "managed")
         self.cli("disconnect", "antigravity")
 

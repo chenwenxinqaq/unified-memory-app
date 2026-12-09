@@ -2,7 +2,7 @@
 """Unified memory & skills control CLI."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -162,6 +162,29 @@ WRITING_POLICY, index_start, _ = LIBRARY_TEMPLATE.read_text(encoding="utf-8").pa
 if not index_start:
     raise ValueError("Missing L0 index heading in the public library template.")
 
+# Fingerprints of the bundled text from earlier releases. A custom skill or
+# policy is reported for review, never overwritten by an upgrade.
+STOCK_LIBRARY_DOCS = {
+    "MEMORY.md": {
+        "ea9ebbefcd71ea10a05c3b9c7e530f7facb11ab24e96f284c95bf20ed7a1c4a1",
+        "2392af2b48ad8d91d310968ba3af5eae5d58f9a577136c961053f0a98c938933",
+        "b6c3320dec92377416889bc1e1ba51a4dc042a5332b84c261784c9c14a895d5e",
+        "999c5d32d9ba9304334a5b588c087586317529d7dd4325d3f504f0cd2933c65c",
+        "e949c315d31294a76d9ba3ff989cce1bda0fad7cb29509063c6ad620f4835aea",
+        "b2d0e4ee0280c384f897c88a8bc3b05614c71da48e3168fbaa358e3e4cb672cb",
+    },
+    "skills/unified-memory/SKILL.md": {
+        "031f0cb0589d8918709eb0b5283cb4515669bfa43f732b4948160c4ce3fe6d1e",
+        "5bff3d435e3e02bedec5b4a252a4308e8899dcb1c87ee64b7ae4b11a8dbfd5c1",
+        "d637920a2347959264341e70011b87a2c2356d0af4f76148b2d4e42a31207243",
+        "87abf7d9a0620e08491fa83221b4f5d24d4979408728f939907f6ee500593e4b",
+        "a56ef27315817e8478c2b539adcc6e5c25201604dbc94d61e38caed871eb72fc",
+        "c916a4746b3e71a50ade7938fd9a8b21e062196b59551e91eb4f2d29e35eb943",
+        "b584ab3ecd3d579ec4f9c431341049cd0adf95206abc04d9093ecf0de389930b",
+        "8b3f46e43669b66d8ff843ce019f98c3d68d59a9c83243996b3b80824358c39e",
+    },
+}
+
 MANAGED_MD_BODY = f"""{MD_START}
 ## 统一本地记忆
 
@@ -170,13 +193,11 @@ MANAGED_MD_BODY = f"""{MD_START}
 {WRITING_POLICY.rstrip()}
 {MD_END}"""
 
-AGY_RULE_CONTENT = f"""---
+AGY_REVIEW_RULE = """---
 trigger: always_on
 ---
 
 Antigravity 的自动记忆复盘只使用 Unified Memory MCP。搜索、读取和写入优先调用模型当前可见的直接 MCP 工具；如果工具不可用或调用失败，结束复盘并说明未保存，不手工编辑条目或索引。
-
-{MANAGED_MD_BODY}
 """
 
 
@@ -231,6 +252,44 @@ def atomic_write(path, content):
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
+
+
+def refresh_stock_library_docs(*, fix=False):
+    """Migrate known personal-library defaults and leave custom edits intact."""
+    changed, findings = [], []
+    if not (MEMORY_ROOT / "MEMORY.md").is_file():
+        return changed, findings
+    with sync_git._library_lock(MEMORY_ROOT) if fix else nullcontext():
+        for relative, fingerprints in STOCK_LIBRARY_DOCS.items():
+            path = MEMORY_ROOT / relative
+            if not path.is_file():
+                continue
+            if path.is_symlink() or path.resolve() != path:
+                findings.append(f"Skipped linked managed document: {path}")
+                continue
+            try:
+                original = path.read_bytes().decode("utf-8")
+            except UnicodeError:
+                findings.append(f"Preserved non-UTF-8 managed document: {path}")
+                continue
+            if relative == "MEMORY.md":
+                policy, separator, index = original.partition("\n## L0 ")
+                desired = WRITING_POLICY.rstrip()
+                repaired = desired + "\n" + separator + index
+            else:
+                policy, separator = original, "\n"
+                repaired = library_seed_files()[relative].read_text(encoding="utf-8")
+                desired = repaired.rstrip()
+            if separator and policy.rstrip() == desired:
+                continue
+            if not separator or sha256_text(policy.rstrip()) not in fingerprints:
+                findings.append(f"Managed document has custom edits. Preserved: {path}")
+            elif fix:
+                atomic_write(path, repaired)
+                changed.append(f"updated bundled instructions in {path}")
+            else:
+                findings.append(f"Bundled instructions are outdated: {path}; run umem doctor --fix")
+    return changed, findings
 
 
 @contextmanager
@@ -972,7 +1031,7 @@ def desired_toml_block(command=None, args=None, *, configure_env=True):
     return "\n".join(lines)
 
 
-def desired_agy_plugin_files():
+def desired_agy_plugin_files(spec=None):
     """Return expected core files inside ~/.gemini/config/plugins/unified-memory/."""
     plugin_json = json.dumps(
         {
@@ -984,10 +1043,34 @@ def desired_agy_plugin_files():
         ensure_ascii=False,
         indent=2,
     ) + "\n"
+    rule = AGY_REVIEW_RULE + "\n" + MANAGED_MD_BODY + "\n"
+    if spec:
+        path = spec["legacy_gemini_md"]
+        if path.is_file() and not path.is_symlink():
+            if desired_agent_instructions("gemini") in path.read_text(encoding="utf-8"):
+                rule = AGY_REVIEW_RULE
     return {
         "plugin.json": plugin_json,
-        "rules/unified-memory.md": AGY_RULE_CONTENT,
+        "rules/unified-memory.md": rule,
     }
+
+
+def reconcile_agy_rule_after_gemini(changes):
+    """Keep one policy copy when the default Gemini instruction file changes."""
+    spec = agent_specs()["antigravity"]
+    path = spec["plugin_dir"] / "rules" / "unified-memory.md"
+    restore = load_restore("antigravity")
+    if not path.is_file() or path.is_symlink() or not restore.get("agy_rule_hash"):
+        return
+    original = path.read_text(encoding="utf-8")
+    if sha256_text(original) != restore["agy_rule_hash"]:
+        return
+    expected = desired_agy_plugin_files(spec)["rules/unified-memory.md"]
+    if expected != original:
+        atomic_write(path, expected)
+        restore["agy_rule_hash"] = sha256_text(expected)
+        save_restore("antigravity", restore)
+        changes.append(f"updated Antigravity policy sharing in {path}")
 
 
 def is_our_agy_mcp(entry):
@@ -1222,7 +1305,7 @@ def inspect_agy_plugin(agent_id, spec):
     """Inspect Antigravity plugin bundle state."""
     detected = any(p.exists() for p in spec["detect_paths"])
     pdir = spec["plugin_dir"]
-    expected = desired_agy_plugin_files()
+    expected = desired_agy_plugin_files(spec)
     issues = []
     try:
         restore = load_restore(agent_id)
@@ -2141,7 +2224,9 @@ def connect_agent(agent_id, spec, dry_run=False):
     with integration_lock():
         restore = load_restore(agent_id)
         if agent_id == "gemini":
-            return connect_gemini(spec, restore)
+            result = connect_gemini(spec, restore)
+            reconcile_agy_rule_after_gemini(result["changes"])
+            return result
         for changed in ensure_stable_shims():
             changes.append(f"wrote launcher {changed}")
         if spec.get("mode") == "dsh_patch":
@@ -2153,8 +2238,15 @@ def connect_agent(agent_id, spec, dry_run=False):
             return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
         if spec.get("mode") == "agy_plugin":
             pdir = spec["plugin_dir"]
+            expected = desired_agy_plugin_files(spec)
+            rule = pdir / "rules/unified-memory.md"
+            if rule.is_symlink():
+                raise ValueError(f"Antigravity 插件规则是符号链接：{rule}")
+            if rule.is_file() and restore.get("agy_rule_hash"):
+                current_rule = rule.read_text(encoding="utf-8")
+                if current_rule != expected["rules/unified-memory.md"] and sha256_text(current_rule) != restore["agy_rule_hash"]:
+                    raise ValueError(f"Antigravity 插件规则已有手工修改，请核对后再接入：{rule}")
             configure_agy_mcp(spec, changes, connect=True)
-            expected = desired_agy_plugin_files()
             for rel, content in expected.items():
                 dest = pdir / rel
                 if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
@@ -2272,7 +2364,9 @@ def disconnect_agent(agent_id, spec, force=False):
     with integration_lock():
         restore = load_restore(agent_id)
         if agent_id == "gemini":
-            return disconnect_gemini(spec, restore, force=force)
+            result = disconnect_gemini(spec, restore, force=force)
+            reconcile_agy_rule_after_gemini(result["changes"])
+            return result
         if spec.get("mode") == "dsh_patch":
             path = spec["mcp_path"]
             if edit_dsh_patch(path, connect=False, force=force, created=restore.get("dsh_patch_created", False)):
@@ -2827,6 +2921,7 @@ def sync_libraries(target="all", *, pull_only=False, push_only=False, status_onl
 
 def run_doctor(fix=False, home=None):
     """Diagnose library integrity, mounted libraries, MCP health, skills, and agent drift."""
+    updated_docs, document_issues = refresh_stock_library_docs(fix=fix)
     indexed_count, disk_count, findings = check_library_integrity(MEMORY_ROOT, allow_user_managed=True, library_id="personal")
     repaired = []
 
@@ -2838,6 +2933,9 @@ def run_doctor(fix=False, home=None):
                 MEMORY_ROOT, allow_user_managed=True, library_id="personal"
             )
 
+    if updated_docs:
+        repaired.append({"library": "personal", "action": "refresh_stock_docs", "changes": updated_docs})
+    findings.extend({"area": "personal:instructions", "severity": "warn", "detail": issue} for issue in document_issues)
     library_reports = []
     for lib in resolve_libraries(primary_root=MEMORY_ROOT, home=home):
         lib_id = lib["id"]
@@ -3449,7 +3547,11 @@ def main():
             print(json.dumps(set_skill_enabled(args.folder, False), ensure_ascii=False, indent=2))
     elif args.command == "connect":
         results = [connect_agent(aid, spec, dry_run=args.dry_run) for aid, spec in resolve_targets(args.target)]
-        print(json.dumps({"results": results}, ensure_ascii=False, indent=2))
+        updated_docs, document_issues = refresh_stock_library_docs(fix=not args.dry_run)
+        result = {"results": results}
+        if updated_docs or document_issues:
+            result["library_instructions"] = {"changes": updated_docs, "issues": document_issues}
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "disconnect":
         results = [disconnect_agent(aid, spec, force=args.force) for aid, spec in resolve_targets(args.target)]
         print(json.dumps({"results": results}, ensure_ascii=False, indent=2))
