@@ -49,6 +49,20 @@ class ActivationModeTests(unittest.TestCase):
         self.assertNotIn("事实一经核实就写", text)
         self.assertFalse(json.loads(self.settings.read_text()).get("hooks"))
 
+    def test_repeated_switch_does_not_enroll_or_replace_unmanaged_clients(self):
+        self.gemini_dir.mkdir()
+        unrelated = {"mcpServers": {"unified-memory": {"command": "user-owned-server"}}}
+        original = json.dumps(unrelated) + "\n"
+        self.settings.write_text(original)
+        for mode in ("skill-only", "skill-only", "automatic"):
+            result = self.cli("activation", mode)
+            self.assertEqual(result["results"], [])
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(self.settings.read_text(), original)
+            self.assertFalse(self.instructions.exists())
+        self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+        self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+
     def test_roundtrip_preserves_user_settings_hooks_and_disconnect(self):
         self.gemini_dir.mkdir()
         settings = {"hooks": {"BeforeAgent": [{"hooks": [{"type": "command", "command": "echo user"}]}]},

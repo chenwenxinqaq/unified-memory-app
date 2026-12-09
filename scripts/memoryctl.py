@@ -2442,9 +2442,16 @@ def set_activation_mode(mode, home=None):
 
 def _set_activation_mode(mode, home=None):
     # Capture targets before changing expected templates. Do not connect new clients.
-    targets = [(aid, spec) for aid, spec in agent_specs(home=home).items()
-               if (RESTORE_DIR / f"{aid}.json").is_file()
-               or inspect_agent(aid, spec)["state"] in {"managed", "partial", "drifted"}]
+    targets = []
+    for aid, spec in agent_specs(home=home).items():
+        if (RESTORE_DIR / f"{aid}.json").is_file():
+            targets.append((aid, spec))
+            continue
+        components = inspect_agent(aid, spec)["components"]
+        # Missing hooks count as compliant in skill-only mode, not as enrollment.
+        # An unrelated MCP entry may be drifted; do not take it over implicitly.
+        if any(components.get(name, {}).get("state") == "managed" for name in ("mcp", "instructions")):
+            targets.append((aid, spec))
     with integration_lock():
         activation_policy.save_activation_mode(mode)
     results, errors = [], []
