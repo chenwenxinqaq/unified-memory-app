@@ -221,6 +221,24 @@ def build_context(memory_root, mcp_name="unified_memory", *, workspace="", clien
     return "\n".join(lines)
 
 
+def _payload_workspace(payload):
+    """Claude Code, Codex and Gemini send cwd; Cursor sends workspace_roots."""
+    paths = []
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        paths.append(cwd.strip())
+    roots = payload.get("workspace_roots")
+    if isinstance(roots, list):
+        for root in roots:
+            if isinstance(root, str) and root.strip():
+                clean = root.strip()
+                if clean not in paths:
+                    paths.append(clean)
+    if not paths:
+        return ""
+    return paths[0] if len(paths) == 1 else tuple(paths)
+
+
 def _resolve_client(client, event):
     key = (client or "").strip().lower()
     if key in {"gemini-cli", "gemini cli"}:
@@ -260,7 +278,7 @@ def handle(event, payload, memory_root, client="cursor"):
         prune_state()
         context = build_context(
             memory_root, mcp_name="unified-memory" if protocol == "gemini" else "unified_memory",
-            workspace=payload.get("cwd") or "", client_name=client_name,
+            workspace=_payload_workspace(payload), client_name=client_name,
         )
         audit_log.record(
             {

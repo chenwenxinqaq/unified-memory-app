@@ -211,11 +211,103 @@ def create_handoff(
     return result
 
 
-def list_handoffs(root, *, include_done=False, limit=20, workspace=None, target_client=None):
-    """List session handoff packs for a library, newest first."""
+CLIENT_ALIASES = {
+    "claude": "claudecode",
+    "claudecode": "claudecode",
+    "claudeai": "claudedesktop",
+    "claudedesktop": "claudedesktop",
+    "gemini": "geminicli",
+    "geminicli": "geminicli",
+    "agy": "antigravity",
+    "dsh": "deepseekharness",
+}
+
+
+def _client_key(name):
+    raw = str(name or "").strip().casefold()
+    if not raw:
+        return ""
+    compact = re.sub(r"[\s_\-]+", "", raw)
+    key = compact or raw
+    return CLIENT_ALIASES.get(key, key)
+
+
+def _resolved_path(path):
+    try:
+        return Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _normalize_workspaces(workspace):
+    if workspace is None:
+        return ()
+    if isinstance(workspace, (str, Path)):
+        raw_items = (workspace,)
+    elif isinstance(workspace, (list, tuple, set)):
+        raw_items = workspace
+    else:
+        raw_items = (workspace,)
+    cleaned = []
+    for item in raw_items:
+        text = str(item or "").strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    return tuple(cleaned)
+
+
+def _workspace_matches(item_workspace, workspaces):
+    """A session opened in the handoff workspace or one of its subdirectories matches."""
+    base = _resolved_path(item_workspace)
+    if base is None:
+        return False
+    for workspace in workspaces:
+        current = _resolved_path(workspace)
+        if current is not None and (current == base or base in current.parents):
+            return True
+    return False
+
+
+def _matches_scope(item, *, workspaces, client_key, require_target_match=False):
+    item_client = str(item.get("target_client") or "").strip()
+    item_workspace = str(item.get("workspace") or "").strip()
+    if item_client:
+        if client_key:
+            if _client_key(item_client) != client_key:
+                return False
+        elif require_target_match:
+            return False
+    if item_workspace:
+        if workspaces:
+            if not _workspace_matches(item_workspace, workspaces):
+                return False
+        elif require_target_match:
+            return False
+    return True
+
+
+def list_handoffs(
+    root,
+    *,
+    include_done=False,
+    limit=20,
+    workspace=None,
+    target_client=None,
+    require_target_match=False,
+):
+    """List session handoff packs for a library, newest first.
+
+    By default (``require_target_match=False``), an empty ``workspace`` or
+    ``target_client`` means no filter on that dimension. When
+    ``require_target_match=True`` (used by automatic SessionStart hints), packs
+    bound to a workspace or client are excluded unless the caller provides a
+    matching value. Packs without a target always match.
+    """
     directory = handoff_dir(root)
     if not directory.is_dir():
         return []
+    workspaces = _normalize_workspaces(workspace)
+    client_key = _client_key(target_client)
     items = []
     for path in sorted(directory.glob("handoff-*.json")):
         if path.is_symlink() or not HANDOFF_ID_RE.fullmatch(path.stem):
@@ -228,13 +320,13 @@ def list_handoffs(root, *, include_done=False, limit=20, workspace=None, target_
             continue
         if not include_done and item.get("status") == "done":
             continue
-        item_client = str(item.get("target_client") or "").strip()
-        item_workspace = str(item.get("workspace") or "").strip()
-        if target_client is not None and item_client and item_client.casefold() != target_client.strip().casefold():
+        if not _matches_scope(
+            item,
+            workspaces=workspaces,
+            client_key=client_key,
+            require_target_match=require_target_match,
+        ):
             continue
-        if workspace is not None and item_workspace:
-            if not workspace or Path(item_workspace).expanduser().resolve() != Path(workspace).expanduser().resolve():
-                continue
         items.append(item)
     items.sort(key=lambda it: (it.get("updated_at") or "", it.get("id") or ""), reverse=True)
     cap = max(1, min(int(limit or 20), 100))
@@ -316,7 +408,14 @@ def delete_handoff(root, handoff_id):
 def active_handoff_hint(root, *, workspace="", target_client=""):
     """Return a concise one-line SessionStart hint when an open handoff pack awaits pickup."""
     try:
-        active = list_handoffs(root, include_done=False, limit=3, workspace=workspace, target_client=target_client)
+        active = list_handoffs(
+            root,
+            include_done=False,
+            limit=100,
+            workspace=workspace,
+            target_client=target_client,
+            require_target_match=True,
+        )
     except Exception:
         return ""
     open_items = [it for it in active if it.get("status") == "open"] or active
