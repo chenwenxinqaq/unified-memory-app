@@ -19,7 +19,9 @@ import re
 import secrets
 import stat
 from string import Template
+import subprocess
 import sys
+import tarfile
 import time
 import threading
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
@@ -44,6 +46,7 @@ from library_paths import (  # noqa: E402
     unavailable_issue,
 )
 import audit_log  # noqa: E402
+import cli_updater  # noqa: E402
 import handoff  # noqa: E402
 import memory_import  # noqa: E402
 import secret_guard  # noqa: E402
@@ -1025,6 +1028,12 @@ class ManagerServer(ThreadingHTTPServer):
     daemon_threads = False
     block_on_close = True
 
+    def server_close(self):
+        super().server_close()
+        scheduler = getattr(self, "async_scheduler", None)
+        if scheduler is not None:
+            scheduler.shutdown()
+
 
 class Handler(BaseHTTPRequestHandler):
     # Request threads and sync workers observe this registry concurrently.
@@ -1118,6 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN, "地址无效。", "text/plain; charset=utf-8")
             return
         url = urlsplit(self.path)
+        if url.path == "/cli_update/status" and not DESKTOP:
+            self.respond_json(HTTPStatus.OK, {"version": self.server.running_version})
+            return
         if url.path == "/sync_jobs":
             self.show_inline_sync_jobs()
             return
@@ -1277,6 +1289,7 @@ class Handler(BaseHTTPRequestHandler):
             "/l0_review",
             "/upkeep",
             "/handoff",
+            "/cli_update",
         }
         if self.path not in allowed_routes:
             self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
@@ -1309,6 +1322,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path == "/memory_import":
             self.handle_memory_import(fields)
+            return
+        if self.path == "/cli_update":
+            self.handle_cli_update(fields)
             return
         if self.path == "/l0_review":
             self.handle_l0_review(fields)
@@ -1524,10 +1540,70 @@ class Handler(BaseHTTPRequestHandler):
     def respond_json(self, status, data):
         self.respond(status, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8")
 
+    def handle_cli_update(self, fields):
+        action = fields.get("action")
+        version = fields.get("version", "")
+        if DESKTOP:
+            self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请在桌面应用菜单中检查更新。"})
+            return
+        if action not in {"check", "install"} or (action == "install" and not cli_updater.parse_version(version)):
+            self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "请先检查更新并选择版本。"})
+            return
+
+        lock = self.server.cli_update_lock
+        if not lock.acquire(blocking=False):
+            self.respond_json(HTTPStatus.CONFLICT, {"error": "已有更新操作正在运行，请稍后重试。"})
+            return
+        restart = installing = False
+        try:
+            if self.server.restart_requested:
+                self.respond_json(HTTPStatus.CONFLICT, {"error": "网页管理端正在重启。"})
+                return
+            if action == "install":
+                target = cli_updater.inspect_install_target(ROOT_DIR)
+                if not target["can_replace"]:
+                    self.respond_json(HTTPStatus.FORBIDDEN, {"error": target["reason"]})
+                    return
+                with self._sync_jobs_lock():
+                    installing = all(job.outcome.done() for job in self.server.sync_jobs.values())
+                    self.server.cli_installing = installing
+                if not installing:
+                    self.respond_json(HTTPStatus.CONFLICT, {"error": "正在同步记忆库，请在同步结束后更新。"})
+                    return
+            report = cli_updater.check_or_upgrade(
+                framework_root=ROOT_DIR, apply=action == "install", expected_version=version,
+                verify_manager=True,
+            )
+            installed = report.get("to_version", report["current_version"])
+            restart_required = report["can_replace"] and installed != self.server.running_version
+            restart = action == "install" and restart_required
+            if restart:
+                self.server.restart_requested = True
+            self.respond_json(HTTPStatus.OK, {
+                **{key: report[key] for key in ("current_version", "latest_version", "update_available", "can_replace", "reason")},
+                "restart_required": restart_required,
+                "restart_version": installed if restart else "",
+                "warning": report.get("warning", ""),
+            })
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            if not restart:
+                self.respond_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+        finally:
+            if installing and not restart:
+                with self._sync_jobs_lock():
+                    self.server.cli_installing = False
+            lock.release()
+            if restart:
+                self.server.shutdown()
+
     def run_sync_job(self, key, action, interactive, perform):
         inline = self.wants_inline_sync()
         jobs = self.server.sync_jobs
         with self._sync_jobs_lock():
+            if getattr(self.server, "cli_installing", False):
+                raise InvalidEntry("正在更新 CLI，网页恢复后可重新同步。")
             now = time.time()
             for old_key, old_job in list(jobs.items()):
                 if (
@@ -2415,6 +2491,8 @@ def main():
     parser.add_argument("--port", type=int, default=8765, help="端口，0 表示自动选择")
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    launch_dir = Path.cwd()
+    also_root = args.also_root.resolve() if args.also_root else None
     if args.desktop:
         DESKTOP = True
         PAGE_TEMPLATE = Template((APP / "desktop.html").read_text(encoding="utf-8"))
@@ -2455,6 +2533,10 @@ def main():
         server.mount_issues = mount_issues
         server.sync_jobs = {}
         server.sync_jobs_lock = threading.RLock()
+        server.cli_update_lock = threading.Lock()
+        server.cli_installing = False
+        server.running_version = cli_updater.current_version(ROOT_DIR)
+        server.restart_requested = False
         server.token = secrets.token_urlsafe(32)
         server.agent_home = None
         # Capture the pre-build signature so a config rewrite during library construction
@@ -2490,8 +2572,14 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
-        finally:
-            server.async_scheduler.shutdown()
+
+    if server.restart_requested:
+        os.chdir(launch_dir if launch_dir.is_dir() else ROOT_DIR)
+        command = [sys.executable, "-B", str(APP / "manager.py"), "--memory-root", str(primary),
+                   "--port", str(server.server_port)]
+        if also_root is not None:
+            command.extend(("--also-root", str(also_root)))
+        os.execv(sys.executable, command)
 
 
 if __name__ == "__main__":

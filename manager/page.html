@@ -27,10 +27,21 @@
         $library_nav
       </div>
       <div class="topbar-actions">
+        <button class="btn btn-ghost" id="cli-update-check" type="button" data-csrf="$update_csrf"
+                aria-haspopup="dialog" aria-controls="cli-update-dialog">检查更新</button>
         $topbar_cta
       </div>
     </div>
   </header>
+
+  <dialog class="confirm-dialog" id="cli-update-dialog" aria-labelledby="cli-update-title">
+    <h2 id="cli-update-title">检查更新</h2>
+    <p class="confirm-dialog-desc" id="cli-update-result" role="status" aria-live="polite"></p>
+    <form method="dialog" class="confirm-dialog-actions">
+      <button class="btn btn-secondary" type="submit">关闭</button>
+      <button class="btn btn-primary" id="cli-update-install" type="button" hidden></button>
+    </form>
+  </dialog>
 
   <section id="agent-connections" class="wrapper agents-section" aria-label="跨 Agent 统一接入控制">
     $agent_panel

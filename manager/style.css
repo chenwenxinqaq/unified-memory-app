@@ -1216,6 +1216,7 @@
     gap: 12px;
     padding-block-start: 8px;
   }
+  #cli-update-install[hidden] { display: none; }
   .dialog-body {
     display: grid;
     gap: 16px;

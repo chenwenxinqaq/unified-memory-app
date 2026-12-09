@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -18,7 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from library_paths import FRAMEWORK_ROOT, _atomic_write_json, global_state_dir
+from library_paths import FRAMEWORK_ROOT, _atomic_write_json, global_state_dir, lock_file, unlock_file
 import sync_git
 
 
@@ -117,6 +118,13 @@ def inspect_install_target(framework_root: Path = FRAMEWORK_ROOT) -> dict:
             "can_replace": False,
             "target": str(root),
             "reason": "当前 CLI 由桌面版 Unified Memory.app 提供，请在桌面应用菜单栏点击「检查更新…」完成升级。",
+        }
+    if sys.executable and Path(sys.executable).absolute().is_relative_to(root):
+        return {
+            "install_kind": "cli-standalone",
+            "can_replace": False,
+            "target": str(root),
+            "reason": "当前 Python 位于 CLI 安装目录内，请用该目录之外的 Python 启动后再更新。",
         }
     if not os.access(root, os.W_OK) or not os.access(root.parent, os.W_OK):
         return {
@@ -361,12 +369,11 @@ def _safe_extract_cli_tarball(tarball: Path, dest_dir: Path) -> Path:
     return staged
 
 
-def _verify_staged_cli(staged_root: Path, expected_version: str) -> None:
+def _verify_staged_cli(staged_root: Path, expected_version: str, *, verify_manager=False) -> None:
     ver_file = staged_root / "VERSION"
-    if ver_file.is_file():
-        actual = normalize_version(ver_file.read_text(encoding="utf-8").strip())
-        if expected_version and parse_version(actual) and actual != expected_version:
-            raise ValueError(f"安装包版本号不匹配（期望 {expected_version}，实际 {actual}）。")
+    actual = normalize_version(ver_file.read_text(encoding="utf-8")) if ver_file.is_file() else ""
+    if actual != expected_version:
+        raise ValueError(f"安装包版本号不匹配（期望 {expected_version}，实际 {actual or '缺失'}）。")
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     proc = subprocess.run(
         [sys.executable, "-B", str(staged_root / "scripts" / "memoryctl.py"), "interface"],
@@ -381,6 +388,49 @@ def _verify_staged_cli(staged_root: Path, expected_version: str) -> None:
     info = json.loads(proc.stdout)
     if not isinstance(info, dict) or not info.get("protocol_version"):
         raise ValueError("新版 CLI 自检输出异常。")
+    if verify_manager:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(staged_root / "manager" / "manager.py"), "--help"],
+            capture_output=True, text=True, timeout=15, env=env,
+        )
+        if proc.returncode != 0:
+            raise ValueError("新版网页管理端自检失败。")
+
+
+@contextmanager
+def _upgrade_lock(root):
+    """Coordinate replacements by the CLI and any local manager processes."""
+    path = root.parent / f".{root.name}.upgrade.lock"
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as lock:
+        lock_file(lock.fileno())
+        try:
+            yield
+        finally:
+            unlock_file(lock.fileno())
+
+
+def _replace_installation(root, staged):
+    workspace = Path(tempfile.mkdtemp(prefix=f".{root.name}.upgrade-", dir=root.parent))
+    candidate = workspace / "current"
+    backup = workspace / "previous"
+    try:
+        shutil.copytree(staged, candidate, symlinks=False)
+        os.replace(root, backup)
+        try:
+            os.replace(candidate, root)
+        except BaseException as error:
+            try:
+                os.replace(backup, root)
+            except OSError as rollback_error:
+                raise RuntimeError(f"替换失败，原安装保存在 {backup}。") from rollback_error
+            if isinstance(error, OSError):
+                raise RuntimeError("替换失败，已恢复原安装。") from error
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+    finally:
+        if not backup.exists():
+            shutil.rmtree(workspace, ignore_errors=True)
 
 
 def check_or_upgrade(
@@ -391,6 +441,8 @@ def check_or_upgrade(
     http_get=None,
     home=None,
     refresh_shims: bool = True,
+    expected_version: str = "",
+    verify_manager: bool = False,
 ) -> dict:
     """Check for a newer CLI release, or download, verify, and atomically upgrade in place."""
     root = Path(framework_root).expanduser().resolve()
@@ -419,6 +471,8 @@ def check_or_upgrade(
 
     if not target_info["can_replace"]:
         raise ValueError(target_info["reason"] or "当前安装方式不支持原地升级。")
+    if expected_version and latest != normalize_version(expected_version):
+        raise ValueError("最新版本已变化，请重新检查更新后再安装。")
     if not update_available and not force:
         return {"status": "up_to_date", **summary}
 
@@ -453,52 +507,33 @@ def check_or_upgrade(
             raise ValueError(f"SHA-256 校验失败（期望 {expected_sha[:12]}…，实际 {actual_sha[:12]}…）。")
 
         staged = _safe_extract_cli_tarball(tarball, tmp_dir / "extracted")
-        _verify_staged_cli(staged, latest)
+        _verify_staged_cli(staged, latest, verify_manager=verify_manager)
 
-        parent = root.parent
-        pid = os.getpid()
-        staged_sibling = parent / f".{root.name}.new-{pid}"
-        backup_sibling = parent / f".{root.name}.bak-{pid}"
-        if staged_sibling.exists():
-            shutil.rmtree(staged_sibling)
-        if backup_sibling.exists():
-            shutil.rmtree(backup_sibling)
-
-        shutil.copytree(staged, staged_sibling, symlinks=False)
-        swapped_backup = False
-        try:
-            os.replace(root, backup_sibling)
-            swapped_backup = True
-            os.replace(staged_sibling, root)
-        except Exception as exc:
-            if swapped_backup and backup_sibling.exists() and not root.exists():
-                try:
-                    os.replace(backup_sibling, root)
-                except OSError:
-                    pass
-            if staged_sibling.exists():
-                shutil.rmtree(staged_sibling, ignore_errors=True)
-            raise RuntimeError(f"原子替换失败，已自动回滚：{exc}") from exc
-        else:
-            shutil.rmtree(backup_sibling, ignore_errors=True)
+        with _upgrade_lock(root):
+            if not inspect_install_target(root)["can_replace"]:
+                raise ValueError("安装目录在更新期间发生变化，请重新检查更新。")
+            installed = current_version(root)
+            if not force and not is_newer_version(latest, installed):
+                return {**summary, "status": "up_to_date", "current_version": installed, "update_available": False}
+            cur = installed
+            _replace_installation(root, staged)
 
     refreshed = []
+    warning = ""
     if refresh_shims:
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         if home is not None:
             env["HOME"] = str(home)
-        proc = subprocess.run(
-            [sys.executable, "-B", str(root / "scripts" / "memoryctl.py"), "install-shims"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            env=env,
-        )
-        if proc.returncode == 0:
-            try:
-                refreshed = json.loads(proc.stdout).get("changed", [])
-            except ValueError:
-                refreshed = []
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-B", str(root / "scripts" / "memoryctl.py"), "install-shims"],
+                capture_output=True, text=True, timeout=15, env=env, cwd=root,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("install-shims failed")
+            refreshed = json.loads(proc.stdout).get("changed", [])
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+            warning = "CLI 已更新，快捷启动器刷新失败。可运行 umem install-shims 重试。"
 
     return {
         "status": "upgraded",
@@ -507,4 +542,5 @@ def check_or_upgrade(
         "from_version": cur,
         "to_version": current_version(root),
         "refreshed_shims": refreshed,
+        **({"warning": warning} if warning else {}),
     }

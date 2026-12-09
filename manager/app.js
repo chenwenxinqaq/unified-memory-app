@@ -869,6 +869,75 @@
     }
   });
 
+  const cliUpdateCheck = document.getElementById("cli-update-check");
+  if (cliUpdateCheck) {
+    const dialog = document.getElementById("cli-update-dialog");
+    const result = document.getElementById("cli-update-result");
+    const install = document.getElementById("cli-update-install");
+    let version = "";
+    let busy = false;
+
+    const waitForManager = async (target) => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        try {
+          const response = await fetch("/cli_update/status", { cache: "no-store" });
+          if (response.ok && (await response.json()).version === target) return true;
+        } catch { /* The socket is closed briefly during restart. */ }
+      }
+      return false;
+    };
+
+    const updateRequest = async (action) => {
+      if (busy) return;
+      busy = true;
+      install.hidden = true;
+      const applying = action === "install";
+      result.textContent = applying ? `正在安装 v${version}…` : "正在检查更新…";
+      try {
+        const body = new URLSearchParams({ csrf: cliUpdateCheck.dataset.csrf, action });
+        if (applying) body.set("version", version);
+        const response = await fetch("/cli_update", { method: "POST", body });
+        const state = await response.json().catch(() => ({}));
+        if (!response.ok || !state.latest_version) {
+          throw new Error(state.error || "更新请求失败，请刷新页面后重试。");
+        }
+        if (state.restart_version) {
+          result.textContent = `v${state.restart_version} 已安装，正在重新连接管理端… ${state.warning || ""}`.trim();
+          if (await waitForManager(state.restart_version)) {
+            window.location.reload();
+          } else {
+            result.textContent = `v${state.restart_version} 已安装。管理端恢复后可刷新页面。`;
+          }
+          return;
+        }
+        version = state.latest_version;
+        if (state.update_available) {
+          const detail = state.can_replace ? "安装后页面会重新加载。" : state.reason;
+          result.textContent = `当前 v${state.current_version}，可更新到 v${version}。 ${detail || ""}`.trim();
+          install.textContent = `更新到 v${version}`;
+          install.hidden = !state.can_replace;
+        } else if (state.restart_required) {
+          result.textContent = `v${state.current_version} 已安装，重新加载管理端后生效。`;
+          install.textContent = "重新加载管理端";
+          install.hidden = false;
+        } else {
+          result.textContent = `当前 v${state.current_version} 已是最新版本。`;
+        }
+      } catch (error) {
+        result.textContent = error.message || "检查更新失败，请稍后重试。";
+      } finally {
+        busy = false;
+      }
+    };
+
+    cliUpdateCheck.addEventListener("click", () => {
+      if (!dialog.open) dialog.showModal();
+      updateRequest("check");
+    });
+    install.addEventListener("click", () => updateRequest("install"));
+  }
+
   // Desktop software updater UI (only active inside Electron where preload exposes window.umemDesktop).
   const desktopApi = window.umemDesktop;
   const railVersionEl = document.getElementById("rail-version");

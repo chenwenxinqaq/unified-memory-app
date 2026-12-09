@@ -5,12 +5,19 @@ from __future__ import annotations
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "scripts"))
@@ -57,6 +64,108 @@ def _stage_cli_dir(dest: Path, version: str) -> None:
 
 
 class CliUpdaterTests(unittest.TestCase):
+    def test_web_upgrade_checks_confirmation_and_restarts_on_the_same_port(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            install = base / "unified-memory-cli"
+            _stage_cli_dir(install, "0.1.32")
+            package = base / "new.tar.gz"
+            digest = _make_cli_tarball(package, "0.1.33")
+            home = base / "home"
+            home.mkdir()
+            primary, alternate = base / "primary", base / "alternate"
+            for root in (primary, alternate):
+                root.mkdir()
+                (root / "MEMORY.md").write_bytes((CODE / "templates/library.md").read_bytes())
+
+            # Exercise the real updater, substituting the two GitHub responses.
+            launch = """
+import json
+from pathlib import Path
+import runpy
+import shutil
+import sys
+
+entry, package, digest, home, primary = sys.argv[1:]
+sys.path.insert(0, str(Path(entry).parent.parent / 'scripts'))
+import cli_updater
+original = cli_updater.check_or_upgrade
+download_url = cli_updater.RELEASES_URL + '/download/v0.1.33/' + cli_updater.CLI_ASSET_NAME
+
+def get(url, headers, timeout, destination):
+    if url == cli_updater.LATEST_RELEASE_API:
+        release = {'tag_name': 'v0.1.33', 'assets': [{
+            'name': cli_updater.CLI_ASSET_NAME, 'browser_download_url': download_url, 'digest': 'sha256:' + digest,
+        }]}
+        return 200, {}, json.dumps(release).encode(), url
+    assert url == download_url and destination is not None
+    shutil.copyfile(package, destination)
+    return 200, {}, b'', url
+
+def upgrade(**kwargs):
+    return original(**kwargs, http_get=get, home=home)
+
+cli_updater.check_or_upgrade = upgrade
+sys.argv = [entry, '--memory-root', primary, '--also-root', '../alternate', '--port', '0']
+runpy.run_path(entry, run_name='__main__')
+"""
+            env = {**os.environ, "UNIFIED_MEMORY_STATE_DIR": str(base / "state"),
+                   "UNIFIED_MEMORY_CONFIG_DIR": str(base / "config"), "PYTHONDONTWRITEBYTECODE": "1"}
+            entry = install / "manager/manager.py"
+            with subprocess.Popen([sys.executable, "-B", "-c", launch, str(entry), str(package), digest,
+                                   str(home), str(primary)], env=env, cwd=install, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as manager:
+                try:
+                    origin = manager.stdout.readline().strip().rstrip("/")
+                    self.assertTrue(origin.startswith("http://127.0.0.1:"), origin)
+                    with urlopen(origin, timeout=8) as response:
+                        token = re.search(r'data-csrf="([^"]+)"', response.read().decode()).group(1)
+
+                    def post(action, version="", csrf=token, headers=None):
+                        request = Request(origin + "/cli_update", headers=headers or {},
+                                          data=urlencode(dict(action=action, version=version, csrf=csrf)).encode())
+                        with urlopen(request, timeout=12) as response:
+                            return json.load(response)
+
+                    with self.assertRaises(HTTPError) as bad_csrf:
+                        post("install", "0.1.33", csrf="wrong")
+                    self.assertEqual(bad_csrf.exception.code, 403)
+                    with self.assertRaises(HTTPError) as bad_origin:
+                        post("install", "0.1.33", headers={"Origin": "https://example.org"})
+                    self.assertEqual(bad_origin.exception.code, 403)
+                    check = post("check")
+                    self.assertTrue(check["can_replace"] and check["update_available"])
+                    self.assertEqual(check["latest_version"], "0.1.33")
+                    (install / ".git").mkdir()
+                    with self.assertRaises(HTTPError) as protected_checkout:
+                        post("install", "0.1.33")
+                    self.assertEqual(protected_checkout.exception.code, 403)
+                    (install / ".git").rmdir()
+                    with self.assertRaises(HTTPError) as wrong_version:
+                        post("install", "0.1.34")
+                    self.assertEqual(wrong_version.exception.code, 409)
+                    self.assertEqual((install / "VERSION").read_text().strip(), "0.1.32")
+                    self.assertEqual(post("install", "0.1.33")["restart_version"], "0.1.33")
+
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline and manager.poll() is None:
+                        try:
+                            with urlopen(origin + "/cli_update/status", timeout=2) as response:
+                                if json.load(response)["version"] == "0.1.33":
+                                    break
+                        except (OSError, URLError):
+                            pass
+                        time.sleep(0.1)
+                    else:
+                        self.fail("The updated manager did not restart on the original port")
+                    with urlopen(origin + "/?library=local", timeout=8) as response:
+                        self.assertIn(str(alternate / "MEMORY.md"), response.read().decode())
+                    self.assertEqual((primary / "MEMORY.md").read_bytes(), (CODE / "templates/library.md").read_bytes())
+                finally:
+                    if manager.poll() is None:
+                        manager.terminate()
+                    manager.communicate(timeout=10)
+
     def test_version_parsing_and_url_allowlist(self):
         self.assertTrue(cli_updater.is_newer_version("v0.1.23", "0.1.22"))
         self.assertFalse(cli_updater.is_newer_version("0.1.22", "0.1.22"))
