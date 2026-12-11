@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import activation_policy
 import audit_log  # noqa: E402
 import handoff  # noqa: E402
+import skills_hub  # noqa: E402
 from library_paths import data_root, global_state_dir, resolve_libraries  # noqa: E402
 
 NUDGE_MARKER = "【记忆沉淀检查】"
@@ -204,7 +205,7 @@ def _shared_libraries_summary(memory_root):
 def build_context(memory_root, mcp_name="unified_memory", *, workspace="", client_name=""):
     lines = [
         f"【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `{mcp_name}` 接入"
-        "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries）。",
+        "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries / memory_skills）。",
         "- 任务依赖用户偏好、历史决策、已有项目或操作约束时，先 memory_search(compact=true) 再用 memory_read(paths=...) 核对。独立请求直接处理。",
         "- 核实根因、踩坑、方法、偏好或项目进展后及时 memory_upsert（已有条目局部补充可用 mode='append' 或 section='小节名'）；最终回复前再查一次是否遗漏。",
         "- 不要把一次性过程、密钥、凭据写入记忆。",
@@ -212,6 +213,9 @@ def build_context(memory_root, mcp_name="unified_memory", *, workspace="", clien
     shared_note = _shared_libraries_summary(memory_root)
     if shared_note:
         lines.append(shared_note)
+    skill_note = skills_hub.uninstalled_skill_summary(memory_root, client=client_name, workspace=workspace)
+    if skill_note:
+        lines.append(skill_note)
     handoff_note = handoff.active_handoff_hint(memory_root, workspace=workspace, target_client=client_name)
     if handoff_note:
         lines.append(handoff_note)
@@ -312,8 +316,39 @@ def handle(event, payload, memory_root, client="cursor"):
         state["prompt_t"] = time.time()
         state["tool_calls"] = 0
         state["tools_since_write"] = 0
+        already_suggested = state.get("suggested_skills") or []
+        skill_hint, matched_slugs = skills_hub.prompt_skill_hint(
+            memory_root,
+            prompt,
+            client=client_name,
+            workspace=_payload_workspace(payload),
+            already_suggested=already_suggested,
+        )
+        if matched_slugs:
+            state["suggested_skills"] = list(dict.fromkeys([*already_suggested, *matched_slugs]))[-50:]
         save_state(state_key, state)
-        return {}
+        if not skill_hint:
+            return {}
+        audit_log.record(
+            {
+                "source": "hook",
+                "client": client_name,
+                "event": "skillHint",
+                "conversation_id": safe_id(conv_id),
+                "hits": len(matched_slugs),
+                "refs": [f"skills/{slug}" for slug in matched_slugs],
+                "bytes": len(skill_hint.encode("utf-8")),
+                "tokens": audit_log.estimate_tokens(skill_hint),
+            }
+        )
+        if protocol in {"nested", "gemini"}:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "BeforeAgent" if protocol == "gemini" else "UserPromptSubmit",
+                    "additionalContext": skill_hint,
+                }
+            }
+        return {"additional_context": skill_hint}
 
     if kind == "post_tool_use":
         if payload.get("agent_id"):

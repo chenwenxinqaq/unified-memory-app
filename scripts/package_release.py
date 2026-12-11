@@ -54,6 +54,7 @@ PUBLIC_FILES = (
     "scripts/antigravity_hook.py",
     "scripts/cursor_hook.py",
     "scripts/secret_guard.py",
+    "scripts/skills_hub.py",
     "scripts/upkeep.py",
     "skills/unified-memory/SKILL.md",
     "templates/entry.md",

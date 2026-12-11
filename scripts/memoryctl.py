@@ -38,6 +38,7 @@ from library_paths import (
 import activation_policy
 import audit_log
 import async_sync
+import skills_hub
 import sync_git
 
 
@@ -3421,9 +3422,25 @@ def main():
     agent_sub = p_agent.add_subparsers(dest="agent_cmd", required=True)
     agent_sub.add_parser("list", help="Inspect detected agents and integration states.")
 
-    p_skill = sub.add_parser("skill", help="Inspect, enable, or disable unified skills.")
+    p_skill = sub.add_parser("skill", help="Inspect, search, install, enable, or disable unified skills.")
     skill_sub = p_skill.add_subparsers(dest="skill_cmd", required=True)
     skill_sub.add_parser("list", help="List all skills in the unified hub and per-agent link status.")
+    p_ssearch = skill_sub.add_parser("search", help="Search hub skills across personal and mounted libraries.")
+    p_ssearch.add_argument("query", help="Task keywords or skill name.")
+    p_ssearch.add_argument("--client", default="", help="Check install state for this client (claude/codex/cursor/antigravity/gemini/deepseek).")
+    p_ssearch.add_argument("--workspace", default="", help="Optional workspace path to check .agents/skills.")
+    p_ssearch.add_argument("--library", default="*", help="Target library id ('*' for all available libraries).")
+    p_ssearch.add_argument("--uninstalled", action="store_true", help="Return only skills not yet installed in the target client.")
+    p_ssearch.add_argument("--limit", type=int, default=5, help="Max results to return.")
+    p_sinst = skill_sub.add_parser("install", help="Preview or install a skill from the unified hub into a client or workspace.")
+    p_sinst.add_argument("slug", help="Skill folder slug.")
+    p_sinst.add_argument("--client", default="", help="Target client (claude/codex/cursor/antigravity/gemini/deepseek).")
+    p_sinst.add_argument("--scope", choices=("client", "workspace"), default="client", help="Install into client global skills or workspace .agents/skills.")
+    p_sinst.add_argument("--workspace", default="", help="Workspace path (required when --scope workspace).")
+    p_sinst.add_argument("--library", default="", help="Source library id (defaults to personal or unique match).")
+    p_sinst.add_argument("--mode", choices=("auto", "symlink", "copy"), default="auto", help="Install mode.")
+    p_sinst.add_argument("--overwrite", action="store_true", help="Replace an existing standalone skill directory.")
+    p_sinst.add_argument("--yes", action="store_true", help="Confirm installation (omit for dry-run plan).")
     p_sen = skill_sub.add_parser("enable", help="Enable a skill (folder name or 'all') and sync connected agents.")
     p_sen.add_argument("folder")
     p_sdis = skill_sub.add_parser("disable", help="Disable a skill (folder name) and unlink from connected agents.")
@@ -3694,6 +3711,30 @@ def main():
     elif args.command == "skill":
         if args.skill_cmd == "list":
             print(json.dumps({"skills": inspect_skills_matrix()}, ensure_ascii=False, indent=2))
+        elif args.skill_cmd == "search":
+            hits = skills_hub.search_skills(
+                MEMORY_ROOT,
+                args.query,
+                library=args.library,
+                client=args.client or os.environ.get("UNIFIED_MEMORY_CLIENT", ""),
+                workspace=args.workspace,
+                only_uninstalled=args.uninstalled,
+                limit=args.limit,
+            )
+            print(json.dumps({"skills": hits}, ensure_ascii=False, indent=2))
+        elif args.skill_cmd == "install":
+            res = skills_hub.install_skill(
+                MEMORY_ROOT,
+                args.slug,
+                library=args.library,
+                client=args.client or os.environ.get("UNIFIED_MEMORY_CLIENT", ""),
+                scope=args.scope,
+                workspace=args.workspace,
+                mode=args.mode,
+                confirm=args.yes,
+                overwrite=args.overwrite,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         elif args.skill_cmd == "enable":
             print(json.dumps(set_skill_enabled(args.folder, True), ensure_ascii=False, indent=2))
         elif args.skill_cmd == "disable":
