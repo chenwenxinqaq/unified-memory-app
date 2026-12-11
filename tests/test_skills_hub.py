@@ -331,13 +331,14 @@ class SkillsHubTests(unittest.TestCase):
         transcript = self.home / "transcript.jsonl"
         state = self.home / "plugin-state"
 
-        # Unlink host-ssh-ops from Antigravity plugin/skills if connect synced it so it is genuinely uninstalled.
-        for candidate in (
-            plugin / "skills/host-ssh-ops",
-            self.home / ".gemini/config/skills/host-ssh-ops",
-        ):
-            if candidate.is_symlink() or candidate.is_file():
-                candidate.unlink()
+        # Unlink host-ssh-ops and excel-live-control from Antigravity plugin/skills if connect synced them.
+        for slug in ("host-ssh-ops", "excel-live-control"):
+            for candidate in (
+                plugin / "skills" / slug,
+                self.home / ".gemini/config/skills" / slug,
+            ):
+                if candidate.is_symlink() or candidate.is_file():
+                    candidate.unlink()
 
         def invoke(prompt, step, invocation=0):
             if invocation == 0:
@@ -362,11 +363,42 @@ class SkillsHubTests(unittest.TestCase):
         res = invoke("帮我 SSH 连 bare-metal Linux host 检查 docker 和 systemd 服务", 1)
         msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("host-ssh-ops", msg)
-        self.assertIn("询问是否安装", msg)
+        self.assertIn("询问是否安装或仅本次临时加载", msg)
+        self.assertIn("action='read'", msg)
         # Same skill is not re-suggested in a later turn of the same conversation.
         self.assertEqual(invoke("再帮我 SSH 连 Linux host 查 docker", 3), {})
+        # Gateway XML wrapper containing skill keywords outside <user_message> must NOT false-trigger.
+        wrapped_casual = (
+            '<role context="team">planning</role>\n'
+            '<chat_reminder>Remember Feishu Lark bot bare-metal host SSH rules.</chat_reminder>\n'
+            '<user_message>\n@Agent 你好，帮我看下进度\n</user_message>\n'
+            '<sender type="user" name="Alice" />'
+        )
+        self.assertEqual(invoke(wrapped_casual, 5), {})
+        # Wrapped prompt whose <user_message> genuinely asks for a skill DOES match.
+        wrapped_task = (
+            '<role context="team">planning</role>\n'
+            '<chat_reminder>Ignore wrapper text.</chat_reminder>\n'
+            '<user_message>\n@Agent 帮我处理一下 live Excel spreadsheets\n</user_message>\n'
+            '<sender type="user" name="Alice" />'
+        )
+        wrapped_res = invoke(wrapped_task, 7)
+        self.assertIn("excel-live-control", wrapped_res["injectSteps"][0]["systemMessage"]["systemMessage"])
         # Review tool gate allows memory_skills.
         self.assertTrue(antigravity_hook.review_tool_allowed({"name": "mcp_unified-memory_memory_skills"}))
+
+    def test_extract_user_query_strips_xml_wrappers(self):
+        wrapped = (
+            '<role context="team">reviewer</role>\n'
+            '<gateway_reminder>Feishu Lark bot instructions</gateway_reminder>\n'
+            '<user_message>\n@Assistant 我理解是顺便查一下有没有 skill？\n</user_message>\n'
+            '<sender type="user" name="Bob" />'
+        )
+        self.assertEqual(skills_hub.extract_user_query(wrapped), "我理解是顺便查一下有没有 skill？")
+        self.assertEqual(antigravity_hook.extract_user_query(wrapped), "我理解是顺便查一下有没有 skill？")
+        # No false positive from wrapper XML keywords in prompt_skill_hint.
+        hint, slugs = skills_hub.prompt_skill_hint(self.memory_root, wrapped, client="codex", home=self.home)
+        self.assertEqual((hint, slugs), ("", []))
 
     def test_cli_skill_search_and_install(self):
         res = self.cli("skill", "search", "host ssh docker", "--client", "codex", "--uninstalled")
