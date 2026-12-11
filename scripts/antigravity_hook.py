@@ -24,6 +24,31 @@ HISTORY_CUE = re.compile(
 QUERY_PUNCTUATION = re.compile(r"[。？！；，、：!?;,]+")
 RECALL_LEAD = re.compile(r"^(?:(?:请问|请帮我|帮我|咱们|我们|你|我)\s+|(?:请问|请帮我|帮我|咱们|我们)(?=\S))")
 RECALL_QUESTION = re.compile(r"(?:\s+|(?<=[\u4e00-\u9fff]))(?:是)?(?:怎么|如何)(?:连(?:接)?|用|配(?:置)?|弄|做|设(?:置)?|访问)(?:的|来着|了吗|吗)?$")
+USER_MESSAGE_TAG_RE = re.compile(r"<user_message\b[^>]*>(.*?)</user_message>", re.IGNORECASE | re.DOTALL)
+WRAPPER_XML_BLOCK_RE = re.compile(
+    r"<(?P<tag>(?:system[-_]?reminder|role|identity|sender|mentions|session_id|message_location|attachments|available_bots|[a-z0-9_]+_(?:routing|reminder|builtin_skills|formatting|lark_tool|context|metadata)))\b[^>]*>.*?</(?P=tag)>",
+    re.IGNORECASE | re.DOTALL,
+)
+WRAPPER_XML_SELF_CLOSING_RE = re.compile(
+    r"<(?:sender|message_location|mention|attachment|context|metadata)\b[^>]*/\s*>",
+    re.IGNORECASE,
+)
+LEADING_MENTION_RE = re.compile(r"^(?:@[^\s@]{1,40}\s+)+")
+
+
+def extract_user_query(prompt):
+    """Strip transport/gateway XML envelopes so recall and skill hooks inspect the user's real text."""
+    text = str(prompt or "").strip()
+    if not text:
+        return ""
+    matches = USER_MESSAGE_TAG_RE.findall(text)
+    if matches:
+        text = "\n".join(m.strip() for m in matches if m.strip())
+    else:
+        text = WRAPPER_XML_BLOCK_RE.sub(" ", text)
+        text = WRAPPER_XML_SELF_CLOSING_RE.sub(" ", text)
+    text = LEADING_MENTION_RE.sub("", text.strip()).strip()
+    return " ".join(text.split())
 REVIEW_REQUEST = re.compile(
     r"(?:^|[。！？；，\n])\s*(?:请|麻烦|帮我|请帮我)?\s*"
     r"(?:(?:把(?:这|那)(?:条|个|件事)\s*)?(?:记住|记一下|记下来)|保存到(?:我的)?记忆库"
@@ -376,10 +401,11 @@ def handle(payload, launcher, memory_root):
     if payload.get("invocationNum") == 0:
         clear_review(payload, step, new_turn=True)
     effective_root = os.environ.get("UNIFIED_MEMORY_ROOT") or memory_root
+    user_query = extract_user_query(raw)
     messages = []
 
-    if HISTORY_CUE.search(prompt[:500]) and claim_turn(payload, prompt, "recall", step=step):
-        keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", prompt[:500]))
+    if HISTORY_CUE.search(user_query[:500]) and claim_turn(payload, prompt, "recall", step=step):
+        keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", user_query[:500]))
         query = " ".join(keywords.split()).strip(" .")
         query = RECALL_LEAD.sub("", RECALL_QUESTION.sub("", query)).strip()[:180]
         if query:
@@ -396,10 +422,10 @@ def handle(payload, launcher, memory_root):
                     + json.dumps(refs, ensure_ascii=False)
                 )
 
-    if len(prompt) >= 6 and has_hub_skills(effective_root) and claim_turn(payload, prompt, "skill-recall", step=step):
+    if len(user_query) >= 6 and has_hub_skills(effective_root) and claim_turn(payload, prompt, "skill-recall", step=step):
         skill_hits = call_mcp_tool(launcher, effective_root, "memory_skills", {
             "action": "search",
-            "query": prompt[:400],
+            "query": user_query[:400],
             "library": "*",
             "only_uninstalled": True,
             "min_confidence": "high",
@@ -421,8 +447,9 @@ def handle(payload, launcher, memory_root):
                 messages.append(
                     "【Unified Memory 技能推荐】统一记忆技能库中发现可能适合当前任务的未安装 skill：\n"
                     + json.dumps(brief, ensure_ascii=False)
-                    + "\n如果确实对当前任务有帮助，请先用一两句话向用户说明用途并询问是否安装；"
-                    "获得用户同意后再调用 memory_skills(action='install', slug='<slug>', confirm=true) 安装（未经用户确认不要自行安装）。"
+                    + "\n如果确实对当前任务有帮助，请先用一两句话向用户说明用途，询问是否安装或仅本次临时加载："
+                    "仅本次临时加载调用 memory_skills(action='read', slug='<slug>')；"
+                    "永久安装则在获得用户确认后调用 memory_skills(action='install', slug='<slug>', confirm=true)（未经用户确认不要自行安装）。"
                 )
 
     if not messages:

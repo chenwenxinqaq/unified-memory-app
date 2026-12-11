@@ -26,6 +26,16 @@ CJK_SPLIT_RE = re.compile(
     r"(?:请问|请帮我|帮我|麻烦|咱们|我们|你们|他们|这个|那个|这些|那些|什么|怎么|如何|可以|需要|想要|一下|有没有|是否|以及|或者|然后|就是|已经|目前|现在|当前|直接|自动)"
     r"|[的了在是和与或把被给对从到为用中里吗呢吧啊呀哦请帮我你他她它这那个一下有没不会要能可也都就再还先后]+"
 )
+USER_MESSAGE_TAG_RE = re.compile(r"<user_message\b[^>]*>(.*?)</user_message>", re.IGNORECASE | re.DOTALL)
+WRAPPER_XML_BLOCK_RE = re.compile(
+    r"<(?P<tag>(?:system[-_]?reminder|role|identity|sender|mentions|session_id|message_location|attachments|available_bots|[a-z0-9_]+_(?:routing|reminder|builtin_skills|formatting|lark_tool|context|metadata)))\b[^>]*>.*?</(?P=tag)>",
+    re.IGNORECASE | re.DOTALL,
+)
+WRAPPER_XML_SELF_CLOSING_RE = re.compile(
+    r"<(?:sender|message_location|mention|attachment|context|metadata)\b[^>]*/\s*>",
+    re.IGNORECASE,
+)
+LEADING_MENTION_RE = re.compile(r"^(?:@[^\s@]{1,40}\s+)+")
 
 STOP_WORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "for", "from",
@@ -804,8 +814,23 @@ def uninstalled_skill_summary(memory_root, *, client="", home=None, workspace=""
     return (
         f"- 统一记忆技能库中还有 {len(uninstalled)} 个未安装到本客户端的 skill；"
         "遇到专项流程或外部工具任务时，可用 memory_skills(action='search', query='<关键词>', only_uninstalled=true) 查询，"
-        "命中合适的未安装 skill 时先向用户说明用途并询问是否安装，获同意后再安装。"
+        "命中合适的未安装 skill 时先向用户说明用途，询问是否安装或仅本次临时加载，获同意后再加载或安装。"
     )
+
+
+def extract_user_query(prompt):
+    """Strip transport/gateway XML envelopes so skill matching runs on the actual user text."""
+    text = str(prompt or "").strip()
+    if not text:
+        return ""
+    matches = USER_MESSAGE_TAG_RE.findall(text)
+    if matches:
+        text = "\n".join(m.strip() for m in matches if m.strip())
+    else:
+        text = WRAPPER_XML_BLOCK_RE.sub(" ", text)
+        text = WRAPPER_XML_SELF_CLOSING_RE.sub(" ", text)
+    text = LEADING_MENTION_RE.sub("", text.strip()).strip()
+    return " ".join(text.split())
 
 
 def prompt_skill_hint(
@@ -819,7 +844,7 @@ def prompt_skill_hint(
     limit=2,
 ):
     """Return (hint_text, matched_slugs) for high-confidence uninstalled skills matching *prompt*."""
-    text = str(prompt or "").strip()
+    text = extract_user_query(prompt)
     cid = normalize_client_id(client)
     if not cid or len(text) < 4:
         return "", []
@@ -856,7 +881,8 @@ def prompt_skill_hint(
     hint = (
         "【Unified Memory 技能推荐】统一记忆技能库中发现可能适合当前任务的未安装 skill：\n"
         + json.dumps(brief, ensure_ascii=False)
-        + "\n如果确实对当前任务有帮助，请先用一两句话向用户说明用途并询问是否安装；"
-        "获得用户同意后再调用 memory_skills(action='install', slug='<slug>', confirm=true) 安装（未经用户确认不要自行安装）。"
+        + "\n如果确实对当前任务有帮助，请先用一两句话向用户说明用途，询问是否安装或仅本次临时加载："
+        "仅本次临时加载调用 memory_skills(action='read', slug='<slug>')；"
+        "永久安装则在获得用户确认后调用 memory_skills(action='install', slug='<slug>', confirm=true)（未经用户确认不要自行安装）。"
     )
     return hint, [h["slug"] for h in fresh]
