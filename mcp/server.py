@@ -34,6 +34,7 @@ import handoff
 import l0_guard
 import memory_lint
 import secret_guard
+import skills_hub
 import sync_git
 from async_sync import AsyncSyncScheduler
 
@@ -3041,6 +3042,46 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "memory_skills",
+        "description": (
+            "Search, list, preview, or safely install reusable skills stored in Unified Memory's skill hub "
+            "(personal and mounted shared libraries). Use action='search' with only_uninstalled=true during specialized "
+            "tasks to check if a helpful skill is available but not yet installed in this client. "
+            "When a matching uninstalled skill is found, explain its purpose and ask the user before installing; "
+            "only pass confirm=true to action='install' after the user explicitly confirms."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "list", "read", "install"],
+                    "default": "search",
+                    "description": "Operation to perform on the Unified Memory skill hub.",
+                },
+                "query": {"type": "string", "default": "", "description": "Task keywords or skill name (required for action='search')."},
+                "slug": {"type": "string", "default": "", "description": "Skill folder slug (required for action='read' and action='install')."},
+                "library": {"type": "string", "default": "*", "description": "Target library id ('*' for personal + mounted shared libraries, 'personal', or a shared mount id)."},
+                "only_uninstalled": {"type": "boolean", "default": False, "description": "Return only skills not yet installed in the active client/workspace."},
+                "include_disabled": {"type": "boolean", "default": True, "description": "Include skills currently listed in skills/disabled.json."},
+                "limit": {"type": "integer", "default": 5, "description": "Maximum number of skills to return for search/list."},
+                "min_confidence": {
+                    "type": "string",
+                    "enum": ["any", "high"],
+                    "default": "any",
+                    "description": "Confidence threshold for action='search' ('high' suppresses weak matches for automatic prompt recommendations).",
+                },
+                "client": {"type": "string", "default": "", "description": "Optional client id override (claude/codex/cursor/antigravity/gemini/deepseek); defaults to current MCP client."},
+                "scope": {"type": "string", "enum": ["client", "workspace"], "default": "client", "description": "Install target scope when action='install'."},
+                "workspace": {"type": "string", "default": "", "description": "Optional workspace root path (checked for .agents/skills and required when scope='workspace')."},
+                "mode": {"type": "string", "enum": ["auto", "symlink", "copy"], "default": "auto", "description": "Install method ('auto' uses copy for Antigravity and symlink elsewhere)."},
+                "confirm": {"type": "boolean", "default": False, "description": "Must only be set to true after the user explicitly confirms installing this skill; false returns a read-only dry-run plan."},
+                "enable_in_hub": {"type": "boolean", "default": True, "description": "When installing a disabled personal-hub skill with confirm=true, also remove it from skills/disabled.json."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Replace an existing standalone skill directory at the destination (default false refuses to clobber)."},
+            },
+        },
+    },
 ]
 
 
@@ -3063,6 +3104,12 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
         if name == "memory_search":
             ev["library"] = ev["library"] or DEFAULT_SEARCH_LIBRARY
             ev["query"] = str(args.get("query", ""))[:120]
+        elif name == "memory_skills":
+            ev["action"] = str(args.get("action") or "search").strip().lower()
+            if args.get("query"):
+                ev["query"] = str(args.get("query", ""))[:120]
+            if args.get("slug"):
+                ev["ref"] = f"skills/{str(args.get('slug', '')).strip()}"
         if args.get("layer"):
             ev["layer"] = args.get("layer")
     if not ok:
@@ -3078,6 +3125,9 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
         ev["refs"] = [h.get("ref") for h in data[: audit_log.MAX_AUDIT_REFS] if isinstance(h, dict) and h.get("ref")]
     elif name == "memory_list" and isinstance(data, list):
         ev["hits"] = len(data)
+    elif name == "memory_skills" and isinstance(data, list):
+        ev["hits"] = len(data)
+        ev["refs"] = [h.get("ref") for h in data[: audit_log.MAX_AUDIT_REFS] if isinstance(h, dict) and h.get("ref")]
     elif isinstance(data, dict):
         if name == "memory_read" and isinstance(data.get("entries"), list):
             refs = [
@@ -3095,6 +3145,8 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
             ev["library"] = data.get("library") or ev.get("library")
             if name in ("memory_upsert", "memory_archive", "memory_restore"):
                 ev["action"] = data.get("status") or data.get("action")
+            elif name == "memory_skills" and data.get("status"):
+                ev["status"] = data.get("status")
             if name == "memory_upsert" and data.get("mode"):
                 ev["mode"] = data.get("mode")
             if name == "memory_upsert" and data.get("section_action"):
@@ -3271,6 +3323,64 @@ def _handle_tool_call(store, name, args):
             data = handoff.complete_handoff(personal.root, hid)
         else:
             raise ValueError(f"Unsupported handoff action: {action}")
+    elif name == "memory_skills":
+        libs = (
+            store.list_libraries()
+            if hasattr(store, "list_libraries")
+            else [{"id": "personal", "path": str(store.root), "trust": "personal", "available": True}]
+        )
+        action = str(args.get("action") or "search").strip().lower()
+        target_client = str(args.get("client") or "").strip() or CLIENT_NAME
+        workspace = str(args.get("workspace") or "").strip()
+        if action == "search":
+            data = skills_hub.search_skills(
+                libs,
+                args.get("query", ""),
+                library=args.get("library", "*"),
+                client=target_client,
+                home=AUDIT_HOME,
+                workspace=workspace,
+                only_uninstalled=bool(args.get("only_uninstalled", False)),
+                include_disabled=bool(args.get("include_disabled", True)),
+                limit=int(args.get("limit", 5) or 5),
+                min_confidence=str(args.get("min_confidence") or "any").strip().lower(),
+            )
+        elif action == "list":
+            data = skills_hub.list_skills(
+                libs,
+                library=args.get("library", "*"),
+                client=target_client,
+                home=AUDIT_HOME,
+                workspace=workspace,
+                only_uninstalled=bool(args.get("only_uninstalled", False)),
+                include_disabled=bool(args.get("include_disabled", True)),
+                limit=int(args.get("limit", 0) or 0),
+            )
+        elif action == "read":
+            data = skills_hub.read_skill(
+                libs,
+                args.get("slug", ""),
+                library=args.get("library", ""),
+                client=target_client,
+                home=AUDIT_HOME,
+                workspace=workspace,
+            )
+        elif action == "install":
+            data = skills_hub.install_skill(
+                libs,
+                args.get("slug", ""),
+                library=args.get("library", ""),
+                client=target_client,
+                scope=args.get("scope", "client"),
+                home=AUDIT_HOME,
+                workspace=workspace,
+                mode=args.get("mode", "auto"),
+                confirm=bool(args.get("confirm", False)),
+                enable_in_hub=bool(args.get("enable_in_hub", True)),
+                overwrite=bool(args.get("overwrite", False)),
+            )
+        else:
+            raise ValueError(f"Unsupported skills action: {action}")
     else:
         raise ValueError(f"Unknown tool: {name}")
     return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}]}, data

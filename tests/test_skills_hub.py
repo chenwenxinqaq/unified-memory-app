@@ -1,0 +1,385 @@
+"""Tests for on-demand Unified Memory skill discovery, hooks, MCP tool, and safe installation."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+FRAMEWORK_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(FRAMEWORK_ROOT / "scripts"))
+sys.path.insert(0, str(FRAMEWORK_ROOT / "mcp"))
+
+import antigravity_hook  # noqa: E402
+import audit_log  # noqa: E402
+import cursor_hook  # noqa: E402
+import server as mcp_server  # noqa: E402
+import skills_hub  # noqa: E402
+
+
+def _make_skill(root: Path, slug: str, name: str, description: str, body: str = "") -> Path:
+    skill_dir = root / "skills" / slug
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    text = f"---\nname: {name}\ndescription: >-\n  {description}\n---\n\n# {name}\n\n{body}\n"
+    (skill_dir / "SKILL.md").write_text(text, encoding="utf-8")
+    return skill_dir
+
+
+class SkillsHubTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self._tmp.name)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.memory_root = self.base / "memory"
+        self.memory_root.mkdir()
+        self.shared_root = self.base / "shared-memory"
+        self.shared_root.mkdir()
+        self.config_dir = self.base / "config"
+        self.state_dir = self.base / "state"
+        self.workspace = self.base / "workspace"
+        self.workspace.mkdir()
+
+        self._orig_env = {k: os.environ.get(k) for k in (
+            "HOME", "UNIFIED_MEMORY_ROOT", "UNIFIED_MEMORY_CONFIG_DIR",
+            "UNIFIED_MEMORY_STATE_DIR", "UNIFIED_MEMORY_CLIENT",
+            "CODEX_HOME", "DSH_HOME", "CLAUDE_CONFIG_DIR",
+        )}
+        os.environ["HOME"] = str(self.home)
+        os.environ["UNIFIED_MEMORY_ROOT"] = str(self.memory_root)
+        os.environ["UNIFIED_MEMORY_CONFIG_DIR"] = str(self.config_dir)
+        os.environ["UNIFIED_MEMORY_STATE_DIR"] = str(self.state_dir)
+        for k in ("UNIFIED_MEMORY_CLIENT", "CODEX_HOME", "DSH_HOME", "CLAUDE_CONFIG_DIR"):
+            os.environ.pop(k, None)
+
+        self._orig_audit_home = mcp_server.AUDIT_HOME
+        self._orig_client_name = mcp_server.CLIENT_NAME
+        mcp_server.AUDIT_HOME = self.home
+
+        self.cli("init", "--path", str(self.memory_root))
+        self.cli("init", "--path", str(self.shared_root), "--shared")
+        self.cli("mount", "add", "team", "--path", str(self.shared_root), "--mode", "ro")
+
+        _make_skill(
+            self.memory_root,
+            "host-ssh-ops",
+            "host-ssh-ops",
+            "Connect from the container to the bare-metal Linux host via SSH and inspect Docker or systemd services.",
+            "## Quick Start\nRun `ssh ops-host 'hostname -f'`.",
+        )
+        _make_skill(
+            self.memory_root,
+            "excel-live-control",
+            "excel-live-control",
+            "Inspect and manipulate live Excel spreadsheets and pivot tables.",
+            "## Spreadsheet Steps\nUse COM or AppleScript.",
+        )
+        _make_skill(
+            self.shared_root,
+            "feishu-bot-setup",
+            "feishu-bot-setup",
+            "Standard playbook for creating and verifying Feishu Lark bots with full permissions and skills.",
+            "## Verification Checklist\nCheck scopes and bot admin settings.",
+        )
+
+    def tearDown(self):
+        mcp_server.AUDIT_HOME = self._orig_audit_home
+        mcp_server.CLIENT_NAME = self._orig_client_name
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self._tmp.cleanup()
+
+    def env(self, **extra):
+        return {
+            **os.environ,
+            "HOME": str(self.home),
+            "UNIFIED_MEMORY_ROOT": str(self.memory_root),
+            "UNIFIED_MEMORY_CONFIG_DIR": str(self.config_dir),
+            "UNIFIED_MEMORY_STATE_DIR": str(self.state_dir),
+            **extra,
+        }
+
+    def cli(self, *args, **extra_env):
+        cmd = [sys.executable, str(FRAMEWORK_ROOT / "scripts/memoryctl.py"), *args]
+        out = subprocess.check_output(cmd, env=self.env(**extra_env), text=True, encoding="utf-8")
+        return json.loads(out)
+
+    def test_discovery_internal_source_symlink_and_escape_rejection(self):
+        # Internal .sources symlink inside library root is allowed.
+        src = self.memory_root / "skills" / ".sources" / "real-skill"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text("---\nname: real-skill\ndescription: Internal sourced skill.\n---\n", encoding="utf-8")
+        (self.memory_root / "skills" / "real-skill").symlink_to(Path(".sources/real-skill"))
+
+        # External symlink escaping the library root must be ignored.
+        outside = self.base / "outside-skill"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("---\nname: escape-skill\ndescription: Should be rejected.\n---\n", encoding="utf-8")
+        (self.memory_root / "skills" / "escape-skill").symlink_to(outside)
+
+        items = skills_hub.list_skills(self.memory_root, library="*", client="codex", home=self.home)
+        slugs = {it["slug"] for it in items}
+        self.assertIn("real-skill", slugs)
+        self.assertIn("feishu-bot-setup", slugs)
+        self.assertNotIn("escape-skill", slugs)
+
+    def test_search_ranking_and_high_confidence_gate(self):
+        # Specific technical query hits host-ssh-ops with high confidence.
+        hits = skills_hub.search_skills(
+            self.memory_root,
+            "帮我用 SSH 连一下 bare-metal host 宿主机查 docker systemd 状态",
+            client="codex",
+            home=self.home,
+            only_uninstalled=True,
+            min_confidence="high",
+        )
+        self.assertTrue(hits)
+        self.assertEqual(hits[0]["slug"], "host-ssh-ops")
+        self.assertFalse(hits[0]["installed"])
+        self.assertTrue(hits[0]["needs_user_confirmation"])
+
+        # Shared library skill is discoverable too.
+        shared_hits = skills_hub.search_skills(
+            self.memory_root,
+            "创建一个新的 Feishu Lark bot 飞书机器人",
+            client="codex",
+            home=self.home,
+            only_uninstalled=True,
+            min_confidence="high",
+        )
+        self.assertTrue(shared_hits)
+        self.assertEqual(shared_hits[0]["slug"], "feishu-bot-setup")
+        self.assertEqual(shared_hits[0]["library"], "team")
+
+        # Casual chat prompts must NOT trigger high-confidence skill suggestions.
+        for casual in ("你好", "画河马骑自行车", "帮我看一下这段代码", "修复并验证"):
+            self.assertEqual(
+                skills_hub.search_skills(
+                    self.memory_root, casual, client="codex", home=self.home,
+                    only_uninstalled=True, min_confidence="high",
+                ),
+                [],
+                msg=f"Casual prompt unexpectedly matched: {casual}",
+            )
+
+    def test_safe_install_dry_run_confirm_conflict_resources_and_enable(self):
+        # Mark host-ssh-ops disabled and attach a resource folder.
+        skills_dir = self.memory_root / "skills"
+        (skills_dir / "disabled.json").write_text(json.dumps({"disabled": ["host-ssh-ops"]}), encoding="utf-8")
+        res_dir = skills_dir / "host-guides"
+        res_dir.mkdir()
+        (res_dir / "note.md").write_text("guide", encoding="utf-8")
+        (skills_dir / "resources.json").write_text(json.dumps({"host-ssh-ops": ["host-guides"]}), encoding="utf-8")
+
+        # Dry run (confirm=False) must NOT touch disk.
+        plan = skills_hub.install_skill(
+            self.memory_root, "host-ssh-ops", client="codex", home=self.home, confirm=False
+        )
+        self.assertEqual(plan["status"], "confirmation_required")
+        self.assertTrue(plan["will_enable_in_hub"])
+        self.assertFalse((self.home / ".codex/skills/host-ssh-ops").exists())
+
+        # Confirmed install for Codex creates symlink, links resource, and re-enables in disabled.json.
+        installed = skills_hub.install_skill(
+            self.memory_root, "host-ssh-ops", client="codex", home=self.home, confirm=True
+        )
+        self.assertEqual(installed["status"], "installed")
+        self.assertEqual(installed["mode"], "symlink")
+        self.assertTrue(installed["enabled_in_hub"])
+        self.assertEqual(installed["installed_resources"], ["host-guides"])
+        dest = self.home / ".codex/skills/host-ssh-ops"
+        self.assertTrue(dest.is_symlink())
+        self.assertTrue((self.home / ".codex/skills/host-guides").is_symlink())
+        self.assertEqual(json.loads((skills_dir / "disabled.json").read_text(encoding="utf-8"))["disabled"], [])
+
+        # Subsequent only_uninstalled search excludes the installed skill.
+        remaining = skills_hub.search_skills(
+            self.memory_root, "host-ssh-ops", client="codex", home=self.home, only_uninstalled=True
+        )
+        self.assertEqual(remaining, [])
+
+        # Antigravity installs via copy by default into ~/.gemini/config/skills/.
+        agy_res = skills_hub.install_skill(
+            self.memory_root, "host-ssh-ops", client="antigravity", home=self.home, confirm=True
+        )
+        self.assertEqual(agy_res["status"], "installed")
+        self.assertEqual(agy_res["mode"], "copy")
+        agy_dest = self.home / ".gemini/config/skills/host-ssh-ops"
+        self.assertTrue(agy_dest.is_dir() and not agy_dest.is_symlink())
+        self.assertTrue((agy_dest / "SKILL.md").is_file())
+
+        # Conflict protection refuses to overwrite an existing standalone directory unless overwrite=True.
+        conflict_dir = self.home / ".claude/skills/excel-live-control"
+        conflict_dir.mkdir(parents=True)
+        (conflict_dir / "SKILL.md").write_text("custom", encoding="utf-8")
+        conflict = skills_hub.install_skill(
+            self.memory_root, "excel-live-control", client="claude", home=self.home, confirm=True
+        )
+        self.assertEqual(conflict["status"], "conflict")
+        self.assertEqual((conflict_dir / "SKILL.md").read_text(encoding="utf-8"), "custom")
+
+        # Workspace scope installs into <workspace>/.agents/skills/<slug>.
+        ws_res = skills_hub.install_skill(
+            self.memory_root, "feishu-bot-setup", library="team",
+            scope="workspace", workspace=str(self.workspace), confirm=True,
+        )
+        self.assertEqual(ws_res["status"], "installed")
+        self.assertTrue((self.workspace / ".agents/skills/feishu-bot-setup/SKILL.md").is_file())
+
+    def test_mcp_memory_skills_roundtrip_and_audit(self):
+        mcp_server.CLIENT_NAME = "Codex"
+        store = mcp_server.WorkspaceStore(self.memory_root)
+        try:
+            def call(args):
+                res = mcp_server.handle_tool_call(store, "memory_skills", args)
+                return json.loads(res["content"][0]["text"])
+
+            found = call({"action": "search", "query": "bare-metal host ssh docker", "only_uninstalled": True})
+            self.assertEqual(found[0]["slug"], "host-ssh-ops")
+
+            preview = call({"action": "read", "slug": "host-ssh-ops"})
+            self.assertIn("ssh ops-host", preview["content"])
+
+            dry = call({"action": "install", "slug": "host-ssh-ops"})
+            self.assertEqual(dry["status"], "confirmation_required")
+
+            done = call({"action": "install", "slug": "host-ssh-ops", "confirm": True})
+            self.assertEqual(done["status"], "installed")
+
+            listed = call({"action": "list", "only_uninstalled": True})
+            self.assertNotIn("host-ssh-ops", {it["slug"] for it in listed})
+        finally:
+            store.shutdown()
+
+        audit_file = audit_log.audit_path(home=self.home)
+        events = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        skill_events = [e for e in events if e.get("tool") == "memory_skills"]
+        self.assertGreaterEqual(len(skill_events), 4)
+        self.assertTrue(any(e.get("action") == "install" and e.get("status") == "installed" for e in skill_events))
+
+    def test_cursor_hook_session_start_prompt_hint_dedup_and_skill_only(self):
+        # SessionStart mentions uninstalled skills count.
+        start_out = cursor_hook.handle("SessionStart", {"session_id": "s1"}, self.memory_root, client="codex")
+        ctx = start_out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("memory_skills", ctx)
+        self.assertIn("未安装", ctx)
+
+        # UserPromptSubmit recommends matching uninstalled skill once per conversation.
+        p1 = cursor_hook.handle(
+            "UserPromptSubmit",
+            {"session_id": "s1", "prompt": "帮我 SSH 连 Linux host 宿主机查 docker systemd"},
+            self.memory_root,
+            client="codex",
+        )
+        hint = p1["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("host-ssh-ops", hint)
+        self.assertIn("confirm=true", hint)
+
+        # Second prompt in same conversation must not nag about host-ssh-ops again.
+        p2 = cursor_hook.handle(
+            "UserPromptSubmit",
+            {"session_id": "s1", "prompt": "再 SSH 连一次 Linux host 宿主机查 docker"},
+            self.memory_root,
+            client="codex",
+        )
+        self.assertEqual(p2, {})
+
+        # Gemini BeforeAgent uses BeforeAgent hookEventName; Cursor uses additional_context.
+        g1 = cursor_hook.handle(
+            "BeforeAgent",
+            {"session_id": "g1", "prompt": "帮我创建一个新的 Feishu Lark bot"},
+            self.memory_root,
+            client="gemini",
+        )
+        self.assertEqual(g1["hookSpecificOutput"]["hookEventName"], "BeforeAgent")
+        self.assertIn("feishu-bot-setup", g1["hookSpecificOutput"]["additionalContext"])
+
+        c1 = cursor_hook.handle(
+            "beforeSubmitPrompt",
+            {"conversation_id": "c1", "prompt": "帮我处理一下 live Excel spreadsheets"},
+            self.memory_root,
+            client="cursor",
+        )
+        self.assertIn("excel-live-control", c1["additional_context"])
+
+        # Skill-only activation mode suppresses hook suggestions completely.
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        (self.config_dir / "activation.json").write_text(json.dumps({"mode": "skill-only"}), encoding="utf-8")
+        self.assertEqual(
+            cursor_hook.handle(
+                "UserPromptSubmit",
+                {"session_id": "s2", "prompt": "帮我 SSH 连 Linux host 宿主机查 docker"},
+                self.memory_root,
+                client="codex",
+            ),
+            {},
+        )
+
+    def test_antigravity_hook_preinvocation_skill_recommendation_and_dedup(self):
+        self.cli("connect", "antigravity")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
+        command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        transcript = self.home / "transcript.jsonl"
+        state = self.home / "plugin-state"
+
+        # Unlink host-ssh-ops from Antigravity plugin/skills if connect synced it so it is genuinely uninstalled.
+        for candidate in (
+            plugin / "skills/host-ssh-ops",
+            self.home / ".gemini/config/skills/host-ssh-ops",
+        ):
+            if candidate.is_symlink() or candidate.is_file():
+                candidate.unlink()
+
+        def invoke(prompt, step, invocation=0):
+            if invocation == 0:
+                with transcript.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"type": "USER_INPUT", "step_index": step, "content": prompt}) + "\n")
+            payload = {
+                "hookEventName": "PreInvocation",
+                "conversationId": "agy-skill-conv",
+                "lastUserInput": prompt,
+                "transcriptPath": str(transcript),
+                "invocationNum": invocation,
+                "initialNumSteps": step + 1,
+            }
+            return json.loads(subprocess.check_output(
+                command, env=self.env(PLUGIN_DATA=str(state)), cwd=plugin,
+                text=True, encoding="utf-8", input=json.dumps(payload),
+            ))
+
+        # Casual prompt returns empty.
+        self.assertEqual(invoke("你好", 0), {})
+        # Task prompt matching uninstalled skill injects recommendation.
+        res = invoke("帮我 SSH 连 bare-metal Linux host 检查 docker 和 systemd 服务", 1)
+        msg = res["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("host-ssh-ops", msg)
+        self.assertIn("询问是否安装", msg)
+        # Same skill is not re-suggested in a later turn of the same conversation.
+        self.assertEqual(invoke("再帮我 SSH 连 Linux host 查 docker", 3), {})
+        # Review tool gate allows memory_skills.
+        self.assertTrue(antigravity_hook.review_tool_allowed({"name": "mcp_unified-memory_memory_skills"}))
+
+    def test_cli_skill_search_and_install(self):
+        res = self.cli("skill", "search", "host ssh docker", "--client", "codex", "--uninstalled")
+        self.assertEqual(res["skills"][0]["slug"], "host-ssh-ops")
+
+        dry = self.cli("skill", "install", "host-ssh-ops", "--client", "codex")
+        self.assertEqual(dry["status"], "confirmation_required")
+        self.assertFalse((self.home / ".codex/skills/host-ssh-ops").exists())
+
+        done = self.cli("skill", "install", "host-ssh-ops", "--client", "codex", "--yes")
+        self.assertEqual(done["status"], "installed")
+        self.assertTrue((self.home / ".codex/skills/host-ssh-ops").is_symlink())
+
+
+if __name__ == "__main__":
+    unittest.main()

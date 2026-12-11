@@ -155,6 +155,8 @@ python3 scripts/memoryctl.py connect codex
 
 技能使用的共享文档也可以留在私有库。例如在 `skills/resources.json` 写入 `{"report-helper": ["shared-guides"]}`，并在 `skills/shared-guides/` 放置文档。启用 report-helper 时，客户端会同步挂载该资源目录。多个技能可以引用同一资源。
 
+当客户端未全量挂载技能库或技能来自共享库/其他设备时，可通过 MCP 工具 `memory_skills`（`search` / `list` / `read` / `install`）或 CLI `umem skill search` / `umem skill install` 按需发现并安装合适技能。在自动激活模式下，客户端 Hook 会在用户提问高置信命中未安装技能时主动提示模型先向用户说明用途并询问是否安装；`install` 默认仅返回只读安装计划，必须在用户明确同意后传 `confirm=true`（CLI 传 `--yes`）才会落盘，且不会覆盖已有独立技能目录。
+
 ## 多设备与团队共享（Git 同步与多库挂载）
 
 支持将个人库绑定到私有 Git 仓库（GitHub / Gitee / 自建 Gitea 等）实现多设备同步，同时按库挂载只读（`ro`）或共写（`rw`）的团队共享库。共享库默认仅开放 `L1 / L3 / L4`，不会改写本机 `L0` 红线与 `L2` 个人偏好。
