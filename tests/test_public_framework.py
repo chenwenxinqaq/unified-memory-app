@@ -1552,6 +1552,9 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         self.assertIn("覆盖路径样本", run(hook + saved_args, override_env)["additional_context"])
 
     def test_desktop_mode_pages_lifecycle_and_launchers(self):
+        # The active-client list only exists if a client was detected. Use the
+        # isolated home so this test also exercises that list on clean runners.
+        (self.home / ".codex").mkdir()
         self.tool("memory_upsert", dict(layer="L3", name="desk", title="桌面样本", description="桌面描述", body="正文"))
         command = [sys.executable, str(CODE / "manager/manager.py"), "--desktop", "--port", "0",
                    "--memory-root", str(self.library)]
@@ -1568,6 +1571,8 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
                     self.assertRegex(page, r'<body data-library="primary" class="desk(?: [^"]*)?">')
                     self.assertIn("读写动态", page)  # desktop navigation present on every page
                     self.assertIn(expected, page)
+                    if query == "?view=clients":
+                        self.assertEqual(page.count("<strong>Codex</strong>"), 1)
             self.assertTrue(self.launcher_path().is_file())
             with urlopen(address + "style.css", timeout=5) as response:
                 self.assertIn(".rail", response.read().decode())  # desktop stylesheet appended
