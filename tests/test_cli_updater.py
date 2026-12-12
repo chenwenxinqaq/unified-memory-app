@@ -64,6 +64,29 @@ def _stage_cli_dir(dest: Path, version: str) -> None:
 
 
 class CliUpdaterTests(unittest.TestCase):
+    def test_candidate_runtime_checked_before_executing_same_version_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _stage_cli_dir(root, "0.1.37")
+            cli = root / "scripts/memoryctl.py"
+            original_cli = cli.read_bytes()
+            sentinel = root / "executed"
+            original = (root / "mcp/server.py").read_bytes()
+            (root / "mcp/server.py").write_text("SCOPE_CONTRACT_VERSION = 10\n")
+            cli.write_text(f'SCOPE_CONTRACT_VERSION = 1\nopen({str(sentinel)!r}, "w").close()\n'
+                           'print(\'{"protocol_version": 1}\')\n')
+            with self.assertRaisesRegex(ValueError, "mcp/server.py"):
+                cli_updater._verify_staged_cli(root, "0.1.37")
+            self.assertFalse(sentinel.exists())
+            (root / "mcp/server.py").write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "范围契约"):
+                cli_updater._verify_staged_cli(root, "0.1.37")
+            self.assertTrue(sentinel.exists())
+            cli.write_bytes(original_cli)
+            (root / "mcp/server.py").write_text('SCOPE_CONTRACT_VERSION = 1\nprint("{}")\n')
+            with self.assertRaisesRegex(ValueError, "MCP.*握手"):
+                cli_updater._verify_staged_cli(root, "0.1.37")
+
     def test_web_manager_binds_without_reverse_dns(self):
         import importlib.util
         from unittest.mock import patch

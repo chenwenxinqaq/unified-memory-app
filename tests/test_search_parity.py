@@ -14,6 +14,7 @@ sys.path.insert(0, str(CODE / "manager"))
 sys.path.insert(0, str(CODE / "tests"))
 
 import server as mcp_server  # noqa: E402
+import unimem_engine as engine  # noqa: E402
 from manager import Library, filter_and_score, top_hit_citations  # noqa: E402
 from test_search_resilience import _store  # noqa: E402
 
@@ -48,8 +49,51 @@ class SearchParityTests(unittest.TestCase):
             with self.subTest(q=q):
                 self.assertEqual(self.manager_hits(q), self.mcp_hits(q))
 
+    def test_experimental_rankers_agree_for_the_same_corpus(self):
+        for ranker in ("bm25f", "hybrid"):
+            with self.subTest(ranker=ranker), mock.patch.dict(os.environ, UNIFIED_MEMORY_SEARCH_RANKER=ranker):
+                for query in ("docker", "最近 构建", "打包流程", "不存在"):
+                    self.assertEqual(self.manager_hits(query),
+                                     sorted((hit["path"], hit["score"]) for hit in self.store.search(query)))
+
     def test_related_procedure_title_is_found(self):
         self.assertEqual([path for path, _ in self.manager_hits("打包流程")], ["methods/recipe.md"])
+
+    def test_question_suggestions_are_weak_and_environment_scoped(self):
+        q = "下次参加活动后怎么领取花盆及种子呢"
+        self.store.upsert_entry("L1", "garden", "园艺讲座", "花盆和种子请到门口取。", "见 methods/recipe.md。")
+        self.store.upsert_entry("L3", "noise", "社团简讯", "另有安排", "花盆和种子请到门口取。")
+        for ranker in engine.SEARCH_RANKERS:
+            with self.subTest(ranker=ranker):
+                hits = self.store.search(q, ranker=ranker)
+                self.assertEqual([hit["path"] for hit in hits], ["methods/garden.md"])
+                compact = engine.compact_search_hit(hits[0])
+                self.assertEqual(compact["match"], "fuzzy")
+                self.assertTrue(compact["suggestion"])
+                self.assertNotIn("promoted", compact)
+                self.assertNotIn("see_also", compact)
+        self.assertEqual(self.manager_hits(q), self.mcp_hits(q))
+        with mock.patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="different-environment"):
+            self.assertEqual(self.store.search(q), [])
+
+    def test_a_normal_hit_in_another_library_suppresses_suggestions(self):
+        q = "下次参加活动后怎么领取花盆及种子呢"
+        self.store.upsert_entry("L1", "garden", "园艺讲座", "花盆和种子请到门口取。", "讲座。")
+        self.assertTrue(self.store.search(q)[0]["suggestion"])
+        team = _store(self.store.root.parent, "other")
+        team.upsert_entry("L1", "instructions", q, "领取流程", "到门口。", scope="global")
+        hits = engine.WorkspaceStore.search_stores([self.store, team], q)
+        self.assertEqual([hit["path"] for hit in hits], ["methods/instructions.md"])
+
+    def test_search_considers_only_visible_rows_when_deciding_fallback(self):
+        q = "我明天搭乘远方列车是否还有固定座位？"
+        self.store.upsert_entry("L1", "train", "上车指引", "远方列车的运营时刻", "见 methods/recipe.md。")
+        self.store.upsert_entry("L3", "exact", q, "行程", "参考记录。")
+        self.assertEqual([path for path, _ in self.manager_hits(q)], ["projects/exact.md"])
+        _, topics = self.library.read_index()
+        rows = filter_and_score(self.library, topics, [], q, "L1", "active", "all")
+        self.assertEqual([item.path for _, _, item in rows], ["methods/train.md"])
+        self.assertEqual(rows[0][0], self.store.search(q, layer="L1")[0]["score"])
 
     def test_frontmatter_keys_are_not_searched_as_body(self):
         self.assertEqual(self.manager_hits("active"), [])

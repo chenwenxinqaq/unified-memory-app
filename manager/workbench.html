@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$heading · Unified Memory</title>
+  <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body data-library="$key" class="$platform workbench $mode">
+  <a class="skip" href="#$skip_target">跳到内容区</a>
+  <aside id="wb-rail" class="wb-rail" aria-label="工作台导航">$rail</aside>
+  <button class="wb-scrim" type="button" aria-label="收起导航" tabindex="-1"></button>
+  <section class="wb-list" data-list-url="$list_url" aria-label="检索与筛选">$list_feedback$column</section>
+  <main class="wb-reader">
+    <section class="update-banner" id="app-update-banner" hidden aria-live="polite"></section>
+    <article class="wb-document" data-selected="$selected">
+      <header class="wb-reader-head">
+        <a class="reading-back" href="$list_url">← 返回$back_label</a>
+        <div class="detail-actions">$toolbar</div>
+      </header>
+      <div class="wb-body">
+        $feedback
+        $badges
+        <h1 id="detail-title" tabindex="-1">$heading</h1>
+        $attributes
+        $reader
+        $metadata
+        $dialogs
+      </div>
+    </article>
+    <div class="wb-preview-loading" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="wb-placeholder">$placeholder</div>
+  </main>
+  $web_dialog
+  <aside class="sync-notices" id="sync-notices" aria-label="同步状态" aria-live="polite"></aside>
+</body>
+</html>

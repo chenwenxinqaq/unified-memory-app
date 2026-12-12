@@ -265,10 +265,16 @@ class AsyncSyncScheduler:
     def _is_conflict(result: Any) -> bool:
         if not isinstance(result, dict):
             return False
+        # The Git driver marks blocking copies at the top level. A successful
+        # pull may still report a preserved, automatically rebuilt index.
         statuses = []
         for key in ("status", "pull", "push"):
             value = result.get(key)
             if isinstance(value, dict):
+                if (key == "pull" and result.get("status") == "ok"
+                        and value.get("status") == "merged_with_conflicts"
+                        and not value.get("conflicts") and value.get("index_rebuilt")):
+                    continue
                 statuses.append(str(value.get("status") or ""))
             elif value is not None:
                 statuses.append(str(value))

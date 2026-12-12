@@ -1,7 +1,7 @@
 """Local AI activity audit log (who searched/read/wrote memory, when).
 
 Stored as JSONL in machine-local state (never inside a synced memory library).
-Entry bodies are never recorded: only tool, client, library, ref/path, short query.
+Entry bodies are never recorded. Layer measurements add only counts, layer IDs and positions.
 All functions are best-effort: auditing must never break MCP calls or hooks.
 """
 
@@ -9,14 +9,16 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import re
 import time
 
-from library_paths import global_state_dir, lock_file, set_fd_mode, unlock_file
+import environment_scope
+
+from library_paths import ALL_LAYERS, global_state_dir, lock_file, set_fd_mode, unlock_file
 
 MAX_BYTES = 2 * 1024 * 1024
 KEEP_LINES = 4000
@@ -24,6 +26,8 @@ READ_TOOLS = {"memory_search", "memory_list", "memory_read", "memory_history", "
 WRITE_TOOLS = {"memory_upsert", "memory_archive", "memory_restore"}
 TOOL_SOURCES = frozenset({"mcp", "cli"})
 MAX_AUDIT_REFS = 20
+_LAYER_TOOLS = {"memory_search": "returned", "memory_read": "opened", "memory_upsert": "upserts"}
+_LEGACY_LAYERS = {"constraints": "L0", "methods": "L1", "preferences": "L2", "projects": "L3", "archive": "L4"}
 CJK_RE = re.compile(r"[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
 REMOTE_URL_WITH_USERINFO_RE = re.compile(
     r"(?P<prefix>(?:https?|ssh)://)(?P<userinfo>[^/\s@]+)@",
@@ -38,6 +42,51 @@ REMOTE_SCP_WITH_PASSWORD_RE = re.compile(
 
 def audit_path(home=None):
     return global_state_dir(home=home) / "audit.jsonl"
+
+
+def add_layer_metrics(event, data):
+    """Add counts to a successful MCP/CLI event without logging any more paths or content."""
+    try:
+        tool = event.get("tool")
+        if not event.get("ok") or tool not in _LAYER_TOOLS:
+            return
+        if tool == "memory_search":
+            rows = data
+        elif tool == "memory_read":
+            rows = data.get("entries", [data])
+        else:
+            pending = data.get("pending_approval") or data.get("status") == "pending_approval"
+            rows = [data] if not pending and data.get("mode") and data.get("updated_at") else []
+            if rows and data.get("content_digest"):
+                event["content_digest"] = data["content_digest"]
+                event["content_changed"] = data.get("content_changed") is True
+        counts, promoted = Counter(), Counter()
+        ref_layers, promoted_indexes = [], []
+        for pos, row in enumerate(rows):
+            # Match the existing audit ref projection even if a hit has no ref.
+            if not row.get("ref") and (tool == "memory_search" or not row.get("path")):
+                continue
+            layer = event.get("layer") if tool == "memory_upsert" else row.get("layer")
+            if layer not in ALL_LAYERS:
+                layer = None
+            capped = pos < MAX_AUDIT_REFS if tool == "memory_search" else len(ref_layers) < MAX_AUDIT_REFS
+            if capped:
+                ref_layers.append(layer)
+            if layer is None:
+                continue
+            counts[layer] += 1
+            if tool == "memory_search" and row.get("promoted") is True:
+                promoted[layer] += 1
+                if capped:
+                    promoted_indexes.append(len(ref_layers) - 1)
+        # Full totals for local CLI usage. Only the capped, joinable refs may
+        # contribute to a library-specific view, even for a mixed search.
+        event.update(layer_counts=dict(counts), ref_layers=ref_layers)
+        if tool == "memory_search":
+            event.update(promoted_counts=dict(promoted), promoted_indexes=promoted_indexes)
+    except (AttributeError, TypeError, ValueError):
+        # A missing optional measurement must never turn a successful call into an error.
+        return
 
 
 def estimate_tokens(text):
@@ -106,28 +155,42 @@ def _sanitize_value(value):
     return value
 
 
-def normalize_client(name):
-    raw = (name or "").strip()
-    low = raw.lower()
-    if not low:
-        return "unknown"
-    if "workbuddy" in low:
+_CLIENT_TOKEN_SPLIT_RE = re.compile(r"[\s_.\-/]+")
+_CLIENT_COMPACT_RE = re.compile(r"[\s_.\-]+")
+
+
+def canonical_known_client(name):
+    """Return the canonical display name for known AI clients, or '' if unknown."""
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    low = raw.casefold()
+    compact = _CLIENT_COMPACT_RE.sub("", low)
+    tokens = [tok for tok in _CLIENT_TOKEN_SPLIT_RE.split(low) if tok]
+    if "workbuddy" in compact:
         return "WorkBuddy"
-    if "deepseek harness" in low or low == "dsh":
+    if "deepseekharness" in compact or compact in {"dsh", "deepseek"} or "deepseek" in tokens or "dsh" in tokens:
         return "DeepSeek Harness"
     if "cursor" in low:
         return "Cursor"
     if "codex" in low:
         return "Codex"
-    if "claude desktop" in low or "claude-desktop" in low or "claude-ai" in low:
+    if "claudedesktop" in compact or "claudeai" in compact:
         return "Claude Desktop"
     if "claude" in low:
         return "Claude Code"
-    if "antigravity" in low or "agy" in low:
+    if "antigravity" in low or compact == "agy" or "agy" in tokens:
         return "Antigravity"
     if "gemini" in low:
         return "Gemini CLI"
-    return raw[:40]
+    return ""
+
+
+def normalize_client(name):
+    raw = (name or "").strip()
+    if not raw:
+        return "unknown"
+    return canonical_known_client(raw) or raw[:40]
 
 
 def record(event, home=None):
@@ -138,6 +201,10 @@ def record(event, home=None):
         now = time.time()
         payload = {"t": round(now, 3), "ts": datetime.fromtimestamp(now).isoformat(timespec="seconds")}
         payload.update({k: _sanitize_value(v) for k, v in event.items() if v not in (None, "")})
+        # The calling process and the entry owner are independent. Even a
+        # global entry was read or written from one particular environment.
+        if payload.get("source") in TOOL_SOURCES | {"hook"} and "environment_id" not in payload:
+            payload["environment_id"] = environment_scope.current_environment_id()
         line = json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
         with _audit_lock(path):
             fd = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
@@ -182,10 +249,17 @@ def _rotate(path):
         pass
 
 
-def read_events(since=None, home=None):
+def read_events(since=None, home=None, *, strict=False):
     """Return events (oldest first) with t >= since (epoch)."""
     path = audit_path(home=home)
-    if path.is_symlink() or not path.is_file():
+    if strict:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return []
+        if path.is_symlink() or not path.is_file():
+            raise OSError("Cannot read the local activity log.")
+    elif path.is_symlink() or not path.is_file():
         return []
     events = []
     try:
@@ -202,12 +276,16 @@ def read_events(since=None, home=None):
                             ev = json.loads(line)
                         except ValueError:
                             continue
-                        if since is None or float(ev.get("t", 0)) >= since:
+                        if not isinstance(ev, dict) or type(ev.get("t")) not in (float, int):
+                            continue
+                        if since is None or ev["t"] >= since:
                             events.append(ev)
             finally:
                 if fd is not None:
                     os.close(fd)
     except OSError:
+        if strict:
+            raise
         return []
     return events
 
@@ -276,12 +354,67 @@ def search_reads(events):
         yield e, read
 
 
-def usage_stats(events):
+def _layer_usage(calls, visible_layers):
+    """Count entry operations, never an inference that an agent followed a memory."""
+    totals = {
+        layer: {"returned": 0, "tracked": 0, "promoted": 0, "opened": 0, "upserts": 0}
+        for layer in ALL_LAYERS
+    }
+    for event in calls:
+        metric = _LAYER_TOOLS.get(event.get("tool"))
+        if not metric or _pending_proposal(event):
+            continue
+        counts = event.get("layer_counts")
+        promotions = event.get("promoted_counts")
+        tracked = metric == "returned" and isinstance(promotions, dict)
+        if visible_layers is None and isinstance(counts, dict):
+            for layer, count in counts.items():
+                if layer not in totals or type(count) is not int or count <= 0:
+                    continue
+                totals[layer][metric] += count
+                if tracked:
+                    promoted = promotions.get(layer, 0)
+                    if type(promoted) is int and 0 <= promoted <= count:
+                        totals[layer]["tracked"] += count
+                        totals[layer]["promoted"] += promoted
+            continue
+
+        refs = [event["ref"]] if event.get("ref") else event.get("refs") or []
+        layers = event.get("ref_layers")
+        indexes = event.get("promoted_indexes")
+        for pos, ref in enumerate(refs[:MAX_AUDIT_REFS]):
+            if not isinstance(ref, str):
+                continue
+            path = ref.split(":", 1)[-1]
+            if isinstance(layers, list):
+                layer = layers[pos] if pos < len(layers) else None
+            else:
+                # Old logs cannot identify a note's historical layer or promotions.
+                folder, _, name = path.partition("/")
+                if not name.endswith(".md") or "/" in name or name.lower() == "readme.md":
+                    continue
+                layer = _LEGACY_LAYERS.get(folder)
+                if metric == "upserts" and (layer == "L0" or not event.get("mode")):
+                    continue
+            if layer not in ALL_LAYERS:
+                continue
+            if visible_layers is not None and visible_layers.get((_ref_library(event, ref), path)) != layer:
+                continue
+            totals[layer][metric] += 1
+            if tracked and isinstance(indexes, list):
+                totals[layer]["tracked"] += 1
+                totals[layer]["promoted"] += int(pos in indexes)
+    return totals
+
+
+def usage_stats(events, *, visible_layers=None):
     """Measure how much memory context clients received and how much of it they used.
 
     A search result counts as used when the same client reads that ref before
     its next search and within FOLLOW_WINDOW_SECONDS. Events without a
     ``tokens`` field (older log lines) are excluded from the token totals.
+    Only the layer table is optionally scoped to visible (library, path) keys.
+    Its tracked denominator excludes legacy returns with unknown promotion status.
     """
     calls = [e for e in events if e.get("source") in TOOL_SOURCES and e.get("ok", True)]
     by_tool = {}
@@ -310,7 +443,7 @@ def usage_stats(events):
 
     sessions = [e for e in events if e.get("source") == "hook" and e.get("event") == "sessionStart" and "tokens" in e]
 
-    writes = [e for e in calls if e.get("tool") in WRITE_TOOLS]
+    writes = [e for e in calls if e.get("tool") in WRITE_TOOLS and not _pending_proposal(e)]
     append_writes = sum(1 for e in writes if e.get("tool") == "memory_upsert" and e.get("mode") == "append")
     write_ms = sorted(int(e["ms"]) for e in writes if isinstance(e.get("ms"), (int, float)) and e["ms"] >= 0)
     write_p95_ms = None
@@ -345,6 +478,7 @@ def usage_stats(events):
     return {
         "tokens_total": sum(item["tokens"] for item in by_tool.values()),
         "by_tool": by_tool,
+        "by_layer": _layer_usage(calls, visible_layers),
         "searches": searches,
         "results_returned": returned,
         "results_read": used,
@@ -375,11 +509,68 @@ def _ref_library(event, ref):
     return library
 
 
-def summarize(now=None, home=None, days=7):
+def _pending_proposal(event):
+    return event.get("action") == "pending_approval" or bool(event.get("pending_approval"))
+
+
+def _daily_activity(events, today0, days):
+    daily = []
+    for offset in range(days - 1, -1, -1):
+        dt = datetime.fromtimestamp(today0) - timedelta(days=offset)
+        day_start, day_end = dt.timestamp(), (dt + timedelta(days=1)).timestamp()
+        day_events = [e for e in events if day_start <= float(e.get("t", 0)) < day_end]
+        day_mcp = [e for e in day_events if e.get("source") in TOOL_SOURCES]
+        daily.append(
+            {
+                "date": dt.strftime("%m-%d"),
+                "iso_date": dt.strftime("%Y-%m-%d"),
+                "reads": sum(1 for e in day_mcp if e.get("tool") in READ_TOOLS and e.get("ok", True)),
+                "writes": sum(1 for e in day_mcp if e.get("tool") in WRITE_TOOLS and not _pending_proposal(e) and e.get("ok", True)),
+                "nudges": sum(1 for e in day_events if e.get("source") == "hook" and e.get("event") == "nudge"),
+                "checkpoints": sum(1 for e in day_events if e.get("source") == "hook" and e.get("event") == "checkpoint"),
+                "errors": sum(1 for e in day_mcp if e.get("ok") is False),
+            }
+        )
+
+    return daily
+
+
+def _legacy_activity(events, today0, days):
+    """Only aggregate successful local log calls that predate environment IDs.
+
+    Never infer an owner or join to live entries. Do not accept explicit empty,
+    malformed or foreign IDs as legacy. No client names, queries or refs leave here.
+    """
+    calls = [
+        event for event in events
+        if "environment_id" not in event and not _pending_proposal(event)
+        and event.get("ok") is True and isinstance(event.get("source"), str)
+        and event["source"] in TOOL_SOURCES and isinstance(event.get("tool"), str)
+        and event["tool"] in READ_TOOLS | WRITE_TOOLS
+    ]
+    if not calls:
+        return None
+    tokens = [e["tokens"] for e in calls if type(e.get("tokens")) is int and e["tokens"] >= 0]
+    return {
+        "daily": _daily_activity(calls, today0, days),
+        "tokens": sum(tokens),
+        "measured": len(tokens),
+    }
+
+
+def summarize(now=None, home=None, days=7, *, visible_layers=None, environment_id=None, include_legacy=False):
     """Aggregate the last `days` days for the dashboard."""
     now = now or time.time()
     today0 = _day_start(now)
-    events = read_events(since=now - days * 86400, home=home)
+    # The chart covers local calendar dates, including a partial day today.
+    since = (datetime.fromtimestamp(today0) - timedelta(days=days - 1)).timestamp()
+    events = [e for e in read_events(since=since, home=home, strict=include_legacy)
+              if since <= e["t"] <= round(now, 3)]
+    legacy = None
+    if environment_id is not None:
+        if include_legacy:
+            legacy = _legacy_activity(events, today0, days)
+        events = [e for e in events if e.get("environment_id") == environment_id]
     tool_events = [e for e in events if e.get("source") in TOOL_SOURCES]
 
     clients = {}
@@ -389,14 +580,14 @@ def summarize(now=None, home=None, days=7):
         item["calls_7d"] += 1
         item["last_t"] = max(item["last_t"], e.get("t", 0))
         if e.get("t", 0) >= today0:
-            if e.get("tool") in READ_TOOLS:
-                item["reads_today"] += 1
-            elif e.get("tool") in WRITE_TOOLS:
-                item["writes_today"] += 1
-            if e.get("ok") is False:
+            if not e.get("ok", True):
                 item["errors_today"] += 1
+            elif e.get("tool") in READ_TOOLS:
+                item["reads_today"] += 1
+            elif e.get("tool") in WRITE_TOOLS and not _pending_proposal(e):
+                item["writes_today"] += 1
 
-    writes = [e for e in tool_events if e.get("tool") in WRITE_TOOLS and e.get("ok", True)]
+    writes = [e for e in tool_events if e.get("tool") in WRITE_TOOLS and not _pending_proposal(e) and e.get("ok", True)]
     recent_writes = list(reversed(writes[-8:]))
 
     hit_counter = Counter()
@@ -423,7 +614,7 @@ def summarize(now=None, home=None, days=7):
     recent_queries = [
         {"t": e["t"], "client": e.get("client"), "query": e.get("query"), "hits": e.get("hits", 0)}
         for e in reversed(tool_events)
-        if e.get("tool") == "memory_search" and e.get("query")
+        if e.get("tool") == "memory_search" and e.get("ok", True) and e.get("query")
     ][:6]
     empty_searches_today = sum(
         1 for e in tool_events if e.get("tool") == "memory_search" and e.get("t", 0) >= today0 and e.get("hits", 0) == 0 and e.get("ok", True)
@@ -435,24 +626,7 @@ def summarize(now=None, home=None, days=7):
     )
     sessions_today = sum(1 for e in events if e.get("source") == "hook" and e.get("event") == "sessionStart" and e.get("t", 0) >= today0)
 
-    daily = []
-    for offset in range(days - 1, -1, -1):
-        day_start = today0 - offset * 86400
-        day_end = day_start + 86400
-        dt = datetime.fromtimestamp(day_start)
-        day_events = [e for e in events if day_start <= float(e.get("t", 0)) < day_end]
-        day_mcp = [e for e in day_events if e.get("source") in TOOL_SOURCES]
-        daily.append(
-            {
-                "date": dt.strftime("%m-%d"),
-                "iso_date": dt.strftime("%Y-%m-%d"),
-                "reads": sum(1 for e in day_mcp if e.get("tool") in READ_TOOLS and e.get("ok", True)),
-                "writes": sum(1 for e in day_mcp if e.get("tool") in WRITE_TOOLS and e.get("ok", True)),
-                "nudges": sum(1 for e in day_events if e.get("source") == "hook" and e.get("event") == "nudge"),
-                "checkpoints": sum(1 for e in day_events if e.get("source") == "hook" and e.get("event") == "checkpoint"),
-                "errors": sum(1 for e in day_mcp if e.get("ok") is False),
-            }
-        )
+    daily = _daily_activity(events, today0, days)
 
     return {
         "now": now,
@@ -467,7 +641,8 @@ def summarize(now=None, home=None, days=7):
         "checkpoints_today": checkpoints_today,
         "sessions_today": sessions_today,
         "total_events": len(events),
-        "usage_today": usage_stats([e for e in events if e.get("t", 0) >= today0]),
-        "usage_7d": usage_stats(events),
+        "usage_today": usage_stats([e for e in events if e.get("t", 0) >= today0], visible_layers=visible_layers),
+        "usage_7d": usage_stats(events, visible_layers=visible_layers),
         "daily": daily,
+        **({"legacy": legacy} if legacy else {}),
     }

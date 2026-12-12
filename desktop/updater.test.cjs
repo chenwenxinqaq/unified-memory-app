@@ -4,9 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const updater = require('./updater.cjs');
 
 function makeHeaders(map = {}) {
@@ -57,12 +59,130 @@ function makeFakeAppBundle(parentDir, version, { sign = true, bundleId = updater
   const binPath = path.join(macosDir, 'Unified Memory');
   fs.writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(resDir, 'umem-python'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  fs.writeFileSync(path.join(mgrDir, 'manager.py'), '# marker ' + version + '\n', 'utf8');
+  const files = require('../scripts/runtime_scope.json');
+  for (const file of files) {
+    const target = path.join(resDir, 'framework', file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, '# marker ' + version + '\nSCOPE_CONTRACT_VERSION = 1\n', 'utf8');
+  }
+  fs.writeFileSync(path.join(resDir, 'framework/scripts/runtime_scope.json'), JSON.stringify(files));
   if (sign && process.platform === 'darwin') {
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath]);
   }
   return appPath;
 }
+
+test('reject old or mixed external backends before starting a manager or doctor', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'unimem-backend-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const app = makeFakeAppBundle(base, '0.1.99', { sign: false });
+  const framework = path.join(app, 'Contents/Resources/framework');
+  updater.verifyScopeRuntime(framework);
+  for (const file of ['scripts/unimem_engine.py', 'scripts/memory_query.py', 'scripts/memory_entries.py',
+                      'scripts/memory_library.py', 'scripts/library_actions.py']) {
+    const target = path.join(framework, file);
+    const content = fs.readFileSync(target);
+    fs.unlinkSync(target);
+    assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+    fs.writeFileSync(target, content);
+  }
+  const manager = path.join(framework, 'manager/manager.py');
+  fs.writeFileSync(manager, 'SCOPE_CONTRACT_VERSION = 10\n');
+  assert.throws(() => updater.verifyScopeRuntime(framework), /manager\.py/);
+  // Run both real startup paths with a synthetic Electron userData directory.
+  // A stray spawn would rewrite the sentinel just like the old backend did.
+  const config = JSON.stringify({ framework, python: path.join(app, 'Contents/Resources/umem-python') });
+  fs.writeFileSync(path.join(base, 'backend.json'), config);
+  fs.writeFileSync(path.join(framework, 'manager/desktop.html'), '');
+  const shim = path.join(base, 'umem-mcp');
+  fs.writeFileSync(shim, 'current');
+  const launch = () => { fs.writeFileSync(shim, 'replaced'); throw new Error('unexpected backend'); };
+  const desktop = vm.createContext({
+    __dirname,
+    require(name) {
+      if (name === 'electron') return { app: {
+        getPath: () => base, setName() {}, requestSingleInstanceLock: () => false, quit() {},
+      } };
+      if (name === 'node:child_process') return { spawn: launch, execFile: launch };
+      return require(name);
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
+  assert.throws(() => desktop.startBackend(), /manager\.py/);
+  vm.runInContext('updater = { setNotice() {} }; runPostUpgradeSync()', desktop);
+  assert.equal(fs.readFileSync(shim, 'utf8'), 'current');
+  assert.equal(fs.readFileSync(path.join(base, 'backend.json'), 'utf8'), config);
+  const manifest = path.join(framework, 'scripts/runtime_scope.json');
+  fs.writeFileSync(manifest, '["scripts/environment_scope.py"]');
+  assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+  fs.unlinkSync(manifest);
+  assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+});
+
+test('a hidden draft survives reopening, cancelled quit and attempted update installation', async () => {
+  const app = Object.assign(new EventEmitter(), {
+    setName() {}, requestSingleInstanceLock: () => true, whenReady: () => new Promise(() => {}),
+    getLoginItemSettings: () => ({}),
+  });
+  const pages = [];
+  let visible = false, response = 0, stopped = false, installing = false;
+  const wc = Object.assign(new EventEmitter(), {
+    setWindowOpenHandler() {}, executeJavaScript: async code => code.includes('hasDraft'),
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: wc, isVisible: () => visible, isMinimized: () => false,
+    show() { visible = true; }, hide() { visible = false; }, focus() {},
+    loadURL: async url => { pages.push(url); },
+  });
+  const tray = Object.assign(new EventEmitter(), { setToolTip() {}, setContextMenu() {} });
+  const electron = {
+    app, BrowserWindow: function () { return win; }, nativeTheme: new EventEmitter(),
+    Tray: function () { return tray; }, Menu: { buildFromTemplate: items => items },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, setTemplateImage() {} }) },
+    dialog: {
+      showMessageBox: async () => ({ response: 1 }),
+      showMessageBoxSync(parent, options) {
+        assert.ok(parent.isVisible());
+        assert.equal(options.cancelId, 0);
+        return response;
+      },
+    },
+  };
+  const desktop = vm.createContext({
+    __dirname, process: { platform: 'darwin' },
+    require: name => name === 'electron' ? electron : require(name),
+    service: { stdin: { end() { stopped = true; } } },
+    update: { getState: () => ({ status: 'ready' }), beginInstall() { installing = true; } },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
+  vm.runInContext("origin = 'http://127.0.0.1:1234'; backend = service; updater = update", desktop);
+  await desktop.createWindow();
+  desktop.installTray();
+  tray.emit('click');
+  assert.equal(visible, true);
+  assert.equal(pages.length, 1, 'opening the tray must not navigate away from the editor');
+  await desktop.triggerInstallFromUi();
+  assert.equal(installing, false);
+  const close = () => {
+    let prevented = false;
+    win.emit('close', { preventDefault() { prevented = true; } });
+    assert.ok(prevented && !visible);
+  };
+  close();
+  app.emit('before-quit');
+  let discard = false;
+  const veto = { preventDefault() { discard = true; } };
+  wc.emit('will-prevent-unload', veto);
+  assert.equal(discard, false);
+  assert.equal(stopped, false);
+  close(); // Cancelling quit must restore hide-on-close.
+  response = 1;
+  app.emit('before-quit');
+  wc.emit('will-prevent-unload', veto);
+  assert.equal(discard, true);
+  app.emit('will-quit');
+  assert.equal(stopped, true);
+});
 
 test('version parsing, SHA-256 parsing, and URL allowlist', () => {
   assert.equal(updater.isNewerVersion('v0.1.23', '0.1.22'), true);
@@ -430,4 +550,37 @@ test('macOS stageMacApp + atomic installer swap and automatic rollback on bad si
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('post-update notice keeps installed version and local highlights across configuration checks', () => {
+  const notices = ['checking', 'verified', 'error'].map(stage =>
+    updater.postUpgradeNotice('0.1.39', '0.1.38', stage));
+  for (const item of notices) {
+    assert.match(item.message, /v0\.1\.38 → v0\.1\.39/);
+    assert.match(item.highlight, /恢复旧版读写趋势/);
+  }
+  assert.match(notices[0].detail, /正在核对/);
+  assert.match(notices[1].detail, /重启.*重连 MCP/);
+  assert.equal(notices[2].kind, 'error');
+  assert.match(notices[2].detail, /尚未核实/);
+  const unknown = updater.postUpgradeNotice('1.2.3', 'bad', 'verified');
+  assert.equal(unknown.message, '更新完成 · v1.2.3');
+  assert.equal(unknown.highlight, '');
+  assert.match(updater.postUpgradeNotice('0.1.38', '0.1.39', 'verified').message, /^当前版本/);
+});
+
+test('the running app version takes precedence over stale installer receipts', () => {
+  const result = { from: '0.1.37', to: '0.1.38', status: 'updated' };
+  const startup = (current, previous, receipt) => updater.postUpgradeState(current, previous, receipt);
+  assert.equal(startup('0.1.38', '', result).check, true);
+  assert.equal(startup('0.1.39', '0.1.39', result).notice, undefined);
+  for (const receipt of [{}, null, result, {...result, status:'rolled_back'}, {...result, status:'failed'}]) {
+    const state = startup('0.1.39', '0.1.38', receipt);
+    assert.equal(state.check, true);
+    assert.match(state.notice.message, /v0\.1\.38 → v0\.1\.39/);
+  }
+  const rollback = startup('0.1.37', '0.1.37', {...result, status:'rolled_back'});
+  assert.equal(rollback.check, false);
+  assert.match(rollback.notice.message, /回滚/);
+  assert.equal(startup('0.1.38', '', undefined).notice, undefined);
 });

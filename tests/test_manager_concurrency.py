@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from urllib.parse import urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 CODE = Path(__file__).resolve().parents[1]
@@ -22,6 +23,8 @@ class ManagerConcurrencyTests(unittest.TestCase):
         self.library = base / "library"
         (base / "home").mkdir()
         env = dict(os.environ)
+        env.pop("UNIFIED_MEMORY_ENV_ID", None)
+        self.identity = base / "state" / "global" / "environment-id"
         env.update({
             "HOME": str(base / "home"),
             "UNIFIED_MEMORY_ROOT": str(self.library),
@@ -51,8 +54,22 @@ class ManagerConcurrencyTests(unittest.TestCase):
                 response.read()
             self.assertLess(time.monotonic() - started, 3)
 
+    def test_manager_blocks_changed_identity_and_preserves_diagnostics(self):
+        with urlopen(self.base + "/?view=new", timeout=5) as response:
+            token = re.search(r'name="csrf" value="([^"]+)"', response.read().decode()).group(1)
+        self.identity.write_text("alternate\n", encoding="ascii")
+        form = urlencode(dict(csrf=token, layer="L1", scope="index", title="Test", body="Test", slug="test")).encode()
+        for request in (self.base + "/quick_search?q=Test", Request(self.base + "/save", data=form)):
+            with self.assertRaises(HTTPError) as error:
+                urlopen(request, timeout=5)
+            self.assertEqual(error.exception.code, 503)
+            self.assertIn("重启", error.exception.read().decode())
+        self.assertFalse((self.library / "methods/test.md").exists())
+        with urlopen(self.base + "/cli_update/status", timeout=5) as response:
+            self.assertEqual(response.status, 200)
+
     def test_parallel_saves_all_land_in_files_and_index(self):
-        with urlopen(self.base + "/", timeout=5) as response:
+        with urlopen(self.base + "/?view=new", timeout=5) as response:
             token = re.search(r'name="csrf" value="([^"]+)"', response.read().decode()).group(1)
 
         def save(number):

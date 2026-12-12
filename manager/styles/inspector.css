@@ -1,0 +1,88 @@
+/* Adapt to the reading column itself, including a narrow split view on a wide screen. */
+.inspector-properties {
+  container-type: inline-size;
+  margin-block: 16px 20px;
+}
+.inspector-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.inspector-grid > div {
+  overflow-wrap: anywhere;
+}
+.inspector-grid dt, .inspector-grid small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.inspector-grid dd {
+  margin: 3px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.inspector-grid time { display: inline-block; }
+.inspector-grid .inspector-review,
+.inspector-grid .inspector-review small { color: var(--warn-fg); }
+.inspector-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-block: -5px;
+  border: 0;
+  border-radius: 4px;
+  padding: 0;
+  font: inherit;
+  color: var(--primary);
+  background: none;
+  cursor: pointer;
+}
+.inspector-scope:hover { text-decoration: underline; }
+.inspector-scope::after {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+#scope-dialog {
+  text-align: start;
+  font-weight: 400;
+  font-variant-numeric: normal;
+}
+#scope-dialog .confirm-dialog-actions { flex-wrap: wrap; }
+@container (max-width: 485px) {
+  .inspector-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.inspector-brief {
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.inspector-brief > h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.inspector-brief h2 span {
+  margin-inline-start: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.inspector-brief > p { margin: 0; line-height: 1.7; }
+.inspector-full { margin-block-start: 22px; }
+.inspector-full > h2 {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  margin-block-end: 8px;
+}
+.inspector-full .prose > :first-child { margin-block-start: 0; }

@@ -20,6 +20,7 @@ try {
   for (const file of ['main.cjs', 'preload.cjs', 'updater.cjs']) {
     await fs.copyFile(path.join(here, file), path.join(appDir, file));
   }
+  await fs.copyFile(path.join(root, 'scripts', 'runtime_scope.json'), path.join(appDir, 'runtime_scope.json'));
   // Menu-bar glyph: black-on-transparent template images (macOS tints them for light/dark).
   for (const [file, pixels] of [['trayTemplate.png', '18'], ['trayTemplate@2x.png', '36']]) {
     execFileSync('sips', ['-s','format','png','-z',pixels,pixels,path.join(here,'tray.svg'),'--out',path.join(appDir,file)]);

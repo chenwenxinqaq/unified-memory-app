@@ -62,12 +62,23 @@ class ActivityRoutingTests(unittest.TestCase):
         self.assertIn("library=team-mymem", legacy)
 
     def test_normalize_client_distinguishes_claude_desktop_from_claude_code(self):
-        self.assertEqual(audit_log.normalize_client("claude-ai"), "Claude Desktop")
-        self.assertEqual(audit_log.normalize_client("claude-desktop"), "Claude Desktop")
-        self.assertEqual(audit_log.normalize_client("Claude Desktop"), "Claude Desktop")
-        self.assertEqual(audit_log.normalize_client("claude-code"), "Claude Code")
-        self.assertEqual(audit_log.normalize_client("Claude"), "Claude Code")
+        for name in ("claude-ai", "claude.ai", "Claude AI", "claude-desktop", "claude_desktop", "Claude Desktop"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Claude Desktop")
+        for name in ("claude-code", "claude_code", "Claude Code", "Claude"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Claude Code")
         self.assertEqual(audit_log.normalize_client("workbuddy"), "WorkBuddy")
+        for name in ("deepseek", "dsh", "DeepSeek Harness", "deepseek-harness"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "DeepSeek Harness")
+        for name in ("cursor", "cursor-vscode", "Cursor IDE"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Cursor")
+        for name in ("codex", "codex-cli", "OpenAI Codex"):
+            with self.subTest(name=name):
+                self.assertEqual(audit_log.normalize_client(name), "Codex")
+        self.assertEqual(audit_log.normalize_client("strategy-bot"), "strategy-bot")
 
     def test_normalize_client_distinguishes_gemini_cli_from_antigravity(self):
         for name in ("gemini", "gemini-cli", "Gemini CLI", "Google Gemini CLI/0.35.0"):

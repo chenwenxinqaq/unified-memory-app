@@ -21,6 +21,8 @@ except ImportError:
 
 
 FRAMEWORK_ROOT = Path(__file__).resolve().parent.parent
+SCOPE_CONTRACT_VERSION = 1
+SCOPE_RUNTIME_MARKER = "SCOPE_CONTRACT_VERSION = 1"
 ALL_LAYERS = ("L0", "L1", "L2", "L3", "L4")
 DEFAULT_SHARED_LAYERS = ("L1", "L3", "L4")
 MOUNT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
@@ -48,6 +50,33 @@ class MountsConfigLockTimeout(MountsConfigError):
     """Another process held the mounts config lock for too long."""
 
     code = "locked"
+
+
+def _scope_runtime_files(root):
+    manifest = Path(root) / "scripts/runtime_scope.json"
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        files = None
+    if (not isinstance(files, list) or not files
+            or not all(isinstance(name, str) and re.fullmatch(r"(mcp|manager|scripts)/[a-z0-9_]+\.py", name)
+                       for name in files)):
+        raise ValueError("环境范围组件清单缺失或格式无效，请升级完整框架。")
+    return tuple(files)
+
+
+SCOPE_RUNTIME_FILES = _scope_runtime_files(FRAMEWORK_ROOT)
+
+
+def verify_scope_runtime(root):
+    """Check compatibility without executing a candidate's initialization or repair code."""
+    if not set(SCOPE_RUNTIME_FILES).issubset(_scope_runtime_files(root)):
+        raise ValueError("运行时缺少完整的环境范围组件清单，请升级完整框架。")
+    for relative in SCOPE_RUNTIME_FILES:
+        path = Path(root) / relative
+        if path.is_file() and SCOPE_RUNTIME_MARKER in path.read_text(encoding="utf-8").splitlines():
+            continue
+        raise ValueError(f"运行时缺少环境范围支持或混用了旧版组件：{relative}。请升级完整框架。")
 
 
 def library_seed_files(shared=False):
@@ -260,6 +289,26 @@ def config_signature(home=None):
     except OSError as exc:
         return ("error", exc.errno)
     return (stat.st_mtime_ns, stat.st_size, stat.st_ino, digest)
+
+
+def mount_identity(path):
+    """The local directory stays the same when saving an index or changing a label."""
+    try:
+        directory = path.stat()
+        if (path / "MEMORY.md").is_file() and os.access(path, os.R_OK | os.X_OK):
+            return directory.st_dev, directory.st_ino
+    except OSError:
+        pass
+    return None
+
+
+def mount_availability(paths):
+    """Watch configured mount directories, including ones currently offline.
+
+    The index is atomically replaced on ordinary saves. Check its presence,
+    not its inode or timestamps, and never read entry contents here.
+    """
+    return {path: mount_identity(path) for path in paths}
 
 
 def normalize_layers(layers, default=DEFAULT_SHARED_LAYERS):

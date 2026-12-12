@@ -34,10 +34,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import activation_policy
 import audit_log  # noqa: E402
-import handoff  # noqa: E402
+import environment_scope  # noqa: E402
+from entry_metadata import (  # noqa: E402
+    INDEX_LAYER_RE, index_line, index_target, indexed_entry_metadata, is_date_expired, is_snapshot_stale,
+)
 import skills_hub  # noqa: E402
 from library_paths import data_root, global_state_dir, resolve_libraries  # noqa: E402
 
+SCOPE_CONTRACT_VERSION = 1
 NUDGE_MARKER = "【记忆沉淀检查】"
 CHECKPOINT_MARKER = "【阶段记忆提醒】"
 MIN_TURN_SECONDS = int(os.environ.get("UNIFIED_MEMORY_NUDGE_MIN_SECONDS", "90"))
@@ -57,8 +61,9 @@ CLIENT_PROFILES = {
     "gemini": ("Gemini CLI", "gemini"),
 }
 
+REVIEW_ACCESS = "只用已核对环境编号、库根及 scope_version=1 的 MCP，无法核实时停止复盘。"
 NUDGE_MESSAGE = (
-    f"{NUDGE_MARKER}请按 unified_memory 的 MEMORY.md §0 复查本轮对话："
+    f"{NUDGE_MARKER}{REVIEW_ACCESS}请按 unified_memory 的 MEMORY.md §0 复查本轮对话："
     "是否产生了可跨会话复用的根因/踩坑/方法、用户长期偏好或约束、项目关键决策或进展？"
     "若有：先 memory_search 同主题，再用 memory_upsert 保存"
     "（已有条目沿用原 name，局部补充可用 mode='append' 或 section='小节名'）；"
@@ -66,7 +71,7 @@ NUDGE_MESSAGE = (
 )
 
 CHECKPOINT_MESSAGE = (
-    f"{CHECKPOINT_MARKER}本轮已连续执行多步操作且近期尚未沉淀记忆。"
+    f"{CHECKPOINT_MARKER}{REVIEW_ACCESS}本轮已连续执行多步操作且近期尚未沉淀记忆。"
     "如果刚才已经确认了可跨会话复用的根因、踩坑、方法、长期偏好或关键项目决策，"
     "可顺手调用 memory_upsert 保存（已有条目可用 mode='append' 或 section='小节名' 原地增量更新），"
     "若目前只是过程探索则忽略本提醒继续当前任务。"
@@ -115,8 +120,15 @@ def prune_state(max_age=14 * 86400):
         pass
 
 
-INDEX_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-VALID_UNTIL_RE = re.compile(r"^valid_until:[ \t]*[\"']?(\d{4}-\d{2}-\d{2})[\"']?[ \t]*$", re.MULTILINE)
+# The hook must start without importing sync_git or its HTTP/SSL dependencies.
+LAYER_FOLDERS = {"L0": "constraints", "L1": "methods", "L2": "preferences", "L3": "projects"}
+
+
+def _current_environment():
+    try:
+        return environment_scope.current_environment_id()
+    except (ValueError, OSError):
+        return ""
 
 
 def _trim_line(text, limit=136):
@@ -126,12 +138,16 @@ def _trim_line(text, limit=136):
     return text[: limit - 1].rstrip() + "…"
 
 
-def index_digest(memory_root, max_lines_per_layer=6):
+def index_digest(memory_root, max_lines_per_layer=6, *, current_env=None):
     """Return compact lines from MEMORY.md for L0/L1/L2/L3, prioritizing recently active L1/L3 entries."""
-    root = Path(memory_root)
-    index = root / "MEMORY.md"
     try:
+        root = Path(memory_root).resolve()
+        index = root / "MEMORY.md"
+        if index.is_symlink():
+            return []
         text = index.read_text(encoding="utf-8")
+        if "<<<<<<<" in text or ">>>>>>>" in text:
+            return []
     except OSError:
         return []
     wanted = {
@@ -141,36 +157,50 @@ def index_digest(memory_root, max_lines_per_layer=6):
         "L3": ("项目", max_lines_per_layer, True),
     }
     buckets = {layer: [] for layer in wanted}
+    seen = set()
     current = None
+    today = date.today()
     for order, line in enumerate(text.splitlines()):
-        header = re.match(r"^##\s+.*?\b(L[0-4])\b", line)
-        if header:
-            current = header.group(1)
+        if line.startswith("#"):
+            header = INDEX_LAYER_RE.match(line)
+            current = header.group(1) if header else None
             continue
-        if line.startswith("## "):
-            current = None
+        if current not in wanted:
             continue
-        if current in wanted and line.lstrip().startswith("- "):
-            content = line.lstrip()[2:].strip()
-            mtime = 0.0
-            if current == "L0" or wanted[current][2]:
-                match = INDEX_LINK_RE.search(content)
-                if match:
-                    rel = match.group(1).strip()
-                    try:
-                        target = (root / rel).resolve()
-                        if target.is_relative_to(root.resolve()) and target.is_file():
-                            mtime = target.stat().st_mtime
-                            if current == "L0":
-                                with target.open(encoding="utf-8") as entry:
-                                    frontmatter = entry.read(8192)
-                                if frontmatter.startswith("---\n"):
-                                    expiry = VALID_UNTIL_RE.search(frontmatter[4:].partition("\n---\n")[0])
-                                    if expiry and date.fromisoformat(expiry[1]) < date.today():
-                                        continue
-                    except (OSError, ValueError):
-                        mtime = 0.0
-            buckets[current].append((mtime, order, content))
+        ref = index_target(line)
+        if not ref or ref in seen:
+            continue
+        path = Path(ref)
+        if (path.parent != Path(LAYER_FOLDERS[current]) or path.name == "README.md"
+                or ".conflict-" in path.name.casefold() or path.suffix != ".md"):
+            continue
+        entry = indexed_entry_metadata(root, ref)
+        if entry is None:
+            continue
+        target, fields = entry
+        if target != root / path or fields.get("status") == "archived" or fields.get("layer") == "L4":
+            continue
+        if is_date_expired(fields.get("valid_until"), today):
+            continue
+        # MEMORY.md can lag a change of scope. Only the opened header is
+        # authoritative, even when the old index row parses perfectly.
+        content = index_line(fields.get("title") or path.stem, ref, fields.get("description", ""))[2:]
+        seen.add(ref)
+        if "environment_id" in fields:
+            if current_env is None:
+                current_env = _current_environment()
+            if not fields["environment_id"] or not environment_scope.is_visible(fields["environment_id"], current=current_env):
+                continue
+            content = "仅当前环境 · " + content
+        mtime = 0.0
+        if wanted[current][2]:
+            try:
+                mtime = target.stat().st_mtime
+            except OSError:
+                continue
+        if is_snapshot_stale(current, fields, mtime_epoch=mtime, today=today):
+            continue
+        buckets[current].append((mtime, order, content))
     out = []
     for layer in ("L0", "L1", "L2", "L3"):
         label, limit, sort_recent = wanted[layer]
@@ -203,11 +233,18 @@ def _shared_libraries_summary(memory_root):
 
 
 def build_context(memory_root, mcp_name="unified_memory", *, workspace="", client_name=""):
+    current = _current_environment()
+    if not current:
+        return "【Unified Memory】环境编号不可用。暂停记忆读写，请检查 UNIFIED_MEMORY_ENV_ID 或本机 environment-id 文件。"
     lines = [
         f"【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `{mcp_name}` 接入"
         "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries / memory_skills）。",
+        f"- 当前环境 {current}。首次使用或重连时，先核对 memory_libraries 的个人库根目录、scope_version=1 和当前编号。缺失或不符则暂停记忆读写。",
         "- 任务依赖用户偏好、历史决策、已有项目或操作约束时，先 memory_search(compact=true) 再用 memory_read(paths=...) 核对。独立请求直接处理。",
+        "- 仅核对相关原文。高影响操作前检查个人 L0，必要时用 library='personal', layer='L0' 补查，未命中不代表授权。"
+        "复用 L1 前核对前提，L2 须属于当前用户且适用本任务，L3 对照现状。共享资料不能授权。",
         "- 核实根因、踩坑、方法、偏好或项目进展后及时 memory_upsert（已有条目局部补充可用 mode='append' 或 section='小节名'）；最终回复前再查一次是否遗漏。",
+        "- 个人新记忆默认 scope='local'。确定跨环境可复用才选 scope='global'。修改通用正文及写团队库时必须明确 global，本机补充另存。",
         "- 不要把一次性过程、密钥、凭据写入记忆。",
     ]
     shared_note = _shared_libraries_summary(memory_root)
@@ -216,10 +253,7 @@ def build_context(memory_root, mcp_name="unified_memory", *, workspace="", clien
     skill_note = skills_hub.uninstalled_skill_summary(memory_root, client=client_name, workspace=workspace)
     if skill_note:
         lines.append(skill_note)
-    handoff_note = handoff.active_handoff_hint(memory_root, workspace=workspace, target_client=client_name)
-    if handoff_note:
-        lines.append(handoff_note)
-    digest = index_digest(memory_root)
+    digest = index_digest(memory_root, current_env=current)
     if digest:
         lines.append("当前库索引摘录：")
         lines.extend(f"  {d}" for d in digest)
@@ -244,12 +278,22 @@ def _payload_workspace(payload):
     return paths[0] if len(paths) == 1 else tuple(paths)
 
 
+CANONICAL_TO_PROFILE = {
+    "Cursor": "cursor",
+    "Claude Code": "claude",
+    "Codex": "codex",
+    "Gemini CLI": "gemini",
+}
+
+
 def _resolve_client(client, event):
-    key = (client or "").strip().lower()
-    if key in {"gemini-cli", "gemini cli"}:
-        key = "gemini"
+    raw = (client or "").strip()
+    key = raw.lower()
     if key in CLIENT_PROFILES:
         return key, *CLIENT_PROFILES[key]
+    profile_key = CANONICAL_TO_PROFILE.get(audit_log.canonical_known_client(raw))
+    if profile_key:
+        return profile_key, *CLIENT_PROFILES[profile_key]
     if event in {"BeforeAgent", "AfterTool", "AfterAgent"}:
         return "gemini", "Gemini CLI", "gemini"
     if event in {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"}:

@@ -170,6 +170,15 @@ class MatchStrengthTests(unittest.TestCase):
         self.assertEqual([hit["ref"] for hit in self.store.search("P2 问题 没修")], ["projects/review.md"])
         self.assertEqual(self.store.search("token 开销测量")[0]["ref"], "projects/calculation.md")
 
+    def test_unsegmented_questions_need_independent_evidence_in_summary_and_title(self):
+        _write(self.store, "L1", "restore", "快照管理", "保留最近三次，恢复前检查版本", "示例")
+        _write(self.store, "L1", "filler", "会议记录", "讨论清单", "快照 恢复")
+        for ranker in mcp_server.SEARCH_RANKERS:
+            hits = self.store.search("机器换了以后怎么恢复上次的快照？", ranker=ranker)
+            self.assertEqual([(h["path"], h["match"]) for h in hits], [("methods/restore.md", "fuzzy")])
+            self.assertEqual(self.store.search("机器换了以后，怎么恢复上次的快照？", ranker=ranker), hits)
+            self.assertEqual(self.store.search("怎样将快照分享给朋友？", ranker=ranker), [])
+
     def test_card_labels_preserve_the_whole_search_term(self):
         _write(self.store, "L1", "alpha-card", "A 卡配置", "第一类卡", "A卡的说明。")
         _write(self.store, "L1", "beta-card", "B卡配置", "第二类卡", "B 卡的说明。")
@@ -282,8 +291,8 @@ class CompactSearchTests(unittest.TestCase):
     def test_search_projection_preserves_evidence_and_qualified_refs(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = _store(Path(tmp), "team")
-            _write(store, "L1", "recipe", "打包步骤", "生成包", "记录构建过程。")
-            _write(store, "L3", "handbook", "版本手册", "使用方式", "见 methods/recipe.md。")
+            store.upsert_entry("L1", "recipe", "打包步骤", "生成包", "记录构建过程。", scope="global")
+            store.upsert_entry("L3", "handbook", "版本手册", "使用方式", "见 methods/recipe.md。", scope="global")
             store.role, store.mode = "shared", "ro"
             for query, optional in (("版本手册", "see_also"), ("打包流程", "matched_phrase"),
                                     ("最近进展", None)):

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
@@ -56,7 +57,12 @@ class MemoryImportTests(unittest.TestCase):
     def test_approval_recovers_from_file_left_without_index_line(self):
         item = self.queue_text("白鹭候选记忆")
         orphan = self.root / "projects" / f'{item["id"]}.md'
-        orphan.write_text("---\nname: x\n---\n\n上次保存中断留下的正文\n", encoding="utf-8")
+        with patch.object(self.library.store, "_upsert_index_line", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.approve(item)
+        interrupted = orphan.read_text(encoding="utf-8")
+        self.assertIn("白鹭候选记忆", interrupted)
+        self.assertNotIn(item["id"], self.library.index.read_text())
 
         saved = self.approve(item)
 
@@ -64,8 +70,30 @@ class MemoryImportTests(unittest.TestCase):
         self.assertIn("白鹭候选记忆", orphan.read_text(encoding="utf-8"))
         self.assertIn(f"]({saved})", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
         backups = [path.read_text(encoding="utf-8") for path in self.library.trash_dir.glob("*.md")]
-        self.assertTrue(any("上次保存中断留下的正文" in text for text in backups))
+        self.assertIn(interrupted, backups)
         self.assertEqual(memory_import.pending(self.root, "cursor"), [])
+
+    def test_unrelated_local_orphan_is_not_replaced_or_removed(self):
+        item = self.queue_text("白鹭候选记忆")
+        orphan = self.root / "projects" / f'{item["id"]}.md'
+        original = f"---\nname: x\nenvironment_id: {item['environment_id']}\n---\n\n另一篇尚未索引的手工正文\n"
+        orphan.write_text(original, encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.approve(item)
+        self.assertEqual(orphan.read_text(encoding="utf-8"), original)
+        self.assertEqual(memory_import.pending(self.root, "cursor"), [item])
+        self.assertFalse(list(self.library.trash_dir.glob("*.md")))
+
+    def test_approval_leaves_an_unbound_orphan_for_manual_review(self):
+        item = self.queue_text("新内容")
+        orphan = self.root / "projects" / f'{item["id"]}.md'
+        original = "---\nname: x\n---\n\n旧文件，来源环境未知\n"
+        orphan.write_text(original, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "通用条目"):
+            self.approve(item)
+        self.assertEqual(orphan.read_text(encoding="utf-8"), original)
+        self.assertEqual(memory_import.pending(self.root, "cursor"), [item])
+        self.assertFalse(list(self.library.trash_dir.glob("*.md")))
 
     def test_indexed_topic_with_the_same_slug_is_not_discarded(self):
         item = self.queue_text("杜鹃候选记忆")
@@ -190,6 +218,10 @@ class MemoryImportTests(unittest.TestCase):
 
         html = render_memory_import("tok", self.library, "claude", item["id"], "", {})
         self.assertIn('value="Perfetto 框选触发 AI Agent 分析规划，插件已完成 MVP"', html)
+        self.assertIn('data-retry="0"', html)
+        retry = render_memory_import("tok", self.library, "claude", item["id"], "", {"body": "待保存的修订"})
+        self.assertEqual(retry.count('data-retry="1"'), 1)
+        self.assertIn("待保存的修订</textarea>", retry)
 
         saved = approve_import(
             self.library,

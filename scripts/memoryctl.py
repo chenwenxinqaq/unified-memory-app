@@ -20,8 +20,11 @@ import time
 from library_paths import (
     ALL_LAYERS,
     config_base_dir,
+    config_signature,
     DEFAULT_SHARED_LAYERS,
     FRAMEWORK_ROOT,
+    SCOPE_RUNTIME_FILES,
+    SCOPE_RUNTIME_MARKER,
     data_root,
     global_state_dir,
     library_unavailable_reason,
@@ -34,12 +37,18 @@ from library_paths import (
     update_mounts_config,
     validate_library_path,
     validate_mount_id,
+    verify_scope_runtime,
 )
 import activation_policy
 import audit_log
 import async_sync
+import entry_fields
+import environment_scope
+from entry_metadata import INDEX_LAYER_RE, INDEX_LINK_RE
 import skills_hub
 import sync_git
+
+SCOPE_CONTRACT_VERSION = 1
 
 
 def resolve_python_cmd():
@@ -77,6 +86,7 @@ def render_shim(rel_script):
     usual install locations so configured clients keep working until the app regenerates the shim.
     """
     py, framework = shlex.quote(resolve_python_cmd()), shlex.quote(str(FRAMEWORK_ROOT))
+    components = " ".join(f'"$2/{name}"' for name in SCOPE_RUNTIME_FILES)
     root_override = ""
     if rel_script in (SHIM_TARGETS["umem-mcp"], SHIM_TARGETS["umem-hook"]):
         root_override = """# A runtime override takes precedence over the path saved when connecting a client.
@@ -88,22 +98,31 @@ fi
 # Managed by Unified Memory; regenerated whenever the app or memoryctl runs. Do not edit.
 PY={py}
 FW={framework}
-if [ ! -x "$PY" ] || [ ! -f "$FW/{rel_script}" ]; then
+runtime_ready() {{
+  [ -x "$1" ] && [ -f "$2/scripts/runtime_scope.json" ] || return 1
+  LC_ALL=C command -p awk '
+    {{ sub(/\\r$/, "") }}
+    $0 == "{SCOPE_RUNTIME_MARKER}" {{ found[FILENAME] = 1 }}
+    END {{ for (i=1; i<ARGC; i++) if (!(ARGV[i] in found)) exit 1 }}
+  ' {components} 2>/dev/null
+}}
+if ! runtime_ready "$PY" "$FW"; then
+  PY=
   # Tests and sandboxed callers can disable host-level app discovery.  The
   # default keeps the recovery path for a moved app without weakening the
   # normal install behavior.
   if [ "${{UNIFIED_MEMORY_DISABLE_APP_FALLBACK:-0}}" != "1" ]; then
     for APP in "$HOME/Applications/Unified Memory.app" "/Applications/Unified Memory.app"; do
       R="$APP/Contents/Resources"
-      if [ -x "$R/umem-python" ] && [ -f "$R/framework/{rel_script}" ]; then
+      if runtime_ready "$R/umem-python" "$R/framework"; then
         PY="$R/umem-python"; FW="$R/framework"; break
       fi
     done
   fi
-fi
-if [ ! -x "$PY" ] || [ ! -f "$FW/{rel_script}" ]; then
-  echo "Unified Memory runtime not found. Open the Unified Memory app once, or run: memoryctl connect all" >&2
-  exit 127
+  if [ -z "$PY" ]; then
+    echo "Environment-aware Unified Memory runtime not found. Upgrade the app or CLI, then reconnect managed clients." >&2
+    exit 127
+  fi
 fi
 {root_override}exec "$PY" -B "$FW/{rel_script}" "$@"
 """
@@ -111,6 +130,7 @@ fi
 
 def ensure_stable_shims(home=None):
     """Create or refresh the stable launchers. Returns the list of paths that changed."""
+    verify_scope_runtime(FRAMEWORK_ROOT)
     directory = stable_bin_dir(home)
     directory.mkdir(parents=True, exist_ok=True)
     changed = []
@@ -155,7 +175,6 @@ TOML_START = "# BEGIN unified-memory managed"
 TOML_END = "# END unified-memory managed"
 TOML_SECTION_HEADER = "[mcp_servers.unified_memory]"
 
-INDEX_LAYER_RE = re.compile(r"^## (L[0-4])(?:\s|$)")
 BULLET_LINK_PREFIX_RE = re.compile(r"^\s*[-*+]\s+\[")
 
 LIBRARY_TEMPLATE = FRAMEWORK_ROOT / "templates" / "library.md"
@@ -168,14 +187,23 @@ if not index_start:
 # policy is reported for review, never overwritten by an upgrade.
 STOCK_LIBRARY_DOCS = {
     "MEMORY.md": {
+        # Official v0.1.34 / v0.1.35 (identical) and v0.1.36 policies.
+        "25bfedb3956771a8acffc8521295a7a152a1fe714ad9c5d514b39e3388d62443",
+        "c8c7637b113ab9cc34ba42ee4cfdfe14ca6fc7c86caf3629664021ce26b02957",
+        "8eca7d99ba9810b97a35bde2c6d46fe8a79dc2d0d001ef86b45e848cda0ed9f8",
         "ea9ebbefcd71ea10a05c3b9c7e530f7facb11ab24e96f284c95bf20ed7a1c4a1",
         "2392af2b48ad8d91d310968ba3af5eae5d58f9a577136c961053f0a98c938933",
         "b6c3320dec92377416889bc1e1ba51a4dc042a5332b84c261784c9c14a895d5e",
         "999c5d32d9ba9304334a5b588c087586317529d7dd4325d3f504f0cd2933c65c",
         "e949c315d31294a76d9ba3ff989cce1bda0fad7cb29509063c6ad620f4835aea",
         "b2d0e4ee0280c384f897c88a8bc3b05614c71da48e3168fbaa358e3e4cb672cb",
+        "76018af5c5072e4a198ed5f362b464facc6062501d7f9a46e347e8d0d847a476",
     },
     "skills/unified-memory/SKILL.md": {
+        # Official v0.1.34 / v0.1.35 (identical) and v0.1.36 skills.
+        "fca169050edd7f9e39e0e029b07ee405b536a2a36f856637b19fe3c10b936ef9",
+        "bd66bafa33f5aeaa0efbbbbb3dcc30596552bc8bd1cee7399fb46d04a2312cf0",
+        "8d28e85417e9c43a4624cfc167bc6fed63140e0785fd28398b95240e9e4d8c74",
         "bb9c0bc95f013482eb11eb501a1f218936e8a7e4f4b622b7c582fe4181246390",
         "05ce6a857b346e7dcb71ceebaf6073c3ba494269ed1176030510d79cc802b4d8",
         "031f0cb0589d8918709eb0b5283cb4515669bfa43f732b4948160c4ce3fe6d1e",
@@ -186,13 +214,18 @@ STOCK_LIBRARY_DOCS = {
         "c916a4746b3e71a50ade7938fd9a8b21e062196b59551e91eb4f2d29e35eb943",
         "b584ab3ecd3d579ec4f9c431341049cd0adf95206abc04d9093ecf0de389930b",
         "8b3f46e43669b66d8ff843ce019f98c3d68d59a9c83243996b3b80824358c39e",
+        "df7df8eae404bf779c244a7ddce029ac7883209bb521f6cb4557675fad13158e",
     },
 }
+
+MEMORY_ACCESS = f"""记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。
+首次使用或重连时，通过当前会话的 `memory_libraries` 核对个人库的 `scope_version=1`、`current_environment_id` 和 `memory_root`。可用 `UNIFIED_MEMORY_ROOT=${{UNIFIED_MEMORY_ROOT:-{shlex.quote(str(MEMORY_ROOT))}}} {shlex.quote(str(shim_path("umem")))} environment` 核对本机编号和根目录。能力缺失或配置不符时暂停读写并重启已升级的客户端。
+只有调用前 MCP 不可用且核对 CLI 契约、编号、库根均符合预期时，才可用同一 CLI 的 `search`、`list` 和 `read` 只读查询。禁止直接读取原始库或编辑文件、用 CLI 写入绕过审核、在写入报错或结果不明时自动重试。自动复盘仅用 MCP。"""
 
 MANAGED_MD_BODY = f"""{MD_START}
 ## 统一本地记忆
 
-记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。优先使用 Unified Memory 的 MCP 工具读写。MCP 不可用时，可运行 `UNIFIED_MEMORY_ROOT=${{UNIFIED_MEMORY_ROOT:-{shlex.quote(str(MEMORY_ROOT))}}} {shlex.quote(str(shim_path("umem")))} doctor` 检查接入状态，并按实际记忆库目录下的 `MEMORY.md` §0 手工维护正文与索引。
+{MEMORY_ACCESS}
 
 {WRITING_POLICY.rstrip()}
 {MD_END}"""
@@ -213,7 +246,8 @@ def desired_agent_instructions(agent_id):
 
 仅当用户手动调用 unified-memory skill，或明确要求使用统一记忆 / 统一内存 / Unified Memory 时，才为当前请求启用记忆。普通任务不要自动查询、读取、写入或沉淀记忆。调用其他技能不构成启用授权，后续任务也不自动沿用。
 
-记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。启用后读取实际记忆库目录中的 `skills/unified-memory/SKILL.md` 和 `MEMORY.md` §0，再按其流程操作。MCP 不可用时可从该目录读取 Markdown。
+启用后按 unified-memory 技能指引核对环境，再通过受支持的工具读取 `MEMORY.md` §0。
+{MEMORY_ACCESS}
 {MD_END}"""
     if agent_id == "gemini":
         # Antigravity's legacy migration also used GEMINI.md. Ownership must
@@ -514,6 +548,28 @@ TOML_TOP_DOTTED_RE = re.compile(rf"^\s*mcp_servers\s*\.\s*{_TOML_KEY}\s*[.=]")
 TOML_PARENT_KEY_RE = re.compile(rf"^\s*{_TOML_KEY}\s*[.=]")
 TOML_ASSIGN_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=")
 TOML_ENV_VARS_RE = re.compile(r"""^\s*(?:env_vars|"env_vars"|'env_vars')\s*=""", re.MULTILINE)
+LEGACY_CODEX_ENV_VARS = {
+    'env_vars = ["UNIFIED_MEMORY_ROOT"]',
+    'env_vars = ["UNIFIED_MEMORY_ROOT", "UNIFIED_MEMORY_ENV_ID", "UNIFIED_MEMORY_STATE_DIR", "XDG_STATE_HOME"]',
+}
+CODEX_ENV_VARS = ("UNIFIED_MEMORY_ROOT", "UNIFIED_MEMORY_ENV_ID", "UNIFIED_MEMORY_STATE_DIR", "XDG_STATE_HOME",
+                  "UNIFIED_MEMORY_CONFIG_DIR", "XDG_CONFIG_HOME")
+
+
+def codex_env_configured(main_text):
+    """Upgrade the old generated allowlist on reconnect, preserving custom allowlists."""
+    return bool(TOML_ENV_VARS_RE.search(main_text)) and LEGACY_CODEX_ENV_VARS.isdisjoint(main_text.splitlines())
+
+
+def codex_missing_env_vars(main_text):
+    """Warn about missing overrides without replacing a user's custom TOML allowlist."""
+    try:
+        import tomllib
+        allowed = tomllib.loads(main_text)["mcp_servers"]["unified_memory"]["env_vars"]
+    except (ImportError, ValueError, KeyError, TypeError):
+        match = TOML_ENV_VARS_RE.search(main_text)
+        allowed = re.findall(r"""["']([A-Za-z0-9_]+)["']""", main_text[match.end():].split("]", 1)[0]) if match else []
+    return [name for name in CODEX_ENV_VARS if name not in allowed] if isinstance(allowed, list) else list(CODEX_ENV_VARS)
 
 
 def without_toml_markers(text):
@@ -610,12 +666,14 @@ def updated_toml_main(main_text, command, args):
     extra = []
     for line in body:
         key = TOML_ASSIGN_KEY_RE.match(line)
-        if line.strip() in (TOML_START, TOML_END) or (key and key.group(1) in ("command", "args")):
+        if line in LEGACY_CODEX_ENV_VARS or line.strip() in (TOML_START, TOML_END):
+            continue
+        if key and key.group(1) in ("command", "args"):
             continue
         extra.append(line)
     while extra and not extra[-1].strip():
         extra.pop()
-    head = desired_toml_block(command, args, configure_env=not TOML_ENV_VARS_RE.search(main_text))
+    head = desired_toml_block(command, args, configure_env=not codex_env_configured(main_text))
     return head + ("\n" + "\n".join(extra) if extra else "")
 
 
@@ -1060,7 +1118,7 @@ def desired_toml_block(command=None, args=None, *, configure_env=True):
     args_json = json.dumps(args, ensure_ascii=False)
     lines = [TOML_SECTION_HEADER, f"command = {json.dumps(command)}", f"args = {args_json}"]
     if configure_env:
-        lines.append('env_vars = ["UNIFIED_MEMORY_ROOT"]')
+        lines.append("env_vars = " + json.dumps(CODEX_ENV_VARS))
     return "\n".join(lines)
 
 
@@ -1405,6 +1463,8 @@ def inspect_agy_plugin(agent_id, spec):
                 issues.append("plugin rules/unified-memory.md differs from current template")
 
     try:
+        if mcp_path.is_symlink():
+            raise ValueError(f"Antigravity MCP 配置是符号链接：{mcp_path}")
         global_servers = read_json_mcp(mcp_path).get("mcpServers") or {}
         legacy_servers = read_json_mcp(pdir / "mcp_config.json").get("mcpServers") or {}
         entry = global_servers.get(AGY_MCP_KEY)
@@ -1416,7 +1476,15 @@ def inspect_agy_plugin(agent_id, spec):
             issues.append("Global Antigravity Unified Memory MCP or plugin manifest needs sync")
         elif (entry == desired_agy_mcp_entry(entry) and AGY_MCP_KEY not in legacy_servers
               and manifest_path.read_text(encoding="utf-8") == expected["plugin.json"]):
-            mcp_state = "managed"
+            from antigravity_hook import registry_problem
+            problem = registry_problem(entry, shim_path("umem-mcp"), MEMORY_ROOT)
+            if problem:
+                # Keep custom overrides, but let doctor upgrade an older
+                # managed hook so it can actually enforce this mismatch.
+                mcp_state = "drifted"
+                issues.append(problem)
+            else:
+                mcp_state = "managed"
         else:
             mcp_state = "drifted"
             issues.append("Global Antigravity Unified Memory MCP or plugin manifest needs sync")
@@ -1855,8 +1923,11 @@ def inspect_agent(agent_id, spec):
             else:
                 main_text = toml_range_text(loc, loc["main"])
                 cmd, args = parse_toml_mcp_section(main_text)
-                if cmd == exp_cmd and args == exp_args and TOML_ENV_VARS_RE.search(main_text):
+                if cmd == exp_cmd and args == exp_args and codex_env_configured(main_text):
                     mcp_state = "managed"
+                    missing = codex_missing_env_vars(main_text)
+                    if missing:
+                        issues.append("保留了自定义 env_vars。若使用以下变量，需手动添加后重启 Codex 以保证环境一致：" + ", ".join(missing))
                 else:
                     mcp_state = "drifted"
                     issues.append("Codex [mcp_servers.unified_memory] drifted")
@@ -2372,7 +2443,9 @@ def connect_agent(agent_id, spec, dry_run=False):
             _cleanup_legacy_agy_loose_files(spec, changes)
             restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
             save_restore(agent_id, restore)
-            return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
+            report = inspect_agy_plugin(agent_id, spec)
+            return {"id": agent_id, "state": report["state"], "changes": changes or ["already up to date"],
+                    **({"issues": report["issues"]} if report["issues"] else {})}
 
         inst_path = spec.get("instructions")
         mcp_path = _agent_mcp_path(agent_id, spec, restore)
@@ -2445,7 +2518,7 @@ def connect_agent(agent_id, spec, dry_run=False):
                 if "toml_had_previous" not in restore and cur_cmd and not is_our_mcp_entry(cur_cmd, cur_args):
                     restore["toml_had_previous"] = True
                     restore["previous_toml_section"] = main_text.rstrip("\n")
-                if cur_cmd != exp_cmd or cur_args != exp_args or not TOML_ENV_VARS_RE.search(main_text):
+                if cur_cmd != exp_cmd or cur_args != exp_args or not codex_env_configured(main_text):
                     toml_text = replace_toml_main(loc, updated_toml_main(main_text, exp_cmd, exp_args))
                     changes.append(f"updated {TOML_SECTION_HEADER} in {mcp_path}")
             if toml_text != orig_toml:
@@ -2690,14 +2763,14 @@ def inspect_skills_matrix(home=None):
 
 def check_library_integrity(memory_root=MEMORY_ROOT, allow_user_managed=True, library_id="personal"):
     """Run bidirectional index <-> disk and syntax checks on a memory library."""
-    sys.path.insert(0, str(FRAMEWORK_ROOT / "manager"))
-    import manager as web_manager
+    from memory_library import Library
 
     root = Path(memory_root).expanduser().resolve()
     findings = []
     area_prefix = "" if library_id == "personal" else f"{library_id}:"
-    lib = web_manager.Library(root, library_id, allow_user_managed=allow_user_managed)
-    raw_index, topics = lib.read_index()
+    lib = Library(root, library_id, allow_user_managed=allow_user_managed, library_id=library_id,
+                  role="personal" if library_id == "personal" else "shared")
+    raw_index, topics = lib.read_index(enrich=False)
 
     missing_topics = [p for p in topics if not (root / p).is_file()]
     if missing_topics:
@@ -2725,7 +2798,7 @@ def check_library_integrity(memory_root=MEMORY_ROOT, allow_user_managed=True, li
             m = INDEX_LAYER_RE.match(line)
             current_layer = m.group(1) if m else ""
             continue
-        if current_layer and BULLET_LINK_PREFIX_RE.match(line) and not web_manager.INDEX_LINK.match(line):
+        if current_layer and BULLET_LINK_PREFIX_RE.match(line) and not INDEX_LINK_RE.match(line):
             unparsed_bullets.append(f"L{lineno}: {line.strip()[:80]}")
     if unparsed_bullets:
         findings.append(
@@ -2889,6 +2962,16 @@ def mount_add(
     return {"mounted": entry, "cloned": cloned}
 
 
+def mount_config_revision(home=None):
+    """Identify the exact mount settings reviewed by a manager form."""
+    return sha256(repr(config_signature(home=home)).encode()).hexdigest()
+
+
+def _check_mount_revision(expected_signature, home):
+    if expected_signature is not None and expected_signature != mount_config_revision(home):
+        raise ValueError("挂载设置已变化，请刷新后重新核对。")
+
+
 def mount_update(
     mount_id,
     *,
@@ -2902,11 +2985,13 @@ def mount_update(
     auto_commit=None,
     auto_push=None,
     home=None,
+    expected_signature=None,
 ):
     """Update settings of an existing mounted shared library."""
     mid = validate_mount_id(mount_id)
 
     def apply(cfg):
+        _check_mount_revision(expected_signature, home)
         target = None
         for item in cfg["mounts"]:
             if item.get("id") == mid:
@@ -2955,11 +3040,12 @@ def mount_update(
     return update_mounts_config(apply, home=home)
 
 
-def mount_remove(mount_id, home=None):
+def mount_remove(mount_id, home=None, *, expected_signature=None):
     """Unmount a shared library from mounts.json without deleting local files."""
     mid = validate_mount_id(mount_id)
 
     def apply(cfg):
+        _check_mount_revision(expected_signature, home)
         before = len(cfg["mounts"])
         cfg["mounts"] = [item for item in cfg["mounts"] if item.get("id") != mid]
         if len(cfg["mounts"]) == before:
@@ -3047,25 +3133,56 @@ def sync_libraries(target="all", *, pull_only=False, push_only=False, status_onl
             st = sync_git.git_status(lib["path"], remote=remote, branch=branch)
             results.append({"library": lib["id"], "mode": lib["mode"], "status": st})
             continue
-        if not sync_git.is_git_repo(lib["path"]):
-            results.append({"library": lib["id"], "skipped": True, "reason": "not_a_git_repo"})
-            continue
-        st = sync_git.git_status(lib["path"], remote=remote, branch=branch)
-        if not st.get("remote_url"):
-            results.append({"library": lib["id"], "skipped": True, "reason": "no_remote_configured"})
-            continue
-        res = sync_git.sync(
-            lib["path"],
-            remote=remote,
-            branch=branch,
-            mode=lib["mode"],
-            pull_only=pull_only,
-            push_only=push_only,
-        )
+        try:
+            if not sync_git.is_git_repo(lib["path"]):
+                results.append({"library": lib["id"], "skipped": True, "reason": "not_a_git_repo"})
+                continue
+            st = sync_git.git_status(lib["path"], remote=remote, branch=branch)
+            if not st.get("remote_url"):
+                results.append({"library": lib["id"], "skipped": True, "reason": "no_remote_configured"})
+                continue
+            res = sync_git.sync(
+                lib["path"],
+                remote=remote,
+                branch=branch,
+                mode=lib["mode"],
+                pull_only=pull_only,
+                push_only=push_only,
+            )
+        except (sync_git.GitSyncError, ValueError, OSError) as exc:
+            res = {"status": "error", "error": sync_git._redact_remote_urls(str(exc))}
         if lib["mode"] == "rw" and sync_cfg.get("auto_push"):
-            async_sync.record_external_result(lib["path"], result=res, reason="cli sync")
+            try:
+                async_sync.record_external_result(lib["path"], result=res, reason="cli sync")
+            except OSError as exc:
+                res["status_warning"] = f"未能更新本地同步状态：{exc}"
         results.append({"library": lib["id"], **res})
     return {"results": results}
+
+
+def probe_mcp_environment(launcher):
+    """Check the process this launcher starts, not a client's already-running connection."""
+    expected = environment_scope.contract(MEMORY_ROOT)
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    command = [str(launcher)] if launcher.is_file() else [resolve_python_cmd(), str(MCP_SERVER)]
+    probe = subprocess.run(
+        command + ["--memory-root", str(MEMORY_ROOT)],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        text=True, capture_output=True, check=True, timeout=10,
+    )
+    responses = {row["id"]: row["result"] for row in map(json.loads, probe.stdout.splitlines()) if "id" in row}
+    actual = responses[1]["capabilities"].get("experimental", {}).get("unified_memory", {})
+    if (not isinstance(actual, dict) or type(actual.get("scope_version")) is not int
+            or any(actual.get(key) != value for key, value in expected.items())):
+        raise ValueError("MCP 范围契约、环境编号或个人库根目录不匹配。请检查启动器和环境配置。")
+    available = {tool["name"] for tool in responses[2]["tools"]}
+    if not set(AGY_REVIEW_TOOLS).issubset(available):
+        raise ValueError("MCP 缺少记忆读写或范围检查工具。")
+    return {**expected, "notice": "仅检查本次新启动的 MCP 进程。升级后请重开客户端会话并核对 memory_libraries。"}
 
 
 def run_doctor(fix=False, home=None):
@@ -3133,24 +3250,17 @@ def run_doctor(fix=False, home=None):
             }
         )
 
-    probe_reqs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    ]
     if fix:
         ensure_stable_shims()
     launcher = shim_path("umem-mcp")
     if not launcher.is_file():
         findings.append({"area": "launcher", "severity": "warn",
                          "detail": f"stable launcher missing: {launcher} (run `memoryctl connect all` or `doctor --fix`)"})
-    probe = subprocess.run(
-        ([str(launcher)] if launcher.is_file() else [resolve_python_cmd(), str(MCP_SERVER)]) + ["--memory-root", str(MEMORY_ROOT)],
-        input="\n".join(json.dumps(r) for r in probe_reqs) + "\n",
-        text=True,
-        capture_output=True,
-    )
-    if probe.returncode != 0 or '"memory_search"' not in probe.stdout:
-        findings.append({"area": "mcp", "severity": "error", "detail": f"MCP probe failed: {probe.stderr.strip()}"})
+    mcp_environment = None
+    try:
+        mcp_environment = probe_mcp_environment(launcher)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        findings.append({"area": "mcp", "severity": "error", "detail": f"MCP probe failed: {exc}"})
 
     specs = agent_specs(home=home)
     agent_reports = []
@@ -3174,6 +3284,9 @@ def run_doctor(fix=False, home=None):
                         "detail": "; ".join(report["issues"]) or report["state"],
                     }
                 )
+        if report["state"] == "managed" and agent_id == "codex":
+            findings.extend({"area": "agent:codex", "severity": "warn", "detail": issue}
+                            for issue in report["issues"] if "env_vars" in issue)
         agent_reports.append(report)
 
     stray = scan_stray_agent_memories(home=home, root=MEMORY_ROOT)
@@ -3189,6 +3302,7 @@ def run_doctor(fix=False, home=None):
     hub = discover_hub_skills()
     return {
         "ok": not any(f["severity"] == "error" for f in findings),
+        "mcp_environment": mcp_environment,
         "activation_mode": activation_policy.activation_mode(),
         "indexed_topics": indexed_count,
         "disk_topics": disk_count,
@@ -3301,14 +3415,55 @@ def _record_cli_audit(command, args, data, ok, ms, output_text="", error=""):
                         ev["mode"] = data.get("mode")
                     if data.get("section_action"):
                         ev["section_action"] = data.get("section_action")
+        audit_log.add_layer_metrics(ev, data)
         audit_log.record(ev)
     except Exception:
         pass
 
 
+def launch_web(args, parser):
+    """Hand the foreground process to this installation's Web manager."""
+    manager = FRAMEWORK_ROOT / "manager" / "manager.py"
+    if not manager.is_file():
+        parser.exit(1, "缺少网页管理组件，请重新安装完整的 UniMem。\n")
+    if args.port is not None and not 0 <= args.port <= 65535:
+        parser.error("--port 必须在 0 到 65535 之间。")
+    try:
+        primary = data_root(args.memory_root)
+        if not (primary / "MEMORY.md").is_file():
+            # A missing configured path may be an offline mount. Only bootstrap
+            # a fresh, unconfigured default directory, never a broken symlink.
+            default = Path.home() / "UnifiedMemory"
+            if (args.memory_root is None and not os.environ.get("UNIFIED_MEMORY_ROOT")
+                    and not os.path.lexists(default)):
+                initialize_library(primary)
+            else:
+                parser.exit(2, f"找不到 {primary / 'MEMORY.md'}。请检查路径或挂载状态。"
+                            f"如需创建新库，请运行 umem init --path {shlex.quote(str(primary))}。\n")
+        command = [sys.executable, "-B", str(manager), "--memory-root", str(primary)]
+        if args.also_root is not None:
+            command.extend(("--also-root", str(data_root(args.also_root))))
+        if args.port is not None:
+            command.extend(("--port", str(args.port)))
+        if not args.no_open:
+            command.append("--open-browser")
+        # No intermediate process. Ctrl+C and in-place upgrades stay with the server.
+        os.execv(sys.executable, command)
+    except (OSError, ValueError) as exc:
+        parser.exit(1, f"无法启动网页管理器：{exc}\n")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="umem", description=__doc__,
+                                     epilog="Run 'umem web' to open the local memory library in your browser.")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    web = sub.add_parser("web", help="Open the local Web manager in your browser.",
+                         description="Start the local Web manager. Press Ctrl+C to stop.")
+    web.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
+    web.add_argument("--port", type=int, help="Local port (default: 8765 or a free port if busy, 0: automatic).")
+    web.add_argument("--memory-root", type=Path, help="Use another personal library for this session.")
+    web.add_argument("--also-root", type=Path, help="Show an additional local library in the switcher.")
 
     for command, help_text in (("list", "List memory entries."), ("search", "Search memory entries."),
                                ("read", "Read one memory by path or library:path."),
@@ -3317,7 +3472,8 @@ def main():
         item.add_argument("--library", default=None, help="Library ID (defaults to personal for writes).")
         if command in {"list", "search"}:
             item.add_argument("--layer", choices=ALL_LAYERS, default="")
-            item.add_argument("--archived", action="store_true", help="Include archived entries.")
+            item.add_argument("--archived", action="store_true", help="Include archived entries and L4 archive/.")
+            item.add_argument("--include-expired", action="store_true", help="Include entries past valid_until.")
         if command == "list":
             item.add_argument("--sort", choices=("updated", "created", "layer"), default="updated")
             item.add_argument("--limit", type=int, default=0, help="Optional max entries to return (0 = all).")
@@ -3335,13 +3491,32 @@ def main():
             item.add_argument("--name", required=True)
             item.add_argument("--title", default="", help="Single-line title (required for new entries; optional when updating/appending).")
             item.add_argument("--description", default="", help="Concise retrieval cue (optional when updating/appending).")
+            item.add_argument("--scope", choices=("local", "global"),
+                              help="New memories default to local. Select global for portable content, including updates.")
+            item.add_argument("--expected-updated-at", default="", help="Version from read, required to change scope.")
             item.add_argument("--append", action="store_true", help="Append body to an existing entry without replacing it.")
             item.add_argument("--section", default="", help="Target a single '## ' section to replace, append, or create in place.")
+            for key, spelling in (("aliases", "alias"), ("keywords", "keyword")):
+                group = item.add_mutually_exclusive_group()
+                group.add_argument(f"--{spelling}", dest=key, action="append",
+                                   help=f"Set {key}, repeat once for each term. Omit to preserve.")
+                group.add_argument(f"--clear-{key}", dest=key, action="store_const", const=[],
+                                   help=f"Explicitly remove all {key}.")
             item.add_argument("--verified-at", default=None, help="Optional YYYY-MM-DD verification date (empty string clears).")
             item.add_argument("--valid-until", default=None, help="Optional YYYY-MM-DD expiration date (empty string clears).")
             item.add_argument("--body", default=None, help="Inline UTF-8 Markdown body text (alternative to --body-file).")
             item.add_argument("--body-file", default=None, help="UTF-8 Markdown file, or - for standard input.")
 
+    metadata = sub.add_parser("metadata", help="Inspect or change this device's per-library metadata switches.",
+                              description="Enable writes only after upgrading every writer, including other devices and running MCP processes.")
+    metadata.add_argument("--library", default="personal", help="One library ID (default personal).")
+    for key, help_text in (("attribution", "Record the source of content edits"),
+                           ("terms", "Allow explicit alias and keyword updates"),
+                           ("recall", "Enable experimental retrieval suggestions")):
+        metadata.add_argument(f"--{key}", choices=("on", "off"), help=help_text)
+
+    p_environment = sub.add_parser("environment", help="Show the active environment ID and how it was selected.")
+    p_environment.add_argument("--review", action="store_true", help="List portable entries with machine-specific hints without changing them.")
     p_init = sub.add_parser("init", help="Initialize an empty private or shared library.")
     p_init.add_argument("--path", help="Optional target library path (defaults to UNIFIED_MEMORY_ROOT).")
     p_init.add_argument("--shared", action="store_true", help="Initialize as a shared library (no personal skills/user-managed).")
@@ -3399,7 +3574,10 @@ def main():
 
     p_sync = sub.add_parser("sync", help="Configure or execute Git sync across personal and mounted libraries.")
     sync_sub = p_sync.add_subparsers(dest="sync_cmd", required=True)
-    p_srun = sync_sub.add_parser("run", help="Pull and push Git-backed libraries.")
+    p_srun = sync_sub.add_parser(
+        "run", help="Pull and push Git-backed libraries.",
+        epilog="Exit codes: 0 completed or skipped, 1 any failure, 2 unresolved conflicts without other failures.",
+    )
     p_srun.add_argument("target", nargs="?", default="all", help="Library id ('personal', mount id, or 'all').")
     p_srun.add_argument("--pull-only", action="store_true")
     p_srun.add_argument("--push-only", action="store_true")
@@ -3490,61 +3668,66 @@ def main():
     p_up_rst.add_argument("suggestion_id", nargs="?", default="", help="Optional single suggestion id (omit to clear all).")
     p_up_rst.add_argument("--library", default="personal", help="Target library id (defaults to personal).")
 
-    p_ho = sub.add_parser("handoff", help="Export, inspect, claim, or complete cross-client session handoff packs.")
-    ho_sub = p_ho.add_subparsers(dest="handoff_cmd", required=True)
-    p_ho_create = ho_sub.add_parser("create", help="Create a cross-client handoff pack for an unfinished task.")
-    p_ho_create.add_argument("--title", required=True, help="Single-line task title.")
-    p_ho_create.add_argument("--summary", default=None, help="Verified findings and current task context.")
-    p_ho_create.add_argument("--summary-file", default=None, help="Read summary text from file, or '-' for stdin.")
-    p_ho_create.add_argument("--next-step", action="append", default=[], help="Remaining step (repeatable).")
-    p_ho_create.add_argument("--file", action="append", default=[], help="Key file path (repeatable).")
-    p_ho_create.add_argument("--ref", action="append", default=[], help="Related memory entry ref (repeatable).")
-    p_ho_create.add_argument("--from-client", default="", help="Originating client name (e.g. Codex).")
-    p_ho_create.add_argument("--to-client", default="", help="Target client name (e.g. Claude Code).")
-    p_ho_create.add_argument("--workspace", default="", help="Working directory path.")
-    p_ho_create.add_argument("--markdown", action="store_true", help="Print the ready-to-paste Markdown briefing instead of JSON.")
-    p_ho_list = ho_sub.add_parser("list", help="List active (or all) session handoff packs.")
-    p_ho_list.add_argument("--all", action="store_true", help="Include completed handoffs.")
-    p_ho_read = ho_sub.add_parser("read", help="Read one handoff pack (defaults to the newest active one).")
-    p_ho_read.add_argument("handoff_id", nargs="?", default="", help="Optional handoff id.")
-    p_ho_read.add_argument("--markdown", action="store_true", help="Print only the Markdown briefing.")
-    p_ho_claim = ho_sub.add_parser("claim", help="Claim an open handoff pack for a receiving client.")
-    p_ho_claim.add_argument("handoff_id", nargs="?", default="", help="Optional handoff id (defaults to newest active).")
-    p_ho_claim.add_argument("--client", default="", help="Receiving client name.")
-    p_ho_claim.add_argument("--markdown", action="store_true", help="Print only the Markdown briefing.")
-    p_ho_done = ho_sub.add_parser("complete", help="Mark a handoff pack as completed.")
-    p_ho_done.add_argument("handoff_id", help="Handoff id.")
-    p_ho_del = ho_sub.add_parser("delete", help="Delete a handoff pack.")
-    p_ho_del.add_argument("handoff_id", help="Handoff id.")
-
     sub.add_parser("version", help="Print the installed Unified Memory version and runtime location.")
     p_upg = sub.add_parser("upgrade", help="Check for or apply verified standalone CLI upgrades from GitHub Releases.")
     p_upg.add_argument("--check", action="store_true", help="Only check for a newer release without modifying files.")
     p_upg.add_argument("--force", action="store_true", help="Reinstall even if the current version matches latest.")
 
+    if len(sys.argv) == 1:
+        print("UniMem\n\n"
+              "  umem web                 打开网页管理器\n"
+              "  umem list --limit 10     查看最近的记忆\n"
+              "  umem search \"部署\"       搜索记忆\n"
+              "  umem environment         查看环境编号和记忆库位置\n"
+              "  umem --help              查看全部命令")
+        return
     args = parser.parse_args()
 
-    if args.command in {"list", "search", "read", "write", "lint"}:
-        sys.path.insert(0, str(FRAMEWORK_ROOT / "mcp"))
-        from server import WorkspaceStore, compact_list_entry, compact_search_hit
+    if args.command == "web":
+        launch_web(args, parser)
+    elif args.command == "metadata":
+        from unimem_engine import WorkspaceStore
+        store = None
+        try:
+            store = WorkspaceStore(MEMORY_ROOT)
+            target = store._resolve_single_store(args.library)
+            changes = {k: getattr(args, k) == "on" for k in entry_fields.SWITCHES if getattr(args, k)}
+            if target.mode == "ro" and any(changes.get(k) for k in ("attribution", "terms")):
+                raise ValueError("只读库不可开启署名或检索词写入。")
+            if changes:
+                with target.write_lock():
+                    result = entry_fields.configure(target.root, **changes)
+            else:
+                result = entry_fields.settings(target.root)
+            print(json.dumps({"library": target.library_id, **result}, ensure_ascii=False, indent=2))
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        finally:
+            if store is not None:
+                store.shutdown()
+    elif args.command in {"list", "search", "read", "write", "lint"}:
+        from unimem_engine import WorkspaceStore, compact_list_entry, compact_search_hit
         started = time.monotonic()
         scheduler = async_sync.DetachedSyncScheduler() if args.command == "write" else None
         store = None
         try:
-            store = WorkspaceStore(MEMORY_ROOT, async_scheduler=scheduler)
+            store = WorkspaceStore(MEMORY_ROOT, async_scheduler=scheduler, audit_client="CLI")
             if args.command == "list":
                 result = store.list_entries(
                     library=args.library or "*",
                     layer=args.layer,
                     include_archived=args.archived,
+                    include_expired=args.include_expired,
                     sort=args.sort,
                     limit=args.limit,
                 )
                 if args.compact:
                     result = [compact_list_entry(item) for item in result]
             elif args.command == "search":
-                result = store.search(args.query, library=args.library or "*", layer=args.layer,
-                                      include_archived=args.archived, limit=args.limit)
+                result = store.search(
+                    args.query, library=args.library or "*", layer=args.layer,
+                    include_archived=args.archived, include_expired=args.include_expired, limit=args.limit,
+                )
                 if args.compact:
                     result = [compact_search_hit(item) for item in result]
             elif args.command == "lint":
@@ -3580,11 +3763,15 @@ def main():
                     args.description,
                     body,
                     library=args.library or "personal",
+                    scope=args.scope,
+                    expected_updated_at=args.expected_updated_at,
+                    aliases=args.aliases, keywords=args.keywords,
                     mode="append" if args.append else "replace",
                     section=args.section,
                     verified_at=args.verified_at,
                     valid_until=args.valid_until,
                 )
+                result["scope"] = "local" if result.get("environment_id") else "global"
         except (ValueError, OSError) as exc:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             _record_cli_audit(args.command, args, None, False, elapsed_ms, error=str(exc))
@@ -3592,10 +3779,25 @@ def main():
         finally:
             if store is not None:
                 store.shutdown()
-        output_text = json.dumps(result, ensure_ascii=False, indent=2)
+        output_text = json.dumps(entry_fields.public_result(result), ensure_ascii=False, indent=2)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         _record_cli_audit(args.command, args, result, True, elapsed_ms, output_text=output_text)
         print(output_text)
+    elif args.command == "environment":
+        try:
+            info = environment_scope.contract(MEMORY_ROOT)
+            info["source"] = environment_scope.identity_source()
+            if args.review:
+                from unimem_engine import MemoryStore
+                entries = MemoryStore(MEMORY_ROOT).collect_entries(include_archived=True)
+                info["review"] = [
+                    {"path": item["path"], "title": item["title"], "updated_at": item["updated_at"]}
+                    for item in entries if not item.get("environment_id")
+                    and environment_scope.has_local_hints(item["title"], item["description"], item["body"])
+                ]
+        except (ValueError, OSError) as exc:
+            parser.exit(1, f"{exc}\n")
+        print(json.dumps(info, ensure_ascii=False, indent=2))
     elif args.command == "init":
         print(json.dumps(initialize_library(target_root=args.path, shared=args.shared), ensure_ascii=False, indent=2))
     elif args.command == "rebuild-index":
@@ -3636,8 +3838,12 @@ def main():
             print(json.dumps(mount_remove(args.id), ensure_ascii=False, indent=2))
     elif args.command == "sync":
         if args.sync_cmd == "run":
-            res = sync_libraries(args.target, pull_only=args.pull_only, push_only=args.push_only)
+            try:
+                res = sync_libraries(args.target, pull_only=args.pull_only, push_only=args.push_only)
+            except (ValueError, OSError) as exc:
+                parser.exit(1, f"{exc}\n")
             print(json.dumps(res, ensure_ascii=False, indent=2))
+            parser.exit(sync_git.sync_exit_code(res["results"]))
         elif args.sync_cmd == "status":
             res = sync_libraries(args.target, status_only=True)
             print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -3663,6 +3869,8 @@ def main():
                     "version": cli_updater.current_version(),
                     "python_command": resolve_python_cmd(),
                     "capabilities": {
+                        "scope_version": SCOPE_CONTRACT_VERSION,
+                        "web": True,
                         "marker_block_injection": True,
                         "antigravity_plugin_bundle": True,
                         "unified_skills_hub": True,
@@ -3763,8 +3971,7 @@ def main():
         report["days"] = args.days
         print(json.dumps(report, ensure_ascii=False, indent=2))
     elif args.command == "l0":
-        sys.path.insert(0, str(FRAMEWORK_ROOT / "mcp"))
-        from server import MemoryStore
+        from unimem_engine import MemoryStore
         scheduler = async_sync.DetachedSyncScheduler() if args.l0_cmd == "approve" else None
         store = MemoryStore(MEMORY_ROOT, async_scheduler=scheduler)
         try:
@@ -3778,8 +3985,7 @@ def main():
             parser.exit(1, f"{exc}\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "upkeep":
-        sys.path.insert(0, str(FRAMEWORK_ROOT / "mcp"))
-        from server import WorkspaceStore
+        from unimem_engine import WorkspaceStore
         import upkeep
         scheduler = async_sync.DetachedSyncScheduler() if args.upkeep_cmd == "apply" else None
         ws = WorkspaceStore(MEMORY_ROOT, async_scheduler=scheduler)
@@ -3801,55 +4007,6 @@ def main():
             parser.exit(1, f"{exc}\n")
         finally:
             ws.shutdown()
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    elif args.command == "handoff":
-        sys.path.insert(0, str(FRAMEWORK_ROOT / "mcp"))
-        from server import MemoryStore
-        import handoff
-        store = MemoryStore(MEMORY_ROOT)
-        try:
-            if args.handoff_cmd == "create":
-                if args.summary is not None and args.summary_file is not None:
-                    raise ValueError("Pass either --summary or --summary-file, not both.")
-                if args.summary is None and args.summary_file is None:
-                    raise ValueError("Provide either --summary or --summary-file.")
-                if args.summary is not None:
-                    summary = args.summary
-                else:
-                    summary = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
-                result = handoff.create_handoff(
-                    store.root,
-                    title=args.title,
-                    summary=summary,
-                    next_steps=args.next_step,
-                    files=args.file,
-                    memory_refs=args.ref,
-                    source_client=args.from_client or "CLI",
-                    target_client=args.to_client,
-                    workspace=args.workspace,
-                    store=store,
-                )
-                if args.markdown:
-                    print(result["briefing"], end="")
-                    return
-            elif args.handoff_cmd == "list":
-                result = {"handoffs": handoff.list_handoffs(store.root, include_done=args.all)}
-            elif args.handoff_cmd == "read":
-                result = handoff.read_handoff(store.root, args.handoff_id, store=store)
-                if args.markdown:
-                    print(result["briefing"], end="")
-                    return
-            elif args.handoff_cmd == "claim":
-                result = handoff.claim_handoff(store.root, args.handoff_id, client=args.client or "CLI", store=store)
-                if args.markdown:
-                    print(result["briefing"], end="")
-                    return
-            elif args.handoff_cmd == "complete":
-                result = handoff.complete_handoff(store.root, args.handoff_id)
-            else:
-                result = handoff.delete_handoff(store.root, args.handoff_id)
-        except (ValueError, OSError) as exc:
-            parser.exit(1, f"{exc}\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "version":
         import cli_updater

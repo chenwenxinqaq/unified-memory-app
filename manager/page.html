@@ -7,8 +7,9 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
-<body class="$page_class">
-  <a class="skip" href="#detail-title">跳到内容区</a>
+<body data-library="$active_library" class="$page_class wb-aux">
+  <a class="skip" href="#$skip_target">跳到内容区</a>
+  <aside id="wb-rail" class="wb-rail" aria-label="工作台导航" data-summary-url="/?library=$active_library">$work_rail</aside>
 
   <header class="topbar">
     <div class="wrapper topbar-inner">
@@ -18,7 +19,7 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16l9 5 9-5M3 11.5l9 5 9-5M12 3L3 8l9 5 9-5z"/></svg>
           </span>
           <span class="brand-text">
-            <strong>Unified Hub</strong>
+            <strong>Unified Memory</strong>
           </span>
         </a>
         <nav class="mode-switch" aria-label="工作台模块切换">
@@ -27,62 +28,31 @@
         $library_nav
       </div>
       <div class="topbar-actions">
-        <button class="btn btn-ghost" id="cli-update-check" type="button" data-csrf="$update_csrf"
-                aria-haspopup="dialog" aria-controls="cli-update-dialog">检查更新</button>
         $topbar_cta
+        <details class="library-pop web-management">
+          <summary>更多 <span aria-hidden="true">⌄</span></summary>
+          <nav class="library-popover orders" aria-label="记忆库管理">
+            $web_navigation
+            <button data-update-trigger type="button" data-csrf="$update_csrf"
+                    aria-haspopup="dialog" aria-controls="cli-update-dialog">检查更新</button>
+          </nav>
+        </details>
       </div>
     </div>
   </header>
 
-  <dialog class="confirm-dialog" id="cli-update-dialog" aria-labelledby="cli-update-title">
-    <h2 id="cli-update-title">检查更新</h2>
-    <p class="confirm-dialog-desc" id="cli-update-result" role="status" aria-live="polite"></p>
-    <form method="dialog" class="confirm-dialog-actions">
-      <button class="btn btn-secondary" type="submit">关闭</button>
-      <button class="btn btn-primary" id="cli-update-install" type="button" hidden></button>
-    </form>
-  </dialog>
-
-  <section id="agent-connections" class="wrapper agents-section" aria-label="跨 Agent 统一接入控制">
-    $agent_panel
-  </section>
+  $web_dialog
 
   <main class="wrapper workspace">
     <aside class="sidebar" aria-label="检索与分类导航">
-      <search class="search-box">
-        <form class="search-form" action="/" method="get" aria-label="站内检索">
-          $search_hidden_fields
-          <label class="visually-hidden" for="filter-q">搜索关键字</label>
-          <div class="search-input-row">
-            <input id="filter-q" name="q" type="search" value="$q"
-                   autocorrect="off" autocapitalize="none" spellcheck="false"
-                   placeholder="$search_placeholder">
-            <button class="btn btn-secondary btn-compact" type="submit">搜索</button>
-            $clear_search
-          </div>
-        </form>
-      </search>
-
-      <nav class="filter-block" aria-label="分类筛选">
-        <div class="layer-pills">$layer_tabs</div>
-      </nav>
-
-      <nav class="filter-block" aria-label="状态与来源筛选">
-        <div class="$segment_class">$source_tabs</div>
-      </nav>
-
-      <div class="list-header">
-        <div class="list-header-left">
-          <span>$list_title</span>
-          <span class="count">$count 条</span>
-        </div>
-        $sort_controls
-      </div>
+      $list_feedback
+      $list_controls
       $unreadable
       $listing
     </aside>
 
     <section class="detail-pane">
+      $reading_back
       $feedback
       <div class="detail-header">
         <div class="detail-heading-wrap">
@@ -101,10 +71,15 @@
     </section>
   </main>
 
+  <section id="agent-connections" class="wrapper agents-section" aria-label="跨 Agent 统一接入控制">$agent_panel</section>
+
   <footer class="wrapper footer">
-    <span>记忆入口：<code>$index_path</code></span>
-    <span>统一技能库：<code>$skills_path</code></span>
-    <span>个人手记：<code>$folder</code></span>
+    <details class="local-paths">
+      <summary>本地路径</summary>
+      <div>记忆入口 <code>$index_path</code></div>
+      <div>统一技能库 <code>$skills_path</code></div>
+      <div>个人手记 <code>$folder</code></div>
+    </details>
   </footer>
   <aside class="sync-notices" id="sync-notices" aria-label="同步状态" aria-live="polite"></aside>
 </body>

@@ -12,14 +12,18 @@ entries, because an index line is written as a short human cue and is allowed to
 read differently from the entry's own summary.
 """
 
+from collections import Counter, defaultdict
 from datetime import date, datetime
+from math import ceil
 import re
 import time
 
 try:
     import secret_guard
+    from entry_metadata import is_date_expired
 except ImportError:  # pragma: no cover - package import fallback
     from . import secret_guard
+    from .entry_metadata import is_date_expired
 
 DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 FRONTMATTER_LEFTOVER_RE = re.compile(r"^---\s*$", re.MULTILINE)
@@ -46,7 +50,7 @@ def _finding(check, severity, ref, detail, hint):
     return {"check": check, "severity": severity, "ref": ref, "detail": detail, "hint": hint}
 
 
-def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS):
+def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_duplicates=True):
     """Return consolidation findings for one library's entries and index."""
     index = index or {}
     now = now or time.time()
@@ -94,17 +98,12 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS):
             ))
         verified_at = (entry.get("verified_at") or "").strip()
         valid_until = (entry.get("valid_until") or "").strip()
-        if valid_until and layer != "L4" and entry.get("status", "active") != "archived":
-            try:
-                until_date = date.fromisoformat(valid_until)
-            except ValueError:
-                until_date = None
-            if until_date is not None and until_date < today:
-                findings.append(_finding(
-                    "expired-entry", "warning", ref,
-                    f"条目有效期已过（valid_until: {valid_until}）",
-                    "重新核实后延长或清空有效期，或归档为历史记录",
-                ))
+        if layer != "L4" and entry.get("status", "active") != "archived" and is_date_expired(valid_until, today):
+            findings.append(_finding(
+                "expired-entry", "warning", ref,
+                f"条目有效期已过（valid_until: {valid_until}）",
+                "重新核实后延长或清空有效期，或归档为历史记录",
+            ))
         if layer in DATED_LAYERS and not (verified_at and DATE_RE.fullmatch(verified_at)) and not DATE_RE.search(body):
             findings.append(_finding(
                 "missing-date", "info", ref,
@@ -124,7 +123,8 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS):
                 "拆成几篇，或者整理成小节让 agent 只读需要的那节",
             ))
 
-    findings.extend(_duplicate_findings(entries))
+    if check_duplicates:
+        findings.extend(_duplicate_findings(entries))
     return findings
 
 
@@ -138,14 +138,25 @@ def find_duplicate_pairs(entries):
         tokens = topic_tokens(f"{entry.get('title', '')} {entry.get('description', '')}")
         if len(tokens) >= 4:
             profiles.append((entry, tokens))
-    for i in range(len(profiles)):
-        for j in range(i + 1, len(profiles)):
-            a_entry, a_tok = profiles[i]
-            b_entry, b_tok = profiles[j]
-            shared = len(a_tok & b_tok)
-            overlap = shared / min(len(a_tok), len(b_tok))
+    # Process shorter sets first. For size m, a match must share a token
+    # with any prefix of length m - ceil(threshold * m) + 1. Index rare
+    # tokens first to avoid testing every pair containing a common word.
+    frequencies = Counter(t for _, tokens in profiles for t in tokens)
+    postings = defaultdict(list)
+    for i in sorted(range(len(profiles)), key=lambda k: len(profiles[k][1])):
+        entry, tokens = profiles[i]
+        owner = entry.get("environment_id", "")
+        candidates = set()
+        for token in tokens:
+            candidates.update(postings.get((owner, token), ()))
+        for j in candidates:
+            other_tokens = profiles[j][1]
+            overlap = len(other_tokens & tokens) / len(other_tokens)
             if overlap >= DUPLICATE_OVERLAP:
-                pairs.append((a_entry, b_entry, overlap))
+                pairs.append((profiles[min(i, j)][0], profiles[max(i, j)][0], overlap))
+        prefix = len(tokens) - ceil(DUPLICATE_OVERLAP * len(tokens)) + 1
+        for token in sorted(tokens, key=lambda t: (frequencies[t], t))[:prefix]:
+            postings[owner, token].append(i)
     return sorted(pairs, key=lambda item: (item[0]["path"], item[1]["path"]))
 
 

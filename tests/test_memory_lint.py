@@ -1,7 +1,9 @@
 """Consolidation checks must find real mess and stay quiet about the rest."""
 
+from datetime import date, timedelta
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -189,17 +191,68 @@ class LintStoreTests(unittest.TestCase):
         self.assertEqual(read_exp["valid_until"], "2026-01-15")
         self.assertTrue(read_exp["expired"])
 
-        hits = self.store.search("临时发版令牌策略", limit=5)
+        # Default search & list exclude expired entries to prevent context pollution.
+        for query in ("临时发版令牌策略", "最近工作", ""):
+            with self.subTest(default_query=query):
+                default_hits = self.store.search(query, limit=50)
+                self.assertIn("projects/current-token-policy.md", [hit["path"] for hit in default_hits])
+                self.assertNotIn("projects/temp-token-policy.md", [hit["path"] for hit in default_hits])
+
+        # Explicit include_expired=True keeps historical expired entries discoverable and demoted.
+        hits = self.store.search("临时发版令牌策略", limit=5, include_expired=True)
         self.assertEqual(hits[0]["path"], "projects/current-token-policy.md")
         self.assertFalse(hits[0].get("expired"))
         self.assertEqual(hits[1]["path"], "projects/temp-token-policy.md")
         self.assertTrue(hits[1]["expired"])
 
-        recent = {hit["path"]: hit for hit in self.store.search("最近工作", limit=50)}
+        recent = {hit["path"]: hit for hit in self.store.search("最近工作", limit=50, include_expired=True)}
         self.assertEqual(recent["projects/temp-token-policy.md"]["valid_until"], "2026-01-15")
         self.assertTrue(recent["projects/temp-token-policy.md"]["expired"])
         self.assertGreater(recent["projects/current-token-policy.md"]["score"],
                            recent["projects/temp-token-policy.md"]["score"])
+
+        # Reading MEMORY.md surfaces expired_refs so agents do not treat expired index rows as active.
+        index_read = self.store.read_entry("MEMORY.md")
+        self.assertIn("projects/temp-token-policy.md", index_read.get("expired_refs", []))
+
+        # Archived L4 entries are excluded by default unless include_archived=True or layer="L4".
+        self.store.upsert_entry(
+            "L4",
+            "old-token-incident",
+            "历史临时发版令牌事故复盘",
+            "旧版临时发版令牌策略导致的事故归档。",
+            "历史复盘内容。",
+            verified_at="2026-01-01",
+        )
+        default_l4_check = [h["path"] for h in self.store.search("临时发版令牌", limit=10)]
+        self.assertNotIn("archive/old-token-incident.md", default_l4_check)
+        explicit_l4 = [h["path"] for h in self.store.search("临时发版令牌", limit=10, include_archived=True)]
+        self.assertIn("archive/old-token-incident.md", explicit_l4)
+        layer_l4 = [h["path"] for h in self.store.search("临时发版令牌", layer="L4", limit=10)]
+        self.assertIn("archive/old-token-incident.md", layer_l4)
+
+        # Stale (>30 days) L3 snapshots without valid_until are marked stale and excluded from SessionStart digest.
+        self.store.upsert_entry(
+            "L3",
+            "stale-release-snapshot",
+            "陈旧发版快照",
+            "很久未更新的发版进度快照。",
+            "旧状态。",
+            verified_at="2025-01-01",
+        )
+        stale_file = self.store.root / "projects/stale-release-snapshot.md"
+        stale_text = stale_file.read_text(encoding="utf-8")
+        stale_file.write_text(
+            re.sub(r'updated_at: "[^"]+"', 'updated_at: "2025-01-01T00:00:00+08:00"', stale_text),
+            encoding="utf-8",
+        )
+        stale_hits = self.store.search("陈旧发版快照", limit=5)
+        self.assertTrue(stale_hits and stale_hits[0].get("stale"))
+        self.assertTrue(self.store.read_entry("projects/stale-release-snapshot.md").get("stale"))
+        import cursor_hook
+        digest = "\n".join(cursor_hook.index_digest(self.store.root))
+        self.assertNotIn("stale-release-snapshot.md", digest)
+        self.assertIn("current-token-policy.md", digest)
 
         lint_res = self.store.lint()
         expired_findings = [f for f in lint_res["findings"] if f["check"] == "expired-entry"]
@@ -272,6 +325,38 @@ class LintStoreTests(unittest.TestCase):
         um_read = lib.read(um.name)
         self.assertEqual(um_read.verified_at, "2026-11-26")
         self.assertEqual(um_read.valid_until, "2099-01-01")
+
+    def test_startup_excludes_expired_entries_before_limits(self):
+        import cursor_hook
+
+        today = date.today()
+        yesterday = (today - timedelta(days=1)).isoformat()
+        for layer in ("L0", "L1", "L2", "L3"):
+            self.store.upsert_entry(
+                layer, f"expired-{layer.lower()}", f"Expired {layer}", "Former guidance",
+                "Historical text.", valid_until=yesterday,
+            )
+            self.store.upsert_entry(
+                layer, f"current-{layer.lower()}", f"Current {layer}", "Current guidance",
+                f"Historical example in the body\n\nvalid_until: {yesterday}", valid_until=today.isoformat(),
+            )
+        for idx in range(5):
+            self.store.upsert_entry(
+                "L0", f"former-rule-{idx}", f"Former rule {idx}", "Historical rule",
+                "Historical text.", valid_until=yesterday,
+            )
+        legacy = self.store.root / "preferences/expired-l2.md"
+        legacy.write_bytes(legacy.read_text().replace(f'"{yesterday}"', f"'{yesterday}'").replace("\n", "\r\n").encode())
+
+        startup = cursor_hook.handle("SessionStart", {"session_id": "expiry"}, self.store.root, client="codex")
+        context = startup["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(len(cursor_hook.index_digest(self.store.root, max_lines_per_layer=1)), 4)
+        for layer in ("L0", "L1", "L2", "L3"):
+            with self.subTest(layer=layer):
+                self.assertIn(f"Current {layer}", context)
+                self.assertNotIn(f"Expired {layer}", context)
+        self.assertNotIn("Former rule", context)
+        self.assertTrue(self.store.read_entry("preferences/expired-l2.md")["expired"])
 
 
 if __name__ == "__main__":

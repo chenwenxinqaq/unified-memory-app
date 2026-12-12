@@ -1,0 +1,17 @@
+[
+  "mcp/server.py",
+  "manager/manager.py",
+  "scripts/memoryctl.py",
+  "scripts/unimem_engine.py",
+  "scripts/memory_query.py",
+  "scripts/memory_entries.py",
+  "scripts/memory_library.py",
+  "scripts/library_actions.py",
+  "scripts/library_paths.py",
+  "scripts/cli_updater.py",
+  "scripts/environment_scope.py",
+  "scripts/entry_fields.py",
+  "scripts/entry_metadata.py",
+  "scripts/cursor_hook.py",
+  "scripts/antigravity_hook.py"
+]

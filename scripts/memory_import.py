@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import sqlite3
 
+import environment_scope
+import entry_fields
 from library_paths import _atomic_write_json, library_state_dir, lock_file, unlock_file
 
 
@@ -110,7 +112,9 @@ def strip_markdown_frontmatter(text):
         saw_key = True
         key, _, raw_val = line.partition(":")
         key = key.strip()
-        if key not in fields:
+        if key in entry_fields.KEYS:
+            entry_fields.decode_into(fields, key, raw_val.strip())
+        elif key not in fields:
             fields[key] = _unquote_yaml_scalar(raw_val)
     if not saw_key:
         return {}, normalized.strip()
@@ -236,6 +240,7 @@ def _collect_markdown(client, groups):
                         description=description,
                         fallback_title=fallback,
                     )
+                    candidate.update(entry_fields.preserved(meta))
                     candidate["source_detail"] = " ".join(relative.splitlines())
                     candidates.append(candidate)
             except (ValueError, OSError):
@@ -269,6 +274,9 @@ def _body_digest(body):
 
 def _candidate_digest(item):
     desc = item.get("description") or ""
+    extras = entry_fields.preserved(item)
+    if extras:
+        return _body_digest(json.dumps([item["title"], desc, item["body"], extras], ensure_ascii=False))
     if not desc:
         return _body_digest(item["body"])
     return _body_digest(f"{desc}\0{item['body']}")
@@ -290,24 +298,60 @@ def _refresh_kind(existing, candidate):
     return "update" if candidate["source_date"] > (seen or "") else ""
 
 
+def _visible(item, environment_id):
+    # Unbound drafts predate environment support and still need manual review.
+    return "environment_id" not in item or item["environment_id"] == environment_id
+
+
+def _source_record(directory, candidate, environment_id):
+    """Namespace source ids by capture environment without changing the public id format."""
+    legacy_id = candidate["id"]
+    client = legacy_id.split("-import-")[0]
+    digest = _body_digest(f"{environment_id}\0{legacy_id}")[:32]
+    scoped_id = f"{client}-import-{digest}"
+    candidate = dict(candidate, id=scoped_id, environment_id=environment_id)
+    for source_id in (scoped_id, legacy_id):
+        path = directory / (source_id + ".json")
+        if not path.is_file():
+            continue
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        if _visible(existing, environment_id):
+            if existing.get("environment_id") == environment_id:
+                # A manually approved legacy draft already owns its original slug.
+                candidate["id"] = source_id
+            return candidate, existing
+        if source_id == scoped_id:
+            raise ValueError("导入候选的环境编号与来源不一致，请先核对。")
+    return candidate, None
+
+
 def _save_candidates(root, client, candidates, warnings=()):
     added = updated = 0
     if candidates:
+        environment_id = environment_scope.current_environment_id()
         with review_lock(root, client):
             directory = inbox(root, client)
             for candidate in candidates:
-                dest = directory / (candidate["id"] + ".json")
-                if dest.is_file():
-                    existing = json.loads(dest.read_text(encoding="utf-8"))
+                candidate, existing = _source_record(directory, candidate, environment_id)
+                if existing is not None:
+                    # Never overwrite or implicitly claim an unreviewed pre-upgrade draft.
+                    if "environment_id" not in existing and not existing.get("approved"):
+                        continue
                     kind = _refresh_kind(existing, candidate)
                     if not kind:
                         continue
-                    if kind == "reopen":
-                        candidate = dict(candidate, previously_approved=existing["approved"])
+                    # Only an independently filed source owns a replaceable target.
+                    # Carry its original version across repeated scans until review.
+                    prior = existing.get("approved") or existing.get("previously_approved")
+                    if (existing.get("environment_id") == environment_id and prior
+                            and re.fullmatch(re.escape(candidate["id"]) + r"(?:-[0-9a-f]{12})?", Path(prior).stem)):
+                        candidate["previously_approved"] = prior
+                        if existing.get("target_revision"):
+                            candidate["target_revision"] = existing["target_revision"]
                     updated += 1
                 else:
                     added += 1
-                _atomic_write_json(dest, candidate)
+                _atomic_write_json(directory / (candidate["id"] + ".json"), candidate)
     return {"found": len(candidates), "added": added, "updated": updated, "warnings": list(dict.fromkeys(warnings))}
 
 
@@ -341,16 +385,17 @@ def unfiled_sources(client, root=None, home=None):
     changed since. Without a library root, every importable file is listed.
     """
     directory = inbox(Path(root), client) if root is not None else None
+    environment_id = environment_scope.current_environment_id() if directory is not None else None
     unfiled = []
     for base, paths in _markdown_groups(client, home):
         for path in sorted(paths):
             for candidate in _collect_markdown(client, [(base, [path])])[0]:
                 if directory is not None:
                     try:
-                        existing = json.loads((directory / (candidate["id"] + ".json")).read_text(encoding="utf-8"))
+                        _, existing = _source_record(directory, candidate, environment_id)
                     except (OSError, ValueError):
                         existing = {}
-                    if existing.get("approved") and not _refresh_kind(existing, candidate):
+                    if existing and existing.get("approved") and not _refresh_kind(existing, candidate):
                         continue
                 unfiled.append(str(path))
     return unfiled
@@ -379,15 +424,17 @@ def import_text(root, client, title, body, fallback_title=""):
         description=description,
         fallback_title=fallback_title.strip() or meta.get("name", ""),
     )
+    candidate.update(entry_fields.preserved(meta))
     return _save_candidates(root, client, [candidate])
 
 
 def pending(root, client):
     entries = []
+    environment_id = environment_scope.current_environment_id()
     for path in sorted(inbox(root, client).glob(f"{client}-import-*.json")):
         if IMPORT_ID.fullmatch(path.stem):
             item = json.loads(path.read_text(encoding="utf-8"))
-            if not item.get("approved"):
+            if not item.get("approved") and item.get("id") == path.stem and _visible(item, environment_id):
                 entries.append(item)
     return sorted(entries, key=lambda item: (item["source_date"], item["id"]), reverse=True)
 
@@ -400,8 +447,12 @@ def read_candidate(root, client, import_id):
     if not path.is_file():
         raise ValueError("找不到该导入条目。")
     item = json.loads(path.read_text(encoding="utf-8"))
+    if not _visible(item, environment_scope.current_environment_id()):
+        raise ValueError("找不到该导入条目。")
     if item.get("approved"):
         raise ValueError("此条记忆已归入记忆库。")
+    if item.get("id") != import_id:
+        raise ValueError("导入条目编号无效。")
     return item
 
 
@@ -409,7 +460,14 @@ def revision(item):
     return sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
 
 
-def mark_approved(root, client, item, topic):
+def mark_approved(root, client, item, topic, *, target_revision=""):
     """Keep a receipt so repeated imports reopen a reviewed source only after it changes."""
-    receipt = {"approved": topic, "source_date": item["source_date"], "body_sha256": _candidate_digest(item)}
+    if read_candidate(root, client, item["id"]) != item:
+        raise ValueError("导入原文已更新，请重新核对。")
+    receipt = {
+        "approved": topic, "source_date": item["source_date"], "body_sha256": _candidate_digest(item),
+        "environment_id": environment_scope.current_environment_id(),
+    }
+    if target_revision:
+        receipt["target_revision"] = target_revision
     _atomic_write_json(inbox(root, client) / (item["id"] + ".json"), receipt)

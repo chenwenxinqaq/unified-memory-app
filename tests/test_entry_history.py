@@ -30,6 +30,19 @@ class EntryHistoryTests(unittest.TestCase):
             body=body,
         )
 
+    def test_restoring_archived_note_preserves_status_even_after_deletion(self):
+        store = self.store
+        store.upsert_entry("L2", "note", "Note", "Archived", "Example", user_managed=True)
+        store.archive_entry("note", user_managed=True)
+        store.delete_entry("user-managed/note.md", user_managed=True)
+        versions = store.entry_history("note")["versions"]
+        archived = next(v["version"] for v in versions if 'status: "archived"' in
+                        store.restore_entry(v["version"], dry_run=True)["content"])
+        store.restore_entry(archived)
+        self.assertTrue(store.read_entry("user-managed/note.md")["archived"])
+        self.assertEqual(store.list_entries(), [])
+        self.assertEqual(len(store.list_entries(include_archived=True)), 1)
+
     def test_history_lists_versions_newest_first(self):
         self._write("第一版结论。")
         self._write("第二版结论。")

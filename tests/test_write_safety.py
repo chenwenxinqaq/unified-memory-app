@@ -13,6 +13,7 @@ sys.path.insert(0, str(CODE / "mcp"))
 sys.path.insert(0, str(CODE / "tests"))
 
 import server as mcp_server  # noqa: E402
+import unimem_engine as engine  # noqa: E402
 from test_search_resilience import _store  # noqa: E402
 
 LONG = "排查步骤与证据。" * 80
@@ -58,7 +59,7 @@ class WriteSafetyTests(unittest.TestCase):
 
     def test_writes_change_the_version_even_with_a_frozen_clock(self):
         for user_managed, path in ((False, "methods"), (True, "user-managed")):
-            with self.subTest(path=path), patch.object(mcp_server, "datetime", FrozenClock):
+            with self.subTest(path=path), patch.object(engine, "datetime", FrozenClock):
                 self._write("docker-cache", LONG, user_managed=user_managed)
                 read = self.store.read_entry(f"{path}/docker-cache.md")
                 updated = self._write(
@@ -73,7 +74,7 @@ class WriteSafetyTests(unittest.TestCase):
                 self.assertIn("另一会话的新结论", self.store.read_entry(f"{path}/docker-cache.md")["content"])
 
     def test_layer_move_compares_the_source_and_keeps_the_replaced_version(self):
-        with patch.object(mcp_server, "datetime", FrozenClock):
+        with patch.object(engine, "datetime", FrozenClock):
             first = self._write("docker-cache", LONG)
             fresh = self._write("docker-cache", "# Docker 构建缓存排查\n\n" + LONG + "最新结论。")
             with self.assertRaisesRegex(ValueError, "Entry changed since you read it"):

@@ -10,8 +10,11 @@ const {
   REPO_URL,
   consumeUpdateResult,
   createUpdateController,
+  postUpgradeNotice,
+  postUpgradeState,
   pruneOldUpdateDirs,
   readJsonSafe,
+  verifyScopeRuntime,
   writeJsonAtomic,
 } = require('./updater.cjs');
 
@@ -120,6 +123,15 @@ async function triggerInstallFromUi() {
   const state = ctrl.getState();
   if (state.status !== 'ready') return state;
   try {
+    // The installer starts an external helper and enforces a shutdown timeout.
+    // Refuse to start it until the user has explicitly saved or discarded edits.
+    if (win && await win.webContents.executeJavaScript('window.__umemUi?.hasDraft?.()')) {
+      await messageBox({
+        type: 'info', message: '还有未保存的记忆',
+        detail: '请先保存或取消编辑，再安装更新。', buttons: ['继续编辑']
+      });
+      return ctrl.getState();
+    }
     ctrl.beginInstall({ oldPid: process.pid, backendPid: backend?.pid || '' });
     quitting = true;
     try { backend?.stdin.end(); } catch {}
@@ -265,11 +277,13 @@ function scheduleUpdateChecks() {
   setInterval(run, UPDATE_CHECK_POLL_MS);
 }
 
-function runPostUpgradeSync() {
+function runPostUpgradeSync(current, previous) {
+  const ctrl = ensureUpdater();
+  const warn = () => ctrl.setNotice(postUpgradeNotice(current, previous, 'error'));
   try {
     const { framework, python } = backendSettings();
     const script = path.join(framework, 'scripts', 'memoryctl.py');
-    if (!fs.existsSync(script)) return;
+    if (!fs.existsSync(script)) return warn();
     execFile(python, ['-B', script, 'doctor', '--fix', '--json'], {
       cwd: framework,
       timeout: 30000,
@@ -278,8 +292,22 @@ function runPostUpgradeSync() {
         ...(app.isPackaged ? { UNIFIED_MEMORY_GIT_HOME: path.join(process.resourcesPath, 'git') } : {}),
         PYTHONDONTWRITEBYTECODE: '1',
       },
-    }, () => {});
-  } catch {}
+    }, (error, stdout) => {
+      if (error) return warn();
+      try {
+        const report = JSON.parse(stdout);
+        if (!report.ok || report.findings.some(f => f.area === 'launcher' || f.area.startsWith('agent:'))) {
+          return warn();
+        }
+        // Respect dismissal during verification, but always report a failure.
+        if (ctrl.getState().notice) ctrl.setNotice(postUpgradeNotice(current, previous, 'verified'));
+      } catch {
+        warn();
+      }
+    });
+  } catch {
+    warn();
+  }
 }
 
 function handlePostUpdateStartup() {
@@ -288,36 +316,14 @@ function handlePostUpdateStartup() {
   const prefs = readPrefs();
   const previous = typeof prefs.lastInstalledVersion === 'string' ? prefs.lastInstalledVersion : '';
   const result = consumeUpdateResult(updateResultFile());
-  let shouldSync = false;
-  if (result && typeof result === 'object') {
-    if (result.status === 'updated') {
-      ctrl.setNotice({
-        kind: 'success',
-        message: result.message || `已更新至 Unified Memory ${current}`,
-        detail: '已自动刷新本机启动器并同步已接入客户端规则，记忆库完整保留。',
-      });
-      shouldSync = true;
-    } else if (result.status === 'rolled_back' || result.status === 'failed') {
-      ctrl.setNotice({
-        kind: 'error',
-        message: result.status === 'rolled_back' ? '上次更新失败，已自动回滚到旧版本' : '上次更新未完成',
-        detail: result.message || '请查看更新日志或前往 GitHub 发布页手动更新。',
-      });
-    }
-  } else if (app.isPackaged && previous && previous !== current) {
-    shouldSync = true;
-    ctrl.setNotice({
-      kind: 'success',
-      message: `已更新至 Unified Memory ${current}`,
-      detail: '检测到版本变更，已自动刷新启动器并同步客户端规则。',
-    });
-  }
+  const { check, from, notice } = postUpgradeState(current, app.isPackaged ? previous : '', result);
+  if (notice) ctrl.setNotice(notice);
   if (app.isPackaged && previous !== current) {
     writePrefs({ lastInstalledVersion: current });
   }
-  if (shouldSync) {
+  if (check) {
     pruneOldUpdateDirs(updateCacheRoot(), '');
-    runPostUpgradeSync();
+    runPostUpgradeSync(current, from);
   }
 }
 
@@ -363,8 +369,8 @@ function backendSettings() {
   // Developers and existing CLI installs can point both entry points at the same checkout.
   const file = path.join(app.getPath('userData'), 'backend.json');
   const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const framework = config.framework || (app.isPackaged
-    ? path.join(process.resourcesPath, 'framework') : path.resolve(__dirname, '..'));
+  const framework = path.resolve(config.framework || (app.isPackaged
+    ? path.join(process.resourcesPath, 'framework') : path.resolve(__dirname, '..')));
   const python = config.python || [
     path.join(process.resourcesPath, 'umem-python'),
     '/opt/homebrew/bin/python3', '/usr/local/bin/python3',
@@ -372,6 +378,7 @@ function backendSettings() {
   ].find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
   if (!python || !fs.existsSync(path.join(framework, 'manager', 'desktop.html')))
     throw new Error('未找到桌面后端或可用的 Python 3.9+。请检查程序安装。');
+  verifyScopeRuntime(framework);
   return { framework, python };
 }
 
@@ -409,10 +416,13 @@ function startBackend() {
 }
 
 function createWindow() {
-  const background = () => nativeTheme.shouldUseDarkColors ? '#181818' : '#ffffff';
+  const background = () => nativeTheme.shouldUseDarkColors ? '#141416' : '#ffffff';
+  const macChrome = process.platform === 'darwin'
+    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } }
+    : {};
   win = new BrowserWindow({
     title: 'Unified Memory', width: 1140, height: 790, minWidth: 730, minHeight: 505,
-    backgroundColor: background(), show: false,
+    backgroundColor: background(), show: false, ...macChrome,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true,
@@ -425,6 +435,21 @@ function createWindow() {
   const allowed = address => { try { return new URL(address).origin === origin; } catch { return false; } };
   wc.on('will-navigate', (event, address) => { if (!allowed(address)) event.preventDefault(); });
   wc.on('will-redirect', (event, address) => { if (!allowed(address)) event.preventDefault(); });
+  wc.on('will-prevent-unload', event => {
+    // A tray quit can arrive after macOS hid the window. Keep both the
+    // confirmation and the draft visible if the user chooses to stay.
+    if (!win.isVisible() || win.isMinimized()) showWindow();
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      message: '离开会丢失未保存的修改',
+      buttons: ['继续编辑', '放弃修改并离开'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    // Electron overrides a renderer's beforeunload veto only on preventDefault.
+    if (choice === 1) event.preventDefault();
+    else quitting = false;
+  });
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.once('ready-to-show', () => { if (!openedAtLogin) win?.show(); });
   const updateBackground = () => win.setBackgroundColor(background());
@@ -462,7 +487,10 @@ function installMenu() {
     { label: '工作空间', submenu: [
       { label: '快速跳转与搜索', accelerator: 'CmdOrCtrl+K', click: () =>
         win?.webContents.executeJavaScript("window.__openQuickPalette?.()").catch(() => {}) },
-      { label: '新建记忆', accelerator: 'CmdOrCtrl+N', click: () => showWindow('/?view=new#detail-title') },
+      { label: '新建记忆', accelerator: 'CmdOrCtrl+N', click: () => {
+        showWindow();
+        win?.webContents.executeJavaScript('window.__umemUi?.newMemory?.()').catch(() => {});
+      } },
       { label: '搜索记忆或技能', accelerator: 'CmdOrCtrl+F', click: () =>
         win?.webContents.executeJavaScript("document.getElementById('filter-q')?.focus()").catch(() => {}) },
       { label: '后退', accelerator: 'CmdOrCtrl+[', click: () => go(-1) },
@@ -481,7 +509,9 @@ function installMenu() {
 function showWindow(route) {
   if (!win) return createWindow().then(() => win?.show());
   if (win.isMinimized()) win.restore();
-  if (route) win.loadURL(origin + route);
+  if (route) win.loadURL(origin + route).catch(error => {
+    if (error.code !== 'ERR_ABORTED') console.error('Navigation failed', error.code);
+  });
   win.show();
   win.focus();
 }
@@ -499,7 +529,7 @@ function installTray() {
   tray = new Tray(image);
   tray.setToolTip('Unified Memory');
   const rebuild = () => tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开 Unified Memory', click: () => showWindow('/') },
+    { label: '打开 Unified Memory', click: () => showWindow() },
     { label: '读写动态', click: () => showWindow('/?view=activity') },
     { label: '共享与同步', click: () => showWindow('/?view=sync_hub') },
     { type: 'separator' },
@@ -511,7 +541,7 @@ function installTray() {
   ]));
   rebuildTrayMenu = rebuild;
   rebuild();
-  tray.on('click', () => showWindow('/'));
+  tray.on('click', () => showWindow());
 }
 
 async function askLoginItemOnce() {
@@ -565,7 +595,11 @@ if (!app.requestSingleInstanceLock()) {
     dialog.showErrorBox('无法打开 Unified Memory', String(error.message));
     app.quit();
   });
-  app.on('before-quit', () => { quitting = true; backend?.stdin.end(); });
-  app.on('will-quit', () => { if (backend && backend.exitCode === null) backend.kill(); });
+  // A dirty editor can cancel quitting. Keep its backend alive until confirmed.
+  app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => {
+    backend?.stdin.end();
+    if (backend && backend.exitCode === null) backend.kill();
+  });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }

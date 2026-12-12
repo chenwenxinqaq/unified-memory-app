@@ -158,7 +158,10 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
                     updated = response.read().decode()
                 self.assertIn("自动记忆 Hooks 已关闭", updated)
                 self.assertNotIn("自动读写 Hooks", updated)
-                self.assertIn('value="skill-only" selected', updated)
+                self.assertRegex(
+                    updated,
+                    r'name="activation_mode" value="skill-only"[\s\S]*?aria-pressed="true"',
+                )
                 self.assertIn("请重启客户端或打开新会话", updated)
                 self.assertEqual(self.cli("activation")["mode"], "skill-only")
                 self.assertIn("仅 skill 模式", self.instructions.read_text())

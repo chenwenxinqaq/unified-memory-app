@@ -1,0 +1,137 @@
+/* Design tokens (light/dark, semantic, L0-L4) and base typography reset. */
+@layer base, components;
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ffffff, #141416);
+    --rail: light-dark(#f6f6f8, #19191d);
+    --surface: light-dark(#ffffff, #1e1e23);
+    --surface-subtle: light-dark(#f5f5f7, #25252b);
+    --surface-hover: light-dark(#eaeaf0, #2f2f37);
+    --panel: var(--surface);
+    --text: light-dark(#17171a, #f2f2f6);
+    --text-strong: var(--text);
+    --text-secondary: light-dark(#62626c, #9a9aa6);
+    --muted: var(--text-secondary);
+    --text-muted: var(--text-secondary);
+    --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
+    --line-strong: light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.17));
+
+    --primary: light-dark(#0066cc, #4da3ff);
+    --primary-hover: light-dark(#0051a8, #78b9ff);
+    --primary-soft: light-dark(rgba(0, 102, 204, 0.09), rgba(77, 163, 255, 0.15));
+    --primary-border: light-dark(rgba(0, 102, 204, 0.24), rgba(77, 163, 255, 0.30));
+    --on-primary: light-dark(#ffffff, #001429);
+    --focus: var(--primary);
+    --link: var(--primary);
+
+    /* Restrained semantic colors */
+    --success-fg: light-dark(#157a3e, #4ade80);
+    --success-bg: light-dark(rgba(21, 122, 62, 0.09), rgba(74, 222, 128, 0.14));
+    --success-bd: light-dark(rgba(21, 122, 62, 0.22), rgba(74, 222, 128, 0.28));
+
+    --warn-fg: light-dark(#9a5804, #fbbf24);
+    --warn-bg: light-dark(rgba(217, 119, 6, 0.10), rgba(251, 191, 36, 0.14));
+    --warn-bd: light-dark(rgba(217, 119, 6, 0.25), rgba(251, 191, 36, 0.28));
+
+    --danger-fg: light-dark(#c62828, #f87171);
+    --danger-bg: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.14));
+    --danger-bd: light-dark(rgba(220, 38, 38, 0.24), rgba(248, 113, 113, 0.30));
+    --danger-solid: light-dark(#d32f2f, #ef4444);
+    --danger-solid-hover: light-dark(#b71c1c, #dc2626);
+
+    /* Distinct L0-L4 semantic layer tints */
+    --l0-fg: var(--danger-fg);
+    --l0-bg: var(--danger-bg);
+    --l0-bd: var(--danger-bd);
+
+    --l1-fg: var(--primary);
+    --l1-bg: var(--primary-soft);
+    --l1-bd: var(--primary-border);
+
+    --l2-fg: light-dark(#6d28d9, #c084fc);
+    --l2-bg: light-dark(rgba(109, 40, 217, 0.08), rgba(192, 132, 252, 0.14));
+    --l2-bd: light-dark(rgba(109, 40, 217, 0.20), rgba(192, 132, 252, 0.26));
+
+    --l3-fg: light-dark(#0f766e, #2dd4bf);
+    --l3-bg: light-dark(rgba(15, 118, 110, 0.09), rgba(45, 212, 191, 0.13));
+    --l3-bd: light-dark(rgba(15, 118, 110, 0.22), rgba(45, 212, 191, 0.26));
+
+    --l4-fg: var(--text-secondary);
+    --l4-bg: var(--surface-subtle);
+    --l4-bd: var(--line);
+
+    --shadow-xs: light-dark(0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35));
+    --shadow-sm: light-dark(0 1px 3px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(0, 0, 0, 0.40));
+    --shadow-md: light-dark(0 10px 28px -6px rgba(0, 0, 0, 0.12), 0 12px 32px -6px rgba(0, 0, 0, 0.60));
+    --shadow-lg: light-dark(0 24px 56px -12px rgba(0, 0, 0, 0.22), 0 28px 64px -12px rgba(0, 0, 0, 0.72));
+
+    --toolbar-height: 52px;
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-xl: 24px;
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    font-weight: 400;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; color: var(--text); background: var(--bg); }
+  :where(h1, h2, h3, h4, p) { margin-block: 0; }
+  h1 {
+    font-size: 26px;
+    font-weight: 700;
+    color: var(--text);
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+  }
+  h2 {
+    font-size: 18px;
+    font-weight: 650;
+    color: var(--text);
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+  }
+  :where(h3, h4) {
+    font-size: 15.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+  p, li, td, th, label, input, select, textarea, button {
+    font-size: 14px;
+    font-weight: 400;
+  }
+  a { color: var(--text); text-decoration: none; transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease; }
+  a:hover { color: var(--primary); text-decoration: none; }
+
+  #feedback,
+  .prose :is(h2, h3, h4) {
+    scroll-margin-top: 84px;
+  }
+  /* The heading follows the app bar, return link and wrapping metadata.
+     Fragment navigation must leave the context above it in view. */
+  #detail-title { scroll-margin-block-start: 15rem; }
+  #detail-title[tabindex="-1"]:focus {
+    outline: none;
+  }
+
+  :where(a, input, select, textarea, button, summary):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  code, pre {
+    font-family: var(--mono);
+  }
+}

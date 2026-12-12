@@ -1,11 +1,13 @@
 """Tests for Sleep-time Upkeep / Morning Note generation, application, and dismissal."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -17,6 +19,7 @@ sys.path.insert(0, str(CODE / "manager"))
 import server as mcp_server  # noqa: E402
 import upkeep  # noqa: E402
 from manager import Library, render_upkeep_panel  # noqa: E402
+from ui.review_actions import render_suggestion_card  # noqa: E402
 
 
 class UpkeepTests(unittest.TestCase):
@@ -71,6 +74,112 @@ class UpkeepTests(unittest.TestCase):
             "UNIFIED_MEMORY_ROOT": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
+
+    def _pair(self):
+        for slug in ("first", "second"):
+            self.store.upsert_entry("L1", slug, "Build workflow " + slug, "Order verify deploy cache",
+                                    "Original unchanged sentence.\n" + slug)
+
+    def test_summary_cache_and_lazy_diff_preserve_original_lines(self):
+        self._pair()
+        with mock.patch.object(upkeep.memory_lint, "find_duplicate_pairs",
+                               wraps=upkeep.memory_lint.find_duplicate_pairs) as pairs, mock.patch.object(
+                                   upkeep, "_unified_diff", wraps=upkeep._unified_diff) as diff:
+            for _ in range(10):
+                item, = upkeep.suggestion_summaries(self.store)
+                self.assertNotIn("diff", item)
+            self.assertEqual(pairs.call_count, 1)
+            diff.assert_not_called()
+            html = render_suggestion_card("tok", "primary", self.library, item["id"])
+            self.assertEqual(diff.call_count, 1)
+            self.assertEqual(pairs.call_count, 1)
+            self.assertIn("保留篇", html)
+            self.assertIn("将归档到 L4 的来源篇", html)
+            self.assertIn('class="diff-line diff-ctx"> Original unchanged sentence.', html)
+            for slug in ("first", "second"):
+                self.assertIn("topic=methods%2F" + slug + ".md", html)
+            upkeep.dismiss_reviewed(self.store, item["id"], expected_fingerprint=item["fingerprint"])
+            self.assertEqual(upkeep.suggestion_summaries(self.store), [])
+            with self.assertRaises(ValueError):
+                upkeep.apply_suggestion(self.store, item["id"], expected_fingerprint=item["fingerprint"])
+
+    def test_unchanged_index_cannot_hide_a_changed_selected_file(self):
+        self._pair()
+        item, = upkeep.suggestion_summaries(self.store)
+        path = self.root / item["secondary_path"]
+        path.write_text(path.read_text() + "\nexternal edit\n")
+        with self.assertRaises(ValueError):
+            upkeep.suggestion_detail(self.store, item["id"])
+        changed, = upkeep.suggestion_summaries(self.store)
+        self.assertNotEqual(item["fingerprint"], changed["fingerprint"])
+
+    def test_recheck_same_second_edit_after_preflight_under_real_write_lock(self):
+        self._pair()
+        item, = upkeep.suggestion_summaries(self.store)
+        source = self.root / item["secondary_path"]
+        original = source.read_bytes()
+        lock = self.store.write_lock
+
+        @contextmanager
+        def concurrent_edit():
+            with lock():
+                source.write_bytes(original + b"\nOther writer\n")
+                yield
+        with mock.patch.object(self.store, "write_lock", concurrent_edit):
+            with self.assertRaises(ValueError):
+                upkeep.apply_suggestion(self.store, item["id"], expected_fingerprint=item["fingerprint"])
+        self.assertIn("Other writer", source.read_text())
+        self.assertFalse(list((self.root / "archive").glob("*.md")))
+
+    def test_rebuild_uses_bound_root_and_rechecks_index_contents(self):
+        self.store.upsert_entry("L1", "orphan", "Original", "Summary", "Body")
+        index = self.root / "MEMORY.md"
+        index.write_text("# M\n\n## L0 操作约束\n\n## L1 可复用方法\n")
+        item, = upkeep.suggestion_summaries(self.store)
+        index.write_text(index.read_text().replace("# M", "# U"))
+        with self.assertRaises(ValueError):
+            upkeep.apply_suggestion(self.store, item["id"], expected_fingerprint=item["fingerprint"])
+        fresh, = upkeep.suggestion_summaries(self.store)
+        result = upkeep.apply_suggestion(self.store, fresh["id"], expected_fingerprint=fresh["fingerprint"])
+        self.assertEqual(result["indexed_topics"], 1)
+        records = [e for e in upkeep.audit_log.read_events() if e.get("tool") == "upkeep"]
+        self.assertEqual([e["suggestion_id"] for e in records], [fresh["id"]])
+        self.assertIn("methods/orphan.md", index.read_text())
+        self.assertIn("# U", index.read_text())
+
+    def test_read_counts_do_not_mix_libraries_or_environments(self):
+        current = upkeep.environment_scope.current_environment_id()
+        path = "methods/guide.md"
+        event = dict(source="mcp", client="Codex", tool="memory_read", ok=True, t=time.time(),
+                     environment_id=current, library="personal", ref=path, refs=[path, "team:" + path])
+        events = [event, {**event, "environment_id": "elsewhere"},
+                  {**event, "source": "cli"}, {**event, "client": "unknown"}, {**event, "ok": False},
+                  {**event, "library": "team", "refs": []}]
+        with mock.patch.object(upkeep.audit_log, "read_events", return_value=events):
+            self.assertEqual(upkeep._recent_read_counts(library_id="personal"), {path: 1})
+            self.assertEqual(upkeep._recent_read_counts(library_id="team"), {path: 2})
+
+    def test_daily_report_distinguishes_proposals_from_upkeep(self):
+        def panel():
+            return render_upkeep_panel("tok", "primary", self.library)
+
+        self.assertIn("暂无整理建议", panel())
+        self.assertNotIn("L0 待审批", panel())
+        self._pair()
+        self.assertIn("1 条整理建议", panel())
+        self.assertNotIn("L0 待审批", panel())
+        self.store.upsert_entry("L0", "policy", "Policy", "Policy", "Rule", require_l0_approval=True)
+        self.assertIn("1 条整理建议", panel())
+        pending = 'href="/?library=primary&amp;lens=attention">另有 1 条 L0 待审批</a>'
+        self.assertIn(pending, panel())
+        item, = upkeep.suggestion_summaries(self.store)
+        upkeep.dismiss_reviewed(self.store, item["id"], expected_fingerprint=item["fingerprint"])
+        self.assertIn("暂无整理建议", panel())
+        self.assertNotIn("记忆整理日报", panel())
+        self.assertIn(pending, panel())
+        self.assertNotIn("整洁", panel())
+        with mock.patch.object(self.store, "list_l0_proposals", side_effect=OSError("unavailable")):
+            self.assertIn("检查未完成", panel())
 
     def test_duplicate_merge_stale_archive_and_oversized_trim_apply_cleanly(self):
         # 1. Duplicate pair on the same topic

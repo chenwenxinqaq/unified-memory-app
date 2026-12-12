@@ -9,16 +9,15 @@ from urllib.parse import unquote, urlencode, urlsplit
 
 APP = Path(__file__).resolve().parent
 ROOT_DIR = APP.parent
-if str(ROOT_DIR / "mcp") not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR / "mcp"))
 if str(ROOT_DIR / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
-import server as mcp_server  # noqa: E402
+import unimem_engine as engine  # noqa: E402
 
 INLINE_TOKEN_RE = re.compile(
     r"(`[^`]+`)|(\*\*[^*]+\*\*)|(\[(.+?)\]\(([^)\s]+)\))"
 )
+HEADING_RE = re.compile(r"^(#{1,4}) (.*)$")
 ORDERED_ITEM_RE = re.compile(r"^\s*\d+\.\s+(.+)$")
 UNORDERED_ITEM_RE = re.compile(r"^\s*[-*+]\s+(.+)$")
 TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
@@ -98,18 +97,23 @@ def _resolve_internal_md_url(ref_text, base_rel_dir, root, topics, link_params):
                     "skill": sk_folder,
                     "doc": "" if sub_doc == "SKILL.md" else sub_doc,
                 }
+                if link_params.get("tab") == "skills":
+                    for field in ("q", "cat", "sk_state"):
+                        sk_params[field] = link_params.get(field, "")
                 return query(**sk_params) + "#detail-title", f"打开技能文档 {sk_folder}/{sub_doc}"
         if resolved.is_relative_to(root_resolved):
             rel_posix = resolved.relative_to(root_resolved).as_posix()
-            if rel_posix == "MEMORY.md":
-                return query(library=link_params["library"], view="index") + "#detail-title", "打开 MEMORY.md"
-            if rel_posix in topics:
+            if link_params.get("tab") == "skills":
+                mem_params = {"library": link_params["library"]}
+            else:
                 mem_params = {k: v for k, v in link_params.items() if k != "tab"}
+            if rel_posix == "MEMORY.md":
+                return query(**mem_params, view="index") + "#detail-title", "打开 MEMORY.md"
+            if rel_posix in topics:
                 topic_obj = topics[rel_posix]
                 tip = f"打开 {topic_obj.title}" if getattr(topic_obj, "title", "") else f"打开 {rel_posix}"
                 return query(**mem_params, topic=rel_posix) + "#detail-title", tip
             if rel_posix.startswith("user-managed/") and len(Path(rel_posix).parts) == 2:
-                mem_params = {k: v for k, v in link_params.items() if k != "tab"}
                 return query(**mem_params, entry=Path(rel_posix).stem) + "#detail-title", f"打开手记 {rel_posix}"
     return "", ""
 
@@ -132,7 +136,7 @@ def split_table_row(line):
 
 def render_markdown_html(md_text, rel_doc_path, root, topics, link_params, skip_h1="", include_toc=True):
     """Render safe structured HTML from Markdown (headings, TOC, lists, tables, code blocks)."""
-    _, body = mcp_server.parse_frontmatter(md_text)
+    _, body = engine.parse_frontmatter(md_text)
     base_dir = Path(rel_doc_path).parent
     lines = body.splitlines()
     blocks = []
@@ -167,23 +171,23 @@ def render_markdown_html(md_text, rel_doc_path, root, topics, link_params, skip_
             )
             continue
 
-        if stripped.startswith("#"):
-            hashes = len(stripped) - len(stripped.lstrip("#"))
-            if 1 <= hashes <= 4 and stripped[hashes : hashes + 1] == " ":
-                htext = stripped[hashes + 1 :].strip()
-                if hashes == 1 and not skipped_first_h1 and skip_h1 and htext == skip_h1:
-                    skipped_first_h1 = True
-                    idx += 1
-                    continue
-                tag = f"h{min(max(hashes, 2), 4)}"
-                sec_id = f"sec-{len(headings) + 1}"
-                if tag in ("h2", "h3"):
-                    headings.append((tag, sec_id, htext))
-                    blocks.append(f'<{tag} id="{sec_id}">{format_inline_md(htext, base_dir, root, topics, link_params)}</{tag}>')
-                else:
-                    blocks.append(f"<{tag}>{format_inline_md(htext, base_dir, root, topics, link_params)}</{tag}>")
+        heading = HEADING_RE.match(stripped)
+        if heading:
+            hashes = len(heading.group(1))
+            htext = heading.group(2).strip()
+            if hashes == 1 and not skipped_first_h1 and skip_h1 and htext == skip_h1:
+                skipped_first_h1 = True
                 idx += 1
                 continue
+            tag = f"h{min(max(hashes, 2), 4)}"
+            sec_id = f"sec-{len(headings) + 1}"
+            if tag in ("h2", "h3"):
+                headings.append((tag, sec_id, htext))
+                blocks.append(f'<{tag} id="{sec_id}">{format_inline_md(htext, base_dir, root, topics, link_params)}</{tag}>')
+            else:
+                blocks.append(f"<{tag}>{format_inline_md(htext, base_dir, root, topics, link_params)}</{tag}>")
+            idx += 1
+            continue
 
         if "|" in stripped and idx + 1 < len(lines) and TABLE_SEP_RE.match(lines[idx + 1]):
             headers = split_table_row(lines[idx])
@@ -242,7 +246,8 @@ def render_markdown_html(md_text, rel_doc_path, root, topics, link_params, skip_
             s = cur.strip()
             if (
                 not s
-                or s.startswith(("```", "#", ">"))
+                or s.startswith(("```", ">"))
+                or HEADING_RE.match(s)
                 or UNORDERED_ITEM_RE.match(cur)
                 or ORDERED_ITEM_RE.match(cur)
                 or ("|" in s and idx + 1 < len(lines) and TABLE_SEP_RE.match(lines[idx + 1]))

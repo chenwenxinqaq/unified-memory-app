@@ -1,0 +1,722 @@
+[
+  {
+    "kind": "positive",
+    "id": 32,
+    "query": "松塔浏览器插件断网后能听单词读音吗，短语例句还能看吗？",
+    "answer": "截至 2026-11-12，支持本地发音，短语例句仍需联网。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "羽毛球双打发球时队友站哪边？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 74,
+    "query": "琥珀工具箱里 Python 报 ModuleNotFoundError，怎么核实正在用的解释器和装的包？",
+    "answer": "先打印 sys.executable 查看解释器路径，再用同一解释器运行 python -m pip show。"
+  },
+  {
+    "kind": "positive",
+    "id": 61,
+    "query": "跟我模拟英文面试时，什么时候纠音比较好，一轮先改几处？",
+    "answer": "等整段回答说完，每轮先纠正一个最影响理解的问题。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "海豚睡觉的时候怎么呼吸？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 70,
+    "query": "松林读书会群里的合照想放到公开回顾里，要先问过哪些人？",
+    "answer": "先逐一征得所有出镜者同意。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "杭州西湖十景都有哪些？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 51,
+    "query": "白帆首批开通了哪几家店，老城店还得等什么？",
+    "answer": "河畔店和北街店已上线，老城店等收银台改造完成。"
+  },
+  {
+    "kind": "missing",
+    "id": 15,
+    "query": "周三晚上的生产发布窗口具体几点开始几点结束？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 58,
+    "query": "订单详情打开超过两秒，查 PostgreSQL 时要看哪个行数指标，索引还要查什么？",
+    "answer": "用 EXPLAIN ANALYZE 看实际扫描行数，再检查联合索引的列顺序。"
+  },
+  {
+    "kind": "positive",
+    "id": 37,
+    "query": "在展会给客户操作样机，能登我平时上班用的账号吗？",
+    "answer": "不能，只能使用体验账号。"
+  },
+  {
+    "kind": "missing",
+    "id": 3,
+    "query": "Harbor 新集群的镜像推送地址具体是什么？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "国际象棋里的兵走到底线后能变成什么？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "怎么区分篆书和隶书？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "故宫的午门为什么叫这个名字？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 62,
+    "query": "山雀相册搬到新盘的原片是哪几年的，2024 年那批搬了吗？",
+    "answer": "截至 2026-08-20，2019 至 2023 年原片已复制，2024 年只做了校验清单。"
+  },
+  {
+    "kind": "positive",
+    "id": 56,
+    "query": "星舟服务第一批能放多少流量，谁做完什么才能全开？",
+    "answer": "先放 5%，值班负责人核对错误率并在工单回复后方可全量。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "小提琴的四根弦分别是什么音？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 35,
+    "query": "社区合唱团准备在哪天正式演出《河谷来信》？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 0,
+    "query": "周报要寄给公司外的人，发出之前谁来核对名单？",
+    "answer": "负责人确认最终收件人。"
+  },
+  {
+    "kind": "positive",
+    "id": 63,
+    "query": "书房 P310 双面打印往右歪，上回调了哪里好起来的？",
+    "answer": "重新压紧纸盒两侧的灰色导轨，连续打印十页正常。"
+  },
+  {
+    "kind": "positive",
+    "id": 31,
+    "query": "青禾工坊周末两门陶艺课，哪门定下来了，哪门还没定？",
+    "answer": "截至 2026-11-03，周六上午拉坯入门已定，周日下午釉色实验待老师确认。"
+  },
+  {
+    "kind": "missing",
+    "id": 7,
+    "query": "PostgreSQL 每周恢复演练用的是哪个版本的数据库？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "月全食期间月亮为什么会变红？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 68,
+    "query": "晨雾浅烘手冲喝起来太酸，研磨刻度怎么调，粉和水各用多少？",
+    "answer": "从 18 格调到 16 格，保持 15 克粉和 240 克水。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "怎么用一张方纸折出千纸鹤？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 75,
+    "query": "白桦营地那盏挂灯是跟哪位同伴借的？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 8,
+    "query": "蓝松安卓版为什么还没推给所有用户？",
+    "answer": "仍处于灰度阶段，等崩溃率下降。"
+  },
+  {
+    "kind": "positive",
+    "id": 21,
+    "query": "侧栏里的 SVG 一切到暗色模式就看不清，填充色该怎么写？",
+    "answer": "把路径的固定黑色改为 currentColor，继承按钮文字颜色，并在两种主题下核对对比度。"
+  },
+  {
+    "kind": "missing",
+    "id": 29,
+    "query": "我晚上写稿那把机械键盘用的是什么轴体？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 2,
+    "query": "容器镜像改成分阶段构建后平均快了多少秒？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "洗羊绒衫时怎样减少缩水？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 45,
+    "query": "月末盘点发现两个货架条码重复，最后是谁负责签字结案？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "鲸鱼和鲨鱼的尾鳍方向为什么不同？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 44,
+    "query": "展会没网，怎么提前确认样机上的演示视频到时候能正常放？",
+    "answer": "联网时完整缓存，再开飞行模式重播，检查字幕和配音。"
+  },
+  {
+    "kind": "positive",
+    "id": 28,
+    "query": "街角茶铺那杯手打柠檬茶我常点几分甜，冰量和加料怎么选？",
+    "answer": "三分糖、少冰，加一份薄荷叶，没有就省略。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "围棋里什么情况叫打劫？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 35,
+    "query": "合唱团的《雪后街灯》排练到哪了，缺哪个声部的谱子？",
+    "answer": "截至 2026-11-25，只排了女声部分，缺男低音分谱。"
+  },
+  {
+    "kind": "positive",
+    "id": 59,
+    "query": "雾松 Air 2 已经连了手机和电脑，要换到另一台听怎么按？",
+    "answer": "长按右耳触控区三秒。"
+  },
+  {
+    "kind": "positive",
+    "id": 5,
+    "query": "导出含中文的 CSV 时，文件编码和时间显示按什么约定？",
+    "answer": "用带 BOM 的 UTF-8，时间使用上海时区。"
+  },
+  {
+    "kind": "positive",
+    "id": 40,
+    "query": "后台 CSV 用表格打开后长订单号最后几位都变成 0，怎么避免？",
+    "answer": "通过导入向导打开，把订单号列预设成文本。"
+  },
+  {
+    "kind": "positive",
+    "id": 66,
+    "query": "我每周用 Obsidian 复习时，哪天处理几篇没链接的笔记，具体补什么？",
+    "answer": "周五选三篇孤立笔记，补课程概念链接并写一句关联理由。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "红木餐桌上的水印怎么去掉？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "黄梅戏起源于哪个地方？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 47,
+    "query": "我的日历里，客户访谈和内部开会各要提前多久弹提醒？",
+    "answer": "客户访谈提前二十分钟，内部会议提前五分钟。"
+  },
+  {
+    "kind": "positive",
+    "id": 26,
+    "query": "火车票根整理到活页夹时，夜里出发次日才到的那张算哪天？",
+    "answer": "按上车那天归档。"
+  },
+  {
+    "kind": "positive",
+    "id": 4,
+    "query": "项目周报里本周做了什么要怎么归类，收尾写什么？",
+    "answer": "按项目分别列出本周进展，最后写下周计划。"
+  },
+  {
+    "kind": "positive",
+    "id": 13,
+    "query": "用 ffmpeg 压视频时，画面和声音各用什么编码，帧率要改吗？",
+    "answer": "视频用 H.264，音频用 AAC，保持原帧率。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "冰箱冷冻室结了厚霜怎么清理？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 54,
+    "query": "小岛周刊推迟收费后，编辑部打算先出几期什么内容？",
+    "answer": "先做两期免费特刊，观察老读者回访情况。"
+  },
+  {
+    "kind": "positive",
+    "id": 72,
+    "query": "《变化的语言》下次接着哪节学，前面哪道题还得再看一遍？",
+    "answer": "从第五章第一节换元法开始，回看习题 4.8。"
+  },
+  {
+    "kind": "positive",
+    "id": 46,
+    "query": "我看项目周报时，要我做决定的事项和已经做完的工作谁放前面？",
+    "answer": "先写阻塞和需要拍板的事项，再列已完成的工作。"
+  },
+  {
+    "kind": "positive",
+    "id": 67,
+    "query": "审合并请求时，可能改变功能的意见和纯格式建议分别排在哪儿？",
+    "answer": "先列行为变化问题及对应文件行号，排版建议放最后。"
+  },
+  {
+    "kind": "positive",
+    "id": 27,
+    "query": "我主持线上读书会时，大家先做什么，我自己的看法什么时候讲？",
+    "answer": "先轮流读各自划线的原文，再自由讨论，主持人最后解读。"
+  },
+  {
+    "kind": "missing",
+    "id": 51,
+    "query": "白帆老城店收银台改造预计哪天竣工？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 53,
+    "query": "山茶巡展第一站，样机会和展架一起坐货车去吗？",
+    "answer": "不会，样机由现场负责人随身携带，展架和宣传册已发运。"
+  },
+  {
+    "kind": "missing",
+    "id": 60,
+    "query": "给阳台薄荷分株时，移栽用的花盆直径是多少？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 53,
+    "query": "山茶巡展首站的宣传册发了多少份？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 31,
+    "query": "青禾工坊周六的拉坯入门课一节多长时间？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 41,
+    "query": "供应商的 CSV 账单里商户名全是乱码，导入时选哪种字符集？",
+    "answer": "手动选择 GB18030。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "羊毛地毯上的果汁渍怎么洗？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 8,
+    "query": "蓝松安卓版的崩溃率要低于百分之几才放量？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "打台球时母球怎么打出回旋？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 11,
+    "query": "Git 里想撤掉刚做的本地提交，让改动仍然保持已暂存，怎么操作？",
+    "answer": "使用 soft reset。"
+  },
+  {
+    "kind": "positive",
+    "id": 30,
+    "query": "买话剧票我最想坐哪几排，要是卖完了就挑哪里？",
+    "answer": "优先池座五至八排中间，备选二楼正中第一排。"
+  },
+  {
+    "kind": "missing",
+    "id": 49,
+    "query": "我给报销附件起名时，日期和费用类别中间用什么符号隔开？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 17,
+    "query": "校友会联名海报里的单色校徽最小得印多宽？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 23,
+    "query": "办公室印骑马订小册子用的是多少克的纸？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 71,
+    "query": "远途 7 换完电池，轮周长要重新填多少，填完怎么验证？",
+    "answer": "输入 2115 毫米，沿操场骑一圈核对距离。"
+  },
+  {
+    "kind": "positive",
+    "id": 19,
+    "query": "Word 批量做信封时吃掉了 Excel 邮编开头的 0，在哪儿修？",
+    "answer": "在 Word 域代码给邮编字段设置六位数字格式，刷新预览并检查首条。"
+  },
+  {
+    "kind": "positive",
+    "id": 52,
+    "query": "白帆的线下会员积分补好了没，网上商城还缺什么才能重算？",
+    "answer": "门店积分已补齐，线上还缺上月的退款明细。"
+  },
+  {
+    "kind": "positive",
+    "id": 6,
+    "query": "怎么确认 PostgreSQL 跑这条 SQL 时用上了索引？",
+    "answer": "执行 EXPLAIN ANALYZE 查看执行计划，检查是否命中索引。"
+  },
+  {
+    "kind": "positive",
+    "id": 75,
+    "query": "白桦营地回来后，借来的东西还有什么没还，放在哪儿？",
+    "answer": "挂灯还没还，在后备箱收纳袋里。"
+  },
+  {
+    "kind": "missing",
+    "id": 63,
+    "query": "书房 P310 打印机上次换墨盒是哪天？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 64,
+    "query": "周末和家人去附近玩，我喜欢坐多久的什么车，午饭后留时间干嘛？",
+    "answer": "单程不到九十分钟的城际列车，午饭后留自由活动时间。"
+  },
+  {
+    "kind": "positive",
+    "id": 57,
+    "query": "北岸电话访谈的文字版哪些信息要改掉，录音能交给外部平台吗？",
+    "answer": "人名和手机号改成代号，原音频不得上传外部平台。"
+  },
+  {
+    "kind": "missing",
+    "id": 33,
+    "query": "博物馆北廊那批木器说明牌一共送印了多少块？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "做酸奶时牛奶为什么会凝固？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 65,
+    "query": "青叶工作室做的第三个马克杯烧到哪一步了，打算怎么上釉？",
+    "answer": "已完成素烧，杯身用浅青釉，杯底留无釉签名区。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "烤法棍时怎么让外皮更酥脆？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 69,
+    "query": "家里布线验收时，书房哪个网口还得补标，哪张表还得改？",
+    "answer": "书房墙上的 2 号插口需贴标签，交换机端口对照表待更新。"
+  },
+  {
+    "kind": "positive",
+    "id": 55,
+    "query": "石桥仓库西区什么时候能换货位，夜里上班还用原编号吗？",
+    "answer": "等新货架到货才调整西区，夜班暂用旧编号。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "地铁隧道为什么大多是圆形的？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 1,
+    "query": "没网的机器要装回 Python 项目依赖，包从哪儿拿，安装时怎么设？",
+    "answer": "先将 wheel 下载到本地镜像，安装时禁用远程索引。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "给金鱼缸换水时怎样减少温差？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "巴西的首都是哪座城市？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 15,
+    "query": "生产环境每周哪天晚上能发版，得几个人把关？",
+    "answer": "只在周三夜间发布，需两人复核。"
+  },
+  {
+    "kind": "missing",
+    "id": 16,
+    "query": "纸桥书展的样书一个人最多能借几本？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 42,
+    "query": "交访谈逐字稿时，主持人和受访者的名字分别要怎么处理？",
+    "answer": "按录音顺序以甲乙丙标注受访者，主持人标为提问者，去掉真名。"
+  },
+  {
+    "kind": "positive",
+    "id": 25,
+    "query": "两个人的播客录在同一条立体声里，Audacity 怎么让两人各占一轨？",
+    "answer": "从轨道菜单拆分立体声到单声道，再按左右声道给主持人和嘉宾的轨道命名。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "古筝的琴码要怎么摆？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "唐诗里哪些句子写到了边塞的冬天？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "潜水镜总起雾怎么办？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 3,
+    "query": "Harbor 搬家后原来的地址还能推镜像吗？",
+    "answer": "旧地址只读，Harbor 已迁至新集群。"
+  },
+  {
+    "kind": "missing",
+    "id": 24,
+    "query": "那盒千片拼图的补片客服一般多久寄出替换片？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 18,
+    "query": "云笺那边译者想换署名，发张聊天截图就够了吗？",
+    "answer": "不够，要译者本人用签约邮箱发来书面确认。"
+  },
+  {
+    "kind": "positive",
+    "id": 22,
+    "query": "访谈视频里人都开口了字幕才出来，怎么确定整轨该挪多少？",
+    "answer": "用第一个清晰音节量出延迟，整轨向前移相同时间，片尾抽查。"
+  },
+  {
+    "kind": "positive",
+    "id": 20,
+    "query": "在木匣里只测帧编解码模块，在哪个目录敲什么命令？",
+    "answer": "在仓库根目录运行 cargo test -p frame-codec。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "高山上的树线为什么会随纬度变化？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 39,
+    "query": "共享盘里拍摄原片的最低保留期限是几个月？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 34,
+    "query": "雨燕的 CI 哪些系统跑绿了，Windows 那边卡在哪儿？",
+    "answer": "截至 2026-11-20，Ubuntu 和 macOS 通过，Windows 的路径分隔符导致两个快照用例失败。"
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "在家练瑜伽一般选多厚的垫子？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "牛油果切开后怎样减缓变褐？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "北极熊的毛真的是白色的吗？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 38,
+    "query": "离职成员的协作空间账号最晚要在离职后几天内注销？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 36,
+    "query": "客户访谈开场时有一位参会者不同意录音，主持人该怎么办？",
+    "answer": "不得录音，只记文字笔记。"
+  },
+  {
+    "kind": "positive",
+    "id": 14,
+    "query": "给我写代码审查意见时，问题按什么排，要定位到多细？",
+    "answer": "按严重程度排序，指出具体文件和行号。"
+  },
+  {
+    "kind": "missing",
+    "id": 20,
+    "query": "木匣的 frame-codec 包现在有几个单元测试？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 34,
+    "query": "雨燕在 Windows 上失败的两个快照测试各叫什么名字？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 12,
+    "query": "排查内存增长时，两次堆快照之间规定要隔几分钟？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 9,
+    "query": "蓝松的 Mac 安装包办完公证了吗，还差哪一步？",
+    "answer": "公证已经完成，正在等镜像同步。"
+  },
+  {
+    "kind": "missing",
+    "id": 0,
+    "query": "上周外发的周报最后抄送了哪些客户？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 18,
+    "query": "云笺编辑部接收译者改名确认的邮箱地址是什么？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 7,
+    "query": "我们隔多久试一次 PostgreSQL 备份能不能还原，怎么验结果？",
+    "answer": "每周把逻辑备份还原到隔离实例，核对记录条数。"
+  },
+  {
+    "kind": "positive",
+    "id": 16,
+    "query": "想把纸桥书展的样书借走，得找谁签字，自己要填什么？",
+    "answer": "策展人签字，借阅人在纸质台账登记册号和预计归还日期。"
+  },
+  {
+    "kind": "missing",
+    "id": 28,
+    "query": "街角茶铺的手打柠檬茶加一份薄荷叶要多收多少钱？",
+    "answer": ""
+  },
+  {
+    "kind": "positive",
+    "id": 73,
+    "query": "我用墨水屏追长篇小说，字体、字号、行距和段间空行通常怎么设？",
+    "answer": "宋体，字号 21，1.5 倍行距，关闭段间空行。"
+  },
+  {
+    "kind": "missing",
+    "id": 62,
+    "query": "山雀相册这次换的新硬盘容量有多大？",
+    "answer": ""
+  },
+  {
+    "kind": "unrelated",
+    "id": -1,
+    "query": "紫甘蓝拌沙拉前怎么处理更脆？",
+    "answer": ""
+  },
+  {
+    "kind": "missing",
+    "id": 56,
+    "query": "星舟服务金丝雀阶段允许的错误率上限是多少？",
+    "answer": ""
+  }
+]

@@ -38,7 +38,6 @@ import time
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "scripts"))
-sys.path.insert(0, str(CODE / "mcp"))
 
 import audit_log  # noqa: E402
 
@@ -232,7 +231,7 @@ def main(argv=None):
     parser.add_argument("--library", default="*", help="Library for hand-labeled cases without one.")
     args = parser.parse_args(argv)
 
-    from server import WorkspaceStore
+    from unimem_engine import WorkspaceStore
 
     since = time.time() - args.days * 86400 if args.days else None
     if args.cases:

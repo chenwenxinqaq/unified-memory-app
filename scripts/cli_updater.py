@@ -19,9 +19,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from library_paths import FRAMEWORK_ROOT, _atomic_write_json, global_state_dir, lock_file, unlock_file
+from library_paths import FRAMEWORK_ROOT, _atomic_write_json, global_state_dir, lock_file, unlock_file, verify_scope_runtime
 import sync_git
 
+SCOPE_CONTRACT_VERSION = 1
 
 REPO_SLUG = "chenwenxinqaq/unified-memory-app"
 REPO_URL = f"https://github.com/{REPO_SLUG}"
@@ -374,7 +375,23 @@ def _verify_staged_cli(staged_root: Path, expected_version: str, *, verify_manag
     actual = normalize_version(ver_file.read_text(encoding="utf-8")) if ver_file.is_file() else ""
     if actual != expected_version:
         raise ValueError(f"安装包版本号不匹配（期望 {expected_version}，实际 {actual or '缺失'}）。")
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    verify_scope_runtime(staged_root)
+    # Probe only a disposable library. No user shims, mounts or client
+    # settings should be visible during candidate initialization.
+    with tempfile.TemporaryDirectory(prefix="umem-cli-check-") as tmp:
+        home = Path(tmp).resolve()
+        library = home / "memory"
+        library.mkdir()
+        shutil.copyfile(staged_root / "templates/library.md", library / "MEMORY.md")
+        env = {
+            "HOME": str(home), "PATH": os.environ.get("PATH", os.defpath),
+            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", "UNIFIED_MEMORY_DISABLE_APP_FALLBACK": "1",
+            "UNIFIED_MEMORY_ENV_ID": "scope-upgrade-probe", "UNIFIED_MEMORY_ROOT": str(library),
+        }
+        _probe_staged_cli(staged_root, verify_manager, env)
+
+
+def _probe_staged_cli(staged_root, verify_manager, env):
     proc = subprocess.run(
         [sys.executable, "-B", str(staged_root / "scripts" / "memoryctl.py"), "interface"],
         capture_output=True,
@@ -388,6 +405,24 @@ def _verify_staged_cli(staged_root: Path, expected_version: str, *, verify_manag
     info = json.loads(proc.stdout)
     if not isinstance(info, dict) or not info.get("protocol_version"):
         raise ValueError("新版 CLI 自检输出异常。")
+    caps = info.get("capabilities")
+    version = caps.get("scope_version") if isinstance(caps, dict) else None
+    if type(version) is not int or version != SCOPE_CONTRACT_VERSION:
+        raise ValueError("新版 CLI 自检未返回兼容的环境范围契约。")
+    request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+    probe = subprocess.run(
+        [sys.executable, "-B", str(staged_root / "mcp/server.py")],
+        input=json.dumps(request) + "\n", capture_output=True, text=True, timeout=15, env=env,
+    )
+    try:
+        actual = json.loads(probe.stdout)["result"]["capabilities"]["experimental"]["unified_memory"]
+    except (ValueError, TypeError, KeyError):
+        actual = None
+    if (probe.returncode or not isinstance(actual, dict) or type(actual.get("scope_version")) is not int
+            or actual["scope_version"] != SCOPE_CONTRACT_VERSION
+            or actual.get("current_environment_id") != env["UNIFIED_MEMORY_ENV_ID"]
+            or actual.get("memory_root") != env["UNIFIED_MEMORY_ROOT"]):
+        raise ValueError("新版 MCP 未通过环境范围握手自检。")
     if verify_manager:
         proc = subprocess.run(
             [sys.executable, "-B", str(staged_root / "manager" / "manager.py"), "--help"],

@@ -1,0 +1,863 @@
+// Invoked by ui.py after starting both manager processes with temporary libraries.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const [output, desktop, web, executablePath] = process.argv.slice(2);
+const sizes = [
+  { type: "desktop", width: 1140, height: 790, minimumRows: 5 },
+  { type: "desktop", width: 730, height: 505, minimumRows: 1 },
+  { type: "desktop", width: 920, height: 690, minimumRows: 1, dark: true },
+  { type: "web", width: 390, height: 844, minimumRows: 1 },
+  { type: "web", width: 600, height: 740, minimumRows: 1 },
+  { type: "web", width: 1100, height: 790, minimumRows: 1 },
+];
+
+function writeJSON(name, data) {
+  fs.writeFileSync(path.join(output, name + ".json"), JSON.stringify(data, null, 2) + "\n");
+}
+
+// Runs inside the page. Hit-testing excludes controls behind a sticky toolbar or a clipped pane.
+function measure() {
+  const visible = e => e && e.getClientRects().length > 0;
+  const rows = [...document.querySelectorAll(".entry-link")].filter(visible);
+  const firstVisible = selector => [...document.querySelectorAll(selector)].find(visible);
+  function box(e) {
+    if (!visible(e)) return null;
+    const r = e.getBoundingClientRect();
+    return [r.x, r.y, r.right, r.bottom].map(Math.round);
+  }
+  function onScreen(e) {
+    if (!visible(e)) return false;
+    const r = e.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + Math.min(10, r.height / 2));
+    return r.left >= -0.5 && r.top >= -0.5 && r.bottom <= innerHeight + 0.5 &&
+      r.right <= innerWidth + 0.5 && e.contains(hit);
+  }
+  const search = firstVisible("input#filter-q");
+  const editor = firstVisible("textarea#body");
+  const save = [...document.querySelectorAll("button[type=submit]")].find(
+    e => visible(e) && e.form?.id === "memory-editor"
+  );
+  return {
+    width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight,
+    count: rows.length, shown: rows.filter(onScreen).length, first: box(rows[0]),
+    rail: box(firstVisible(".wb-views")), workspace: box(firstVisible(".wb-list, .workspace")),
+    topbar: box(firstVisible(".wb-reader-head, .wb-list-head, .topbar, .desk-top")),
+    badges: box(firstVisible(".detail-badges")), badgesVisible: onScreen(firstVisible(".detail-badges")),
+    title: box(firstVisible("#detail-title")),
+    search: box(search), searchVisible: onScreen(search),
+    editor: box(editor), editorVisible: onScreen(editor), save: box(save), saveVisible: onScreen(save),
+    newButton: box(firstVisible("a[data-new-memory]")),
+  };
+}
+
+class Scenario {
+  constructor(page, size) {
+    this.page = page;
+    this.size = size;
+    this.wide = size.width >= 980;
+    this.key = size.type + "-" + size.width + (size.dark ? "-dark" : "");
+    this.base = size.type === "desktop" ? desktop : web;
+    this.report = { size, tests: {}, metrics: {}, errors: [] };
+    this.createLink = page.locator("a[data-new-memory]:visible").first();
+    this.editor = page.locator("form#memory-editor");
+    this.entries = page.locator(".entry-link:visible");
+    page.setDefaultTimeout(6000);
+    page.on("pageerror", e => this.report.errors.push("JavaScript: " + e.message));
+    page.on("response", response => {
+      if (response.status() >= 400) this.report.errors.push(response.status() + " " + response.url());
+    });
+  }
+
+  go(params = {}) {
+    return this.page.goto(this.base + "?" + new URLSearchParams(params));
+  }
+
+  async step(name, run) {
+    try {
+      await run();
+    } catch (e) {
+      this.report.errors.push(name + ": " + e.message.slice(0, 700));
+      await this.screenshot(name + "-error").catch(() => {});
+    }
+  }
+
+  screenshot(name) {
+    return this.page.screenshot({
+      path: path.join(output, this.key + "-" + name + ".png"), animations: "disabled",
+    });
+  }
+
+  async capture(name) {
+    await this.page.waitForLoadState("load");
+    await this.page.evaluate(() => document.fonts.ready);
+    if (await this.page.locator(".wb-rail[data-summary-url]").isVisible()) {
+      await this.page.locator(".wb-device:not([aria-busy])").waitFor();
+    }
+    if (this.wide && await this.page.locator(".wb-browse .entry-link:not(:has(.memory-remote))").count()) {
+      await this.page.locator('.wb-document:not([data-selected=""])').first().waitFor({state: "visible"});
+    }
+    await this.screenshot(name);
+    const metrics = await this.page.evaluate(measure);
+    this.report.metrics[name] = metrics;
+    this.report.tests[name + "_fits"] = metrics.width <= this.size.width + 1;
+    if (this.size.type === "desktop" && this.report.metrics.list) {
+      this.report.tests[name + "_rail"] = !!metrics.rail &&
+        metrics.rail[1] === this.report.metrics.list.rail?.[1];
+    }
+    return metrics;
+  }
+
+  async checkUpdateNotice() {
+    const { page, size, report: { tests } } = this;
+    const notice = page.locator("#app-update-banner");
+    const {postUpgradeNotice} = require("../desktop/updater.cjs");
+    const show = error => page.evaluate(notice => window.showUpdate({
+      currentVersion: "1.2.3", status: "idle", notice,
+    }), postUpgradeNotice("0.1.39", "0.1.38", error ? "error" : "verified"));
+    const fits = () => notice.evaluate(n => {
+      const b = n.getBoundingClientRect();
+      const head = n.previousElementSibling;
+      return head?.matches(".wb-reader-head, .wb-list-head") && head.getBoundingClientRect().top === 0 &&
+        b.top >= head.getBoundingClientRect().bottom && b.bottom <= innerHeight &&
+        n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight &&
+        [...n.querySelectorAll("button")].every(btn => {
+          const r = btn.getBoundingClientRect();
+          return btn.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        });
+    });
+    await show(false);
+    tests.complete_notice = await fits() && (await notice.innerText()).includes("v0.1.38 → v0.1.39") &&
+      (await notice.innerText()).includes("恢复旧版读写趋势") && (await notice.innerText()).includes("重连 MCP");
+    await this.screenshot("updated");
+    if (this.wide) {
+      const match = url => url.searchParams.has("topic");
+      let resume;
+      const pending = new Promise(resolve => { resume = resolve; });
+      const delay = async route => { await pending; await route.continue(); };
+      await page.route(match, delay);
+      try {
+        await this.entries.nth(1).click();
+        await page.locator(".wb-reader[aria-busy]").waitFor();
+        tests.notice_during_preview = await fits() && !await page.locator(".wb-preview-loading").isVisible();
+      } finally {
+        resume();
+        await page.unroute(match, delay);
+      }
+      await page.waitForURL(url => url.searchParams.has("topic"));
+      tests.notice_after_preview = await fits();
+      await this.go();
+      await page.locator(".wb-document:not([data-selected=''])").waitFor();
+      await show(false);
+      await page.setViewportSize({width: 730, height: 505});
+      try {
+        await page.locator(".wb-list #app-update-banner").waitFor();
+        tests.notice_after_resize = await fits();
+      } finally {
+        await page.setViewportSize({width: size.width, height: size.height});
+      }
+      await page.locator(".wb-document #app-update-banner").waitFor();
+    }
+    const progress = async status => page.evaluate(status => window.showUpdate({
+      currentVersion: "1.2.3", latestVersion: "1.2.4", status, progress: {percent: 45},
+      error: "校验未通过", notice: {kind: "success", message: "上次已更新"},
+    }), status);
+    for (const [status, action] of [["downloading","取消"],["ready","立即重启并安装"],["error","重试"]]) {
+      await progress(status);
+      tests["notice_behind_" + status] = await notice.getByText(action).isVisible() &&
+        !(await notice.innerText()).includes("上次已更新");
+    }
+    await show(true);
+    tests.notice_error = await fits() && await notice.getByText("查看日志").isVisible();
+    await notice.getByText("知道了").click();
+    tests.notice_dismiss = !await notice.isVisible();
+  }
+
+  async checkPreviewResize() {
+    const { page, size, report: { tests } } = this;
+    const match = url => url.searchParams.has("topic");
+    const loading = page.locator(".wb-preview-loading");
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const delay = async route => { await blocked; await route.continue(); };
+    await this.go();
+    await page.route(match, delay);
+    try {
+      await page.setViewportSize({width: 980, height: 505});
+      await loading.waitFor();
+      tests.preview_skeleton = await loading.locator("span:visible").count() === 3 &&
+        !await page.locator(".wb-placeholder").isVisible();
+      await this.screenshot("loading");
+      await page.setViewportSize({width: 979, height: 505});
+      await loading.waitFor({state: "hidden"});
+      tests.preview_aborted = !await page.locator(".wb-reader[aria-busy]").count();
+      await page.setViewportSize({width: 980, height: 505});
+      await loading.waitFor();
+      release();
+      await page.locator(".wb-document #detail-title").waitFor();
+      tests.preview_ready = !await loading.isVisible() && !await page.locator(".wb-reader[aria-busy]").count();
+    } finally {
+      release();
+      await page.unroute(match, delay);
+      await page.setViewportSize({width: size.width, height: size.height});
+    }
+  }
+
+  async checkLayout() {
+    const { page, size, report: { tests } } = this;
+    tests.flat_browse = await page.evaluate(() => {
+      const visible = e => e.getClientRects().length > 0;
+      const primary = document.createElement("div");
+      primary.style.backgroundColor = "var(--primary)";
+      document.body.append(primary);
+      const color = getComputedStyle(primary).backgroundColor;
+      primary.remove();
+      const buttons = [...document.querySelectorAll(".wb-list-head .btn, .wb-reader-head .btn")].filter(visible);
+      return buttons.length > 0 && buttons.every(e => getComputedStyle(e).backgroundColor !== color);
+    });
+    tests.single_search = !await page.locator(".rail-quick").isVisible() &&
+      await page.locator(".memory-column .rail-cmdk-pill").isVisible();
+    await page.keyboard.press("Control+k");
+    tests.palette_keyboard = await page.locator(".cmdk-dialog[open] .cmdk-input").isVisible();
+    await page.keyboard.press("Escape");
+    if (size.width < 720) return;
+    tests.toolbars = await page.locator(".wb-brand, .wb-list-head, .wb-reader-head").evaluateAll(nodes =>
+      nodes.every(e => !e.offsetHeight || e.offsetHeight === 52)
+    );
+    if (size.type === "desktop") {
+      tests.mac_spacing = await page.locator(".wb-brand a").evaluate(e =>
+        e.getBoundingClientRect().left >= 80 && !!e.closest("html.electron-mac"));
+      tests.update_button = await page.locator(".wb-bottom .rail-ver-btn").isVisible() &&
+        await page.locator(".wb-context #wb-version").textContent() === "v1.2.3";
+    }
+    const nav = page.locator(".wb-rail-scroll");
+    const fits = () => nav.evaluate(container => {
+      const bounds = container.getBoundingClientRect();
+      const links = [...container.querySelectorAll("a")];
+      return links.length === 13 && links.every(e => {
+        const r = e.getBoundingClientRect();
+        return r.top >= bounds.top && r.bottom <= bounds.bottom &&
+          e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+    });
+    tests.complete_nav = await fits();
+    if (size.width !== 730) return;
+    try {
+      for (const width of [719, 720, 979, 980]) {
+        await page.setViewportSize({width, height: 505});
+        tests["breakpoint_" + width] = await nav.isVisible() === (width >= 720) &&
+          await page.locator(".wb-reader").isVisible() === (width >= 980) &&
+          (width < 720 || await fits());
+      }
+    } finally {
+      await page.setViewportSize({width: size.width, height: size.height});
+    }
+    const last = nav.locator("a").last();
+    const lastHit = () => last.evaluate(e => {
+      const r = e.getBoundingClientRect();
+      return e === document.activeElement && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    await nav.locator("a").first().focus();
+    for (let i = 1; i < 13; i++) await page.keyboard.press("Tab");
+    tests.nav_keyboard = await lastHit();
+    const fontSize = value => nav.locator("a").evaluateAll((nodes, px) => nodes.forEach(e => { e.style.fontSize = px; }), value);
+    await fontSize("26px");
+    try {
+      await nav.locator("a").first().focus();
+      for (let i = 1; i < 13; i++) await page.keyboard.press("Tab");
+      tests.large_text = await lastHit();
+    } finally {
+      await fontSize("");
+    }
+    const toggle = page.locator(".wb-switch summary");
+    await toggle.click();
+    const menu = page.locator(".wb-switch .lib-pills");
+    // Stress layout with a long label and enough rows to require internal scrolling.
+    await menu.evaluate(ul => {
+      const item = ul.querySelector("li:has(small)");
+      while (ul.children.length < 20) ul.append(item.cloneNode(true));
+      ul.lastChild.querySelector("span").textContent = "长名称测试".repeat(30);
+    });
+    const twentieth = menu.locator("a").last();
+    await twentieth.focus();
+    tests.long_library = await twentieth.evaluate(e => {
+      const suffix = e.querySelector("small").getBoundingClientRect();
+      const r = e.getBoundingClientRect();
+      const panel = e.closest(".library-popover");
+      const label = e.querySelector("span");
+      return panel.scrollTop > 0 && label.scrollWidth > label.clientWidth &&
+        suffix.right <= r.right && suffix.width > 20 &&
+        e.contains(document.elementFromPoint(suffix.x + suffix.width / 2, suffix.y + suffix.height / 2));
+    });
+    await page.keyboard.press("Escape");
+    tests.switch_focus = await toggle.evaluate(e => e === document.activeElement && !e.parentNode.open);
+  }
+
+  async checkWorkbench() {
+    const { page, report: { tests } } = this;
+    await this.go();
+    tests.order = await page.locator(".memory-group").evaluateAll(groups =>
+      groups.map(group => group.querySelector("h2").id).join() === "group-L0,group-L3,group-L1,group-L2,group-L4"
+    );
+    tests.scope_row = await page.locator(".memory-scopes a:visible").count() === 4;
+    tests.layer_counts = await page.locator(".wb-layers small").evaluateAll(nodes =>
+      nodes.length === 5 && nodes.reduce((n, e) => n + Number(e.textContent), 0) === 12
+    );
+    if (this.wide) {
+      await page.locator(".wb-document #detail-title").filter({ hasText: "外发文档确认范围" }).waitFor();
+      const next = await this.entries.nth(1).locator(".entry-title").textContent();
+      await page.keyboard.press("ArrowDown");
+      await page.locator("#detail-title").filter({hasText: next}).waitFor();
+      tests.arrow_down = await page.locator(".entry-link[aria-current] .entry-title").innerText() === next;
+      await page.keyboard.press("ArrowUp");
+      await page.locator("#detail-title").filter({ hasText: "外发文档确认范围" }).waitFor();
+      tests.arrow_up = await page.locator(".entry-link[aria-current]").count() === 1;
+    }
+    await page.locator(".memory-view-switch [href*='layout=time']").click();
+    await this.capture("time");
+    tests.timeline = !await page.locator(".memory-group").count() && await this.entries.count() === 12;
+    await page.locator(".memory-view-switch [href*='layout=layer']").click();
+    tests.regroup = await page.locator(".memory-group").count() === 5;
+    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    await page.locator(".wb-rail .wb-attention").click();
+    await this.capture("attention");
+    tests.attention = new URL(page.url()).searchParams.get("lens") === "attention" &&
+      await this.entries.count() === 1 && (await this.entries.innerText()).includes("AI 新写入 · 待核实") &&
+      (await page.locator(".wb-task").innerText()).includes("Codex 提议");
+    await page.locator(".wb-task").click();
+    // On wide screens the initial preview can already be visible while the
+    // explicit selection is still waiting for its server-authorized route.
+    await page.waitForURL(url => url.searchParams.has("proposal"));
+    await page.locator(".review-card .review-actions button").filter({hasText:"批准生效"}).waitFor();
+    tests.proposal = await page.locator(".review-card .review-metadata").isVisible() &&
+      new URL(page.url()).searchParams.has("proposal") &&
+      await this.entries.count() === (this.wide ? 1 : 0);
+    await this.capture("approval");
+    if (!this.wide) {
+      await page.locator(".reading-back").click();
+      tests.review_back = new URL(page.url()).searchParams.get("lens") === "attention" &&
+        await page.locator(".wb-task").count() === 1;
+    }
+    await this.go();
+    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    await page.locator(".wb-rail .wb-hits").click();
+    await this.capture("hits");
+    tests.sort_hits = (await page.locator(".order-pop summary").innerText()).includes("命中次数") &&
+      (await this.entries.first().innerText()).includes("Antigravity 命中 9 次");
+    tests.hit_view = new URL(page.url()).searchParams.get("lens") === "hits" && await this.entries.count() === 3 &&
+      await this.entries.filter({hasText:"Antigravity 命中 9 次"}).count() === 1;
+  }
+
+  async checkScope() {
+    const { page, report: { tests } } = this;
+    await this.go();
+    await page.locator("#filter-q").fill("青禾");
+    await page.locator(".memory-scopes a[href*='env=local']").click();
+    tests.quick_filter = new URL(page.url()).searchParams.get("q") === "青禾" && !await this.entries.count();
+    await this.go({ q: "青禾" });
+    const local = page.locator('nav[aria-label="适用环境"] a[href*="env=local"]');
+    if (!(await local.isVisible())) {
+      await page.locator(".library-tools summary").filter({ hasText: "筛选" }).click();
+    }
+    await this.capture("filters");
+    tests.scope_via_ui = await local.isVisible();
+    await local.click();
+    const scoped = await this.capture("scope");
+    tests.scope_local = scoped.count === 0 && new URL(page.url()).searchParams.get("env") === "local";
+    await page.locator(".library-empty a").filter({ hasText: "当前可用" }).click();
+    const recovered = await this.capture("recovered");
+    tests.scope_recover = recovered.count === 2 && new URL(page.url()).searchParams.get("q") === "青禾";
+    await this.go({ env: "other" });
+    const other = await this.capture("other");
+    tests.scope_other = other.count === 1 && (await this.entries.innerText()).includes("另一台设备的调试配置");
+    tests.scope_other_readonly = !(await this.createLink.count());
+  }
+
+  async checkLibrary(library) {
+    const { page, report: { tests } } = this;
+    await this.go();
+    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    const link = page.locator('nav[aria-label="切换记忆库"] a[href*="library=' + library + '"]');
+    if (!(await link.isVisible())) {
+      await page.locator("details.library-switch > summary").click();
+      if (library === "design") {
+        await this.capture("switch");
+        tests.library_menu = await page.locator(".library-switch").evaluate(switcher => {
+          const trigger = switcher.querySelector("summary").getBoundingClientRect();
+          const menu = switcher.querySelector(".library-popover").getBoundingClientRect();
+          const rail = switcher.closest(".wb-rail").getBoundingClientRect();
+          return menu.left >= rail.left && menu.right <= rail.right && menu.bottom <= innerHeight &&
+            Math.abs(menu.left - trigger.left) < 2 && Math.abs(menu.right - trigger.right) < 2;
+        });
+      }
+    }
+    await link.click();
+    const metrics = await this.capture(library);
+    tests[library + "_via_ui"] = new URL(page.url()).searchParams.get("library") === library;
+    tests[library + "_list"] = metrics.count === (library === "empty" ? 0 : 1);
+    if (library === "design") {
+      tests.design_new = !(await this.createLink.count());
+      return;
+    }
+    const href = await this.createLink.getAttribute("href");
+    tests[library + "_new"] = new URL(href, this.base).searchParams.get("library") === library;
+    if (library === "empty") {
+      tests.empty_help = await page.locator('.library-empty a.wb-compose[href*="view=new"]').isVisible() &&
+        await page.locator("[data-new-memory]").count() === 1 &&
+        !(await page.locator(".wb-placeholder").textContent()).includes("选择一条记忆");
+      tests.empty_templates = await page.locator(".wb-starter:visible").count() === 2 &&
+        (await page.locator(".wb-starters:visible").innerText()).includes("跨环境通用");
+      for (const [slug, layer, section] of [["method", "L1", "操作步骤"], ["project", "L3", "下一步"]]) {
+        await page.locator('.wb-starter:visible[href*="starter=' + slug + '"]').click();
+        await this.editor.waitFor();
+        await page.waitForLoadState("load");
+        const consent = this.editor.locator('input[name=memory_scope][type=checkbox][required]');
+        tests["starter_" + slug] = await this.editor.locator("select[name=layer]").inputValue() === layer &&
+          (await this.editor.locator("#body").inputValue()).includes("## " + section) &&
+          !await this.editor.locator("#title").inputValue() &&
+          await this.editor.locator("[name=library]").inputValue() === library &&
+          !(await consent.isChecked()) && !await page.evaluate(() => window.__umemUi.hasDraft());
+        await page.locator(".editor-actions a").click();
+        await page.locator(".library-empty").waitFor();
+        await page.waitForLoadState("load");
+      }
+      await page.locator("#filter-q").fill("uni-no-match");
+      await page.locator(".library-empty h2").filter({hasText: "没找到"}).waitFor();
+      tests.empty_live_search = !await page.locator(".wb-starter").count() &&
+        (await page.locator(".wb-placeholder").textContent()).includes("缩短搜索词");
+      await page.locator("#filter-q").fill("");
+      await page.locator(".wb-starter:visible").first().waitFor();
+      tests.empty_live_reset = await page.locator(".wb-starter:visible").count() === 2;
+      await this.go({library, lens: "hits"});
+      tests.empty_hits = (await page.locator(".library-empty").innerText()).includes("近 7 天") &&
+        !(await page.locator(".wb-placeholder").textContent()).includes("选择一条记忆");
+      return;
+    }
+    await this.createLink.click();
+    await this.capture("shared-new");
+    const consent = this.editor.locator('input[name=memory_scope][type=checkbox][required]');
+    tests.shared_requires_consent = await consent.count() === 1 && !(await consent.isChecked()) &&
+      await this.editor.locator("[name=library]").inputValue() === library;
+  }
+
+  async checkPhoneActions() {
+    const { page, size, report: { tests } } = this;
+    const summary = page.locator(".detail-actions summary");
+    const pop = page.locator(".detail-actions .action-menu-pop");
+    const share = pop.locator('[commandfor="share-dialog"]');
+    const copy = pop.locator("[data-copy-target]");
+    const resize = width => page.setViewportSize({width, height: size.height});
+    const oneRow = () => page.locator(".wb-reader-head").evaluate(header => {
+      const controls = [...header.querySelectorAll(".reading-back, .btn:not(.action-menu-pop *)")];
+      return controls.length === 4 && controls.every(e => {
+        const r = e.getBoundingClientRect();
+        return Math.abs(r.top - controls[0].getBoundingClientRect().top) < 1 && r.height >= 44 && r.width >= 44 &&
+          r.left >= 0 && r.right <= innerWidth && e.contains(document.elementFromPoint(r.x+r.width/2, r.y+22));
+      });
+    });
+    tests.phone_actions = await oneRow() && await share.count() === 1 && await copy.count() === 1;
+    await page.mouse.move(1, 1);
+    await summary.tap();
+    await pop.waitFor();
+    tests.phone_more = await pop.evaluate(e => [...e.querySelectorAll("a, button")].every(el => {
+      const r = el.getBoundingClientRect();
+      return r.height >= 44 && el.contains(document.elementFromPoint(r.x+r.width/2, r.y+22));
+    }));
+    await this.screenshot("more");
+    await share.tap();
+    await page.locator("#share-dialog[open]").waitFor();
+    await page.keyboard.press("Escape");
+    tests.phone_dialog = await summary.evaluate(e => e === document.activeElement && !e.parentElement.open);
+    await summary.press("Enter");
+    await page.keyboard.press("Tab");
+    tests.phone_tab = await share.evaluate(e => e === document.activeElement);
+    await page.keyboard.press("Tab");
+    await resize(541);
+    const wideCopy = page.locator(".detail-actions > [data-copy-target]");
+    await wideCopy.waitFor();
+    tests.phone_restore = await wideCopy.evaluate(e => e === document.activeElement) &&
+      await page.locator('.detail-actions > [commandfor="share-dialog"]').isVisible();
+    await resize(540);
+    await copy.waitFor();
+    tests.phone_focus = await copy.evaluate(e => e === document.activeElement);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+      value: {writeText: async text => { window.copiedBody = text; }},
+    }));
+    await copy.press("Enter");
+    await copy.filter({hasText: "已复制"}).waitFor();
+    tests.phone_copy = await page.evaluate(() => window.copiedBody === document.getElementById("copy-markdown-source").value);
+    await page.keyboard.press("Escape");
+    tests.phone_escape = !await pop.isVisible() && await summary.evaluate(e => e === document.activeElement);
+    await resize(320);
+    await this.go({topic: "methods/case-7.md", q: "预览"});
+    tests.phone_local = await oneRow() && !await share.count() && await copy.count() === 1;
+    await this.go({library: "design", topic: "methods/design.md"});
+    tests.phone_readonly = await page.locator(".detail-actions > [data-copy-target]").isVisible() &&
+      !await page.locator(".detail-actions :is(form,details,.wb-compose,[commandfor])").count();
+  }
+
+  async browse() {
+    const { page, report: { tests } } = this;
+    await page.route("**/*", route =>
+      route.request().url().startsWith(this.base) ? route.continue() : route.abort()
+    );
+    await this.step("list", async () => {
+      await this.go();
+      const list = await this.capture("list");
+      tests.list_count = list.count === 12;
+      tests.list_shown = list.shown >= this.size.minimumRows;
+      tests.search_visible = list.searchVisible;
+      if (this.size.type === "web") {
+        await page.locator(".skip").focus();
+        await page.keyboard.press("Enter");
+        tests.skip_search = await page.locator("#filter-q:focus").isVisible();
+      }
+    });
+    if (this.size.type === "desktop") await this.step("update_notice", () => this.checkUpdateNotice());
+    await this.step("layout", () => this.checkLayout());
+    if (this.size.width === 730) await this.step("preview_resize", () => this.checkPreviewResize());
+    await this.step("read", async () => {
+      await this.go();
+      await this.entries.filter({ hasText: "青禾发布进度" }).click();
+      await page.locator("#detail-title").filter({hasText: "青禾发布进度"}).waitFor();
+      const read = await this.capture("read");
+      tests.read = (await page.locator("body").innerText()).includes("始终以最新确认结果为准");
+      tests.unclipped = read.badgesVisible && read.badges[1] >= read.topbar[3] && read.title[1] >= read.badges[3];
+      tests.heading_focus = await page.locator("#detail-title").evaluate(e =>
+        e === document.activeElement && getComputedStyle(e).outlineStyle === "none"
+      );
+      const actions = page.locator(".sheet-actions .btn:visible, .detail-actions .btn:visible");
+      tests.action_hierarchy = await actions.evaluateAll((buttons, expected) =>
+        buttons.length === expected && buttons[0].classList.contains("wb-compose") &&
+        buttons.slice(1).every(e => e.classList.contains("btn-secondary")) &&
+        new Set(buttons.map(e => e.offsetHeight)).size === 1, this.size.width <= 540 ? 3 : 5
+      );
+      tests.reader_fields = await page.locator(".inspector-grid dt").count() === 4 &&
+        await page.locator(".inspector-brief").isVisible() && await page.locator(".inspector-full").isVisible();
+      tests.hit_detail = (await page.locator(".inspector-grid").innerText()).includes("Antigravity") &&
+        (await page.locator(".inspector-grid").innerText()).includes("9 次");
+      tests.references = await page.locator(".link-group .link-pill").count() === 3 &&
+        await page.locator(".link-group.incoming .link-pill").count() === 1;
+      await page.locator(".inspector-scope").click();
+      tests.scope_confirmation = await page.locator("#scope-dialog[open] .scope-confirm").isVisible();
+      await page.keyboard.press("Escape");
+      tests.stable_reader = this.wide ? read.count === 12 &&
+        read.workspace[0] === this.report.metrics.list.workspace[0] &&
+        read.workspace[2] === this.report.metrics.list.workspace[2] :
+        !read.count && await page.locator(".reading-back").isVisible();
+      if (this.size.type === "desktop") {
+        await page.locator("[data-cmdk-trigger]:visible").first().click();
+        tests.quick_search = await page.locator(".cmdk-dialog[open] .cmdk-input").isVisible();
+        await page.keyboard.press("Escape");
+      }
+    });
+    if (this.size.width <= 540) await this.step("phone_actions", async () => {
+      try {
+        await this.checkPhoneActions();
+      } finally {
+        await page.setViewportSize({width: this.size.width, height: this.size.height});
+      }
+    });
+    if (this.size.type === "desktop") {
+      await this.step("review_links", async () => {
+        tests.external_review = await page.evaluate(async () => {
+          let copied, prompted;
+          window.umemDesktop = { copyText: text => { copied = text; return true; } };
+          window.confirm = msg => { prompted = msg; return true; };
+          const a = document.createElement("a");
+          a.target = "_blank";
+          a.href = "https://example.invalid/review";
+          document.body.append(a);
+          a.click();
+          const passed = copied === a.href && prompted?.includes(a.href);
+          a.href = "/?library=design#detail-title";
+          a.id = "review-link";
+          a.innerText = "查看目标";
+          return Boolean(passed);
+        });
+        await page.locator("#review-link").evaluate(a => a.click());
+        await page.waitForURL(url => url.searchParams.get("library") === "design");
+        tests.same_window_review = page.context().pages().length === 1;
+      });
+    }
+    await this.step("search", async () => {
+      await this.go();
+      const search = page.locator("input#filter-q:visible");
+      await search.evaluate(input => {
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", {bubbles: true}));
+        input.value = "青禾";
+        input.dispatchEvent(new InputEvent("input", {bubbles: true, isComposing: true}));
+        input.dispatchEvent(new CompositionEvent("compositionend", {bubbles: true, data: input.value}));
+      });
+      await page.waitForURL(url => url.searchParams.get("q") === "青禾");
+      tests.instant_results = await search.evaluate(e => e === document.activeElement) && await this.entries.count() === 2;
+      await search.press("Enter");
+      await page.waitForURL(url => url.searchParams.get("q") === "青禾");
+      tests.search = (await this.capture("search")).count === 2;
+    });
+    await this.step("filtered_return", async () => {
+      const params = { q: "青禾", layer: "L3", env: "global", sort: "created" };
+      await this.go(params);
+      await this.entries.filter({ hasText: "青禾发布进度" }).click();
+      await page.waitForURL(url => url.searchParams.has("topic"));
+      if (this.wide) {
+        tests.preserved_results = await this.entries.count() === 2;
+        await page.goBack();
+        await page.locator(".wb-browse #filter-q").waitFor();
+      } else {
+        await page.locator(".reading-back").click();
+      }
+      const restored = new URL(page.url()).searchParams;
+      tests.filtered_return = await this.entries.count() === 2 &&
+        Object.entries(params).every(([k, v]) => restored.get(k) === v);
+    });
+    await this.step("workbench", () => this.checkWorkbench());
+    if (this.wide) await this.step("preview_failure", async () => {
+      const fail = route => route.abort("failed");
+      const match = url => url.searchParams.has("topic");
+      await page.route(match, fail, {times: 1});
+      await this.go();
+      const recovery = page.locator(".wb-placeholder").filter({hasText: "重试"});
+      await recovery.waitFor();
+      await this.entries.first().click();
+      await page.locator(".wb-document #detail-title").waitFor();
+      tests.preview_recovery = !await recovery.isVisible() && !await page.locator(".wb-preview-loading").isVisible();
+    });
+    await this.step("scope", () => this.checkScope());
+    for (const library of ["design", "sample", "empty"]) {
+      await this.step(library, () => this.checkLibrary(library));
+    }
+    await this.step("skills", async () => {
+      await this.go({ tab: "skills" });
+      await this.capture("skills");
+      tests.skill_search = await page.locator('input#filter-q[aria-label="搜索技能"]').isVisible();
+    });
+    for (const view of ["activity", "clients", "sync_hub", "index", "upkeep"]) {
+      await this.step(view, async () => {
+        await this.go({ view });
+        await page.mouse.move(1, 1);
+        const metrics = await this.capture(view);
+        if (this.size.type === "web" && this.size.width <= 800) {
+          tests[view + "_toolbar"] = metrics.topbar[3] === this.report.metrics.activity.topbar[3];
+        }
+        const active = page.locator(this.size.type === "desktop" || this.wide ?
+          ".wb-rail-scroll a[aria-current]" : ".mode-tab[aria-current], .web-management a[aria-current]");
+        tests[view + "_selected"] = await active.count() === 1 &&
+          new URL(await active.getAttribute("href"), this.base).searchParams.get("view") ===
+            (view === "upkeep" ? "activity" : view);
+        if (view === "upkeep") {
+          const approvals = page.locator(".l0-review-panel .review-pending");
+          tests.daily_title = await page.locator(".l0-review-panel h3").count() === 0 &&
+            (await page.locator("#detail-title").innerText()).includes("记忆整理日报");
+          await approvals.click();
+          await page.waitForURL(url => url.searchParams.get("lens") === "attention");
+          tests.daily_approval = await page.locator(".wb-task[href*='proposal=']").count() === 1;
+        }
+        if (view === "clients") {
+          tests.single_client_card = await page.locator(".ops-flat").evaluate(panel => {
+            const names = [...panel.querySelectorAll(".agent-name-row strong")].map(e => e.textContent);
+            return names.length > 0 && new Set(names).size === names.length &&
+              panel.innerText.split("Claude Desktop").length <= 2;
+          });
+          if (this.size.type === "desktop") {
+            tests.management_search = await page.locator(".rail-quick").isVisible();
+            tests.management_height = await page.locator(".desk-top").evaluate(e => e.offsetHeight === 52);
+            tests.library_highlight = await page.locator(".wb-switch .library-switch:not([open])").count() === 1 &&
+              await page.locator(".wb-switch a[aria-current]").count() === 1;
+          }
+        } else if (view === "sync_hub") {
+          const drawers = page.locator(".mount-edit-drawer > summary");
+          tests.one_disclosure = await drawers.evaluateAll(items => items.length > 0 && items.every(e =>
+            getComputedStyle(e).display === "list-item" && !/[▾⌄▶]/u.test(e.textContent)
+          ));
+        } else if (view === "activity") {
+          tests.recent_titles = await page.locator(".activity-cols").evaluate(e =>
+            !!e.querySelector("a") && !e.innerText.includes(".md") &&
+              [...e.querySelectorAll("section")].every(s => s.querySelector("li"))
+          );
+        }
+      });
+    }
+  }
+
+  async create() {
+    const { page, editor, report: { tests } } = this;
+    const title = "验收记录 " + this.key;
+    const body = "这是一条由自动化操作创建的范围测试记录。";
+    await this.go();
+    await this.createLink.click();
+    const metrics = await this.capture("new");
+    if (await page.locator(".wb-rail").isVisible()) {
+      tests.editor_activity = (await page.locator(".wb-device").innerText()).includes("7 天活跃 2 端");
+    } else if (this.size.width === 600) {
+      await page.setViewportSize({width: 1100, height: 740});
+      await page.locator(".wb-device:not([aria-busy])").waitFor();
+      tests.editor_after_resize = (await page.locator(".wb-device").innerText()).includes("7 天活跃 2 端");
+      await page.setViewportSize({width: this.size.width, height: this.size.height});
+    }
+    tests.clean_editor = await page.evaluate(() => !window.__umemUi.hasDraft());
+    tests.show_save = metrics.saveVisible;
+    tests.show_body = metrics.editorVisible;
+    tests.single_focus = await editor.locator("#title").evaluate(e => {
+      e.focus();
+      const style = getComputedStyle(e);
+      return style.outlineStyle === "solid" && style.outlineWidth === "2px" &&
+        style.borderColor === "rgba(0, 0, 0, 0)" && style.boxShadow === "none" &&
+        style.backgroundColor === getComputedStyle(document.querySelector("#body")).backgroundColor;
+    });
+    tests.scope_default = await editor.evaluate(form => {
+      const fields = new FormData(form);
+      return fields.get("memory_scope") === "local" && fields.get("library") === "primary";
+    });
+    await editor.locator("#title").fill(title);
+    await editor.locator("textarea#body").fill(body);
+    const submit = page.locator('button[type=submit][form="memory-editor"]:visible');
+    tests.form_target = await submit.evaluate(e => e.form && new URL(e.form.action).pathname === "/save");
+    // The JS editor follows a JSON receipt asynchronously. Native form submits redirect directly.
+    const before = page.url();
+    await submit.click();
+    await page.waitForURL(url => url.href !== before && url.searchParams.has("notice"));
+    await this.capture("created");
+    tests.create = (await page.locator("body").innerText()).includes(body) && !(await editor.count());
+    for (const scope of ["global", "local"]) {
+      await page.locator(".inspector-scope").click();
+      await page.locator(".scope-confirm button[value='" + scope + "']").click();
+      await page.waitForURL(url => url.searchParams.get("notice") === "scope_" + scope);
+      tests["confirmed_" + scope] = (await page.locator(".inspector-full").innerText()).includes(body) &&
+        (await page.locator(".inspector-scope").innerText()).includes(scope === "global" ? "通用" : "仅本");
+    }
+    await this.go({ env: "local", q: title });
+    tests.saved_locally = await this.entries.filter({ hasText: title }).count() === 1;
+    await this.go({ env: "global", q: title });
+    tests.not_global = await this.entries.filter({ hasText: title }).count() === 0;
+  }
+
+  async reviewQueue() {
+    const { page, report: { tests } } = this;
+    await this.go({ lens: "attention" });
+    await page.locator(".wb-task").click();
+    await page.locator(".l0-edit-details summary").click();
+    const edited = "需明确核对目标文件和接收人后，再决定是否覆盖。";
+    await page.locator(".l0-edit-details textarea").fill(edited);
+    tests.proposal_draft = await page.evaluate(() => window.__umemUi.hasDraft());
+    await page.locator(".l0-edit-details button").click();
+    const approval = page.getByRole("button", {name:"批准修订并生效"});
+    await approval.waitFor();
+    tests.preview = (await page.locator(".review-card .diff-view").innerText()).includes(edited) &&
+      await page.evaluate(() => window.__umemUi.hasDraft());
+    await this.capture("preview");
+    await approval.click();
+    await page.waitForURL(url => url.searchParams.get("notice") === "l0_approved");
+    await page.locator("#detail-title").filter({hasText:"访谈整理进展"}).waitFor();
+    tests.approve = await page.locator(".wb-task").count() === 0 &&
+      await page.locator(".review-prompt").isVisible() &&
+      await page.locator('[data-count="attention"]').textContent() === "1";
+    await this.go({topic: "constraints/confirm-overwrite.md"});
+    tests.revised_content = (await page.locator(".wb-body").innerText()).includes(edited);
+    await this.go({lens: "attention"});
+    await this.entries.filter({hasText: "访谈整理进展"}).click();
+    await page.locator("#detail-title").filter({hasText:"访谈整理进展"}).waitFor();
+    await page.locator('form[action^="/verify_topic"] button').click();
+    await page.waitForURL(url => url.searchParams.get("notice") === "topic_verified");
+    tests.cleared = !await this.entries.count() && !await page.locator(".wb-task").count() &&
+      await page.locator('[data-count="attention"]').textContent() === "" &&
+      (await page.locator(".wb-placeholder").textContent()).includes("已处理完毕");
+  }
+
+  async importDraft() {
+    const { page, report: { tests } } = this;
+    const title = "导入测试 " + this.key;
+    const text = "带有人工修订的待确认正文 " + this.key;
+    await this.go({ view: "memory_import", client: "gemini" });
+    const paste = page.locator('.import-review form.edit-form:has(input[value="text"])');
+    await paste.locator('input[name="title"]').fill(title);
+    await paste.locator("textarea").fill(text);
+    tests.paste_guard = await page.evaluate(() => window.__umemUi.hasDraft());
+    await paste.locator('button[type="submit"]').click();
+    await page.waitForURL(url => url.searchParams.get("notice") === "import_pending");
+    // Simulate typing after HTML is available but before the deferred editor script runs.
+    await page.addInitScript(() => document.addEventListener("readystatechange", () => {
+      if (document.readyState !== "interactive") return;
+      const field = document.querySelector('.import-review form:has(input[value="approve"]) textarea');
+      if (field) field.value += " 提前输入";
+    }));
+    await page.locator(".import-review .entry-list a").filter({ hasText: title }).click();
+    await page.waitForLoadState("load");
+    const review = page.locator('.import-review form.edit-form:has(input[value="approve"])');
+    tests.early_draft = await page.evaluate(() => window.__umemUi.hasDraft());
+    await review.locator("textarea").fill(text);
+    tests.draft_reverted = await page.evaluate(() => !window.__umemUi.hasDraft());
+    await review.locator("textarea").fill(text + " 已核对");
+    tests.review_guard = await page.evaluate(() => window.__umemUi.hasDraft());
+    await review.locator('label[for="layer-opt-L3"]').click();
+    await review.locator('button[type="submit"]').click();
+    await page.waitForURL(url => url.searchParams.get("notice") === "memory_import_approved");
+    tests.review_save = (await page.locator("body").innerText()).includes(text + " 已核对");
+  }
+
+  finish() {
+    const { metrics, tests, errors } = this.report;
+    const failed = Object.keys(tests).filter(k => !tests[k]);
+    const summary = {
+      key: this.key, shown: metrics.list?.shown, checks: Object.keys(tests).length, failed, errors,
+      passed: !failed.length && !errors.length,
+    };
+    writeJSON(this.key, this.report);
+    console.log(JSON.stringify(summary));
+    return summary;
+  }
+}
+
+async function main() {
+  let chromium;
+  try {
+    ({ chromium } = require("playwright-core"));
+  } catch (error) {
+    console.error("Install playwright-core or set NODE_PATH to the directory containing it.");
+    throw error;
+  }
+  const executable = executablePath || (process.env.PLAYWRIGHT_BROWSERS_PATH && chromium.executablePath());
+  const browser = await chromium.launch({
+    headless: true,
+    ...(executable ? { executablePath: executable } : { channel: "chrome" }),
+    args: ["--disable-background-networking", "--disable-sync"],
+  });
+  try {
+    const scenarios = await Promise.all(sizes.map(async size => {
+      const page = await browser.newPage({
+        viewport: { width: size.width, height: size.height }, colorScheme: size.dark ? "dark" : "light",
+        reducedMotion: "reduce", serviceWorkers: "block", hasTouch: size.width <= 540,
+      });
+      // Exercise the Mac CSS and updater state, without creating a native window.
+      if (size.type === "desktop") await page.addInitScript(() => {
+        Object.defineProperty(navigator, "platform", {value: "MacIntel"});
+        window.umemDesktop = {
+          onUpdateState(listener) { window.showUpdate = listener; },
+          async dismissNotice() { return {currentVersion: "1.2.3", status: "idle"}; },
+          async getUpdateState() { return { currentVersion: "1.2.3", status: "idle" }; },
+        };
+      });
+      return new Scenario(page, size);
+    }));
+    // All windows share the same libraries. Finish list checks before changing the corpus.
+    await Promise.all(scenarios.map(scenario => scenario.browse()));
+    await scenarios[0].step("reviewQueue", () => scenarios[0].reviewQueue());
+    for (const scenario of scenarios) {
+      await scenario.step("create", () => scenario.create());
+      await scenario.step("import", () => scenario.importDraft());
+    }
+    const results = scenarios.map(scenario => scenario.finish());
+    const passed = results.every(result => result.passed);
+    writeJSON("summary", { passed, browser: browser.version(), results });
+    if (!passed) process.exitCode = 1;
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

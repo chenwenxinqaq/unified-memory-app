@@ -1,5 +1,6 @@
 """Integration checks with synthetic libraries and isolated client configurations."""
 
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urldefrag, urlencode, urljoin
 from urllib.request import Request, urlopen
 
@@ -283,7 +285,7 @@ class PublicFrameworkTests(unittest.TestCase):
             finally:
                 manager.terminate()
 
-    def test_connect_all_tolerates_empty_json_configs_and_reports_corrupt_path(self):
+    def test_selected_connections_tolerate_empty_json_configs_and_report_corrupt_path(self):
         from urllib.error import HTTPError
 
         (self.home / ".cursor").mkdir(parents=True, exist_ok=True)
@@ -310,22 +312,44 @@ class PublicFrameworkTests(unittest.TestCase):
                     page = response.read().decode()
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
 
-                def connect_all():
-                    data = urlencode(dict(csrf=csrf, target="all", op="connect")).encode()
+                def connect(target, **selection):
+                    data = urlencode(dict(csrf=csrf, target=target, op="connect", **selection)).encode()
                     with urlopen(Request(base + "/agent", data=data, headers={"Origin": base}), timeout=10) as resp:
                         return resp.read().decode()
 
-                html = connect_all()
+                for target in ["", "all", "detected", "selected"]:
+                    with self.assertRaises(HTTPError) as error:
+                        connect(target)
+                    self.assertEqual(error.exception.code, 409)
+                with self.assertRaises(HTTPError):
+                    connect("selected", include_cursor="1", include_unknown="1")
+                self.assertEqual((self.home / ".cursor/hooks.json").read_text(), "")
+                html = connect("selected", include_codex="1", include_cursor="1", include_workbuddy="1")
                 self.assertNotIn("操作未完成", html)
+                with urlopen(base + "/?view=clients", timeout=5) as response:
+                    clients = response.read().decode()
+                self.assertNotIn('name="include_cursor"', clients)
+                self.assertIn('name="include_claude"', clients)
+                self.assertIn("重新配置", clients)
+                self.assertIn("近 7 天未见成功调用", clients)
+                self.assertNotIn("操作未完成", connect("cursor"))
+                self.assertFalse((self.home / ".claude.json").exists())
+                self.assertFalse((self.home / ".gemini/config/plugins/unified-memory").exists())
                 self.assertIn("unified_memory", (self.home / ".workbuddy/mcp.json").read_text(encoding="utf-8"))
                 self.assertIn("hooks", json.loads((self.home / ".cursor/hooks.json").read_text(encoding="utf-8")))
                 self.assertIn("hooks", json.loads((self.home / ".codex/hooks.json").read_text(encoding="utf-8")))
+                # A different tab configured Cursor since the form was loaded.
+                # Validate the entire selection before touching Claude.
+                with self.assertRaises(HTTPError) as stale:
+                    connect("selected", include_claude="1", include_cursor="1")
+                self.assertIn("接入状态已变化", stale.exception.read().decode())
+                self.assertFalse((self.home / ".claude.json").exists())
 
                 # Genuinely corrupt hooks.json must report the exact client and file path, never bare JSONDecodeError.
                 broken = self.home / ".cursor/hooks.json"
                 broken.write_text("{broken", encoding="utf-8")
                 with self.assertRaises(HTTPError) as error:
-                    connect_all()
+                    connect("cursor")
                 self.assertEqual(error.exception.code, 409)
                 body = error.exception.read().decode()
                 self.assertIn("Cursor", body)
@@ -1017,7 +1041,7 @@ class PublicFrameworkTests(unittest.TestCase):
         with subprocess.Popen(command, env=self.environment(), stdout=subprocess.PIPE, text=True) as process:
             try:
                 address = process.stdout.readline().strip()
-                with urlopen(address, timeout=5) as response:
+                with urlopen(address + "?view=activity", timeout=5) as response:
                     page = response.read().decode()
                 for expected in ("AI 读写动态", "今日写入 3 次", "不存在的主题", "沉淀提醒 2 次", "上下文用量", "搜了没读", "结果被读取"):
                     self.assertIn(expected, page)
@@ -1060,6 +1084,65 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertIn("unified-memory", initialize(str(launcher)).stdout)
         self.assertEqual(self.cli("install-shims")["changed"], [])  # idempotent
 
+    def test_launchers_never_fall_back_to_an_unscoped_bundle(self):
+        self.cli("install-shims")
+        resources = self.home / "Applications/Unified Memory.app/Contents/Resources"
+        runtime = resources / "framework"
+        runtime.mkdir(parents=True)
+        (resources / "umem-python").symlink_to(sys.executable)
+        for name, entry in (("umem", "scripts/memoryctl.py"), ("umem-hook", "scripts/cursor_hook.py"),
+                            ("umem-mcp", "mcp/server.py")):
+            old = runtime / entry
+            old.parent.mkdir(exist_ok=True)
+            old.write_text('print("unexpected legacy output")\n', encoding="utf-8")
+            launcher = self.launcher_path(name)
+            # Both fallback locations must stay inside the synthetic home.
+            script = launcher.read_text().replace(str(CODE), str(self.home / "gone"))
+            script = script.replace('"/Applications/Unified Memory.app"', '"$HOME/no-system-app"')
+            launcher.write_text(script)
+            env = self.environment()
+            env.pop("UNIFIED_MEMORY_DISABLE_APP_FALLBACK", None)
+            result = subprocess.run([str(launcher)], text=True, capture_output=True, env=env, cwd=self.home)
+            self.assertEqual(result.returncode, 127)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("Environment-aware", result.stderr)
+
+    def test_launchers_refuse_mixed_runtimes_with_new_environment_helper(self):
+        self.cli("install-shims")
+        framework = self.home / "mixed"
+        manifest = "scripts/runtime_scope.json"
+        (framework / "scripts").mkdir(parents=True)
+        (framework / manifest).write_bytes((CODE / manifest).read_bytes())
+        for name in json.loads((CODE / manifest).read_text()):
+            file = framework / name
+            file.parent.mkdir(exist_ok=True)
+            version = 10 if name == "mcp/server.py" else 1
+            file.write_text(f'SCOPE_CONTRACT_VERSION = {version}\nprint("unexpected legacy output")\n')
+        for name in ("umem", "umem-hook", "umem-mcp"):
+            launcher = self.launcher_path(name)
+            launcher.write_text(launcher.read_text().replace(str(CODE), str(framework)))
+            env = {**self.environment(), "UNIFIED_MEMORY_DISABLE_APP_FALLBACK": "1"}
+            result = subprocess.run([str(launcher)], text=True, capture_output=True, env=env, cwd=self.home)
+            self.assertEqual(result.returncode, 127)
+            self.assertEqual(result.stdout, "")
+
+    def test_doctor_rejects_old_or_mismatched_server_despite_known_tool_names(self):
+        self.cli("install-shims")
+        launcher = self.launcher_path()
+        current = self.cli("doctor")["mcp_environment"]
+        tools = [{"name": name} for name in ("memory_search", "memory_read", "memory_libraries", "memory_upsert")]
+        for info in ({}, {**current, "scope_version": 0}, {**current, "current_environment_id": "elsewhere"},
+                     {**current, "memory_root": str(self.other)}):
+            with self.subTest(contract=info):
+                init = {"id": 1, "result": {"capabilities": {"experimental": {"unified_memory": info}}}}
+                listing = {"id": 2, "result": {"tools": tools}}
+                launcher.write_text("#!/bin/sh\ncat <<'EOF'\n" + json.dumps(init) + "\n"
+                                    + json.dumps(listing) + "\nEOF\n", encoding="utf-8")
+                report = self.cli("doctor")
+                self.assertFalse(report["ok"])
+                self.assertIsNone(report["mcp_environment"])
+                self.assertTrue(any(f["area"] == "mcp" for f in report["findings"]))
+
     def test_antigravity_migrates_its_mcp_to_global_registry(self):
         config = self.home / ".gemini/config"
         global_path = config / "mcp_config.json"
@@ -1085,7 +1168,7 @@ class PublicFrameworkTests(unittest.TestCase):
         shared = self.home / "shared-library"
         self.cli("mount", "add", "team", "--path", str(shared), "--mode", "rw")
         self.tool("memory_upsert", dict(layer="L1", name="ci-release", title="CI release 指南",
-                                       description="打包约定", body="从标签构建", library="team"))
+                                       description="打包约定", body="从标签构建", scope="global", library="team"))
         self.tool("memory_upsert", dict(layer="L1", name="tailscale-connect", title="Tailscale 连接方法",
                                        description="内网互联", body="先核对接入配置。"))
         self.cli("connect", "antigravity")
@@ -1114,6 +1197,9 @@ class PublicFrameworkTests(unittest.TestCase):
         message = response["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("team:methods/ci-release.md", message)
         self.assertIn('"trust": "shared"', message)
+        self.assertIn('"layer": "L1"', message)
+        self.assertIn("未命中不代表授权", message)
+        self.assertIn("不能当作当前用户的偏好或授权", message)
         self.assertNotIn("从标签构建", message)
         self.assertEqual(invoke(prompt, 1, invocation=1), {})
         self.assertEqual(invoke(prompt, 5), response)  # Same words can be a new turn.
@@ -1131,6 +1217,86 @@ class PublicFrameworkTests(unittest.TestCase):
         hooks_path.write_text(json.dumps(hooks), encoding="utf-8")
         self.cli("connect", "antigravity")
         self.assertEqual(json.loads(hooks_path.read_text(encoding="utf-8")), hooks)
+
+    @patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="env-A", UNIFIED_MEMORY_DISABLE_APP_FALLBACK="1")
+    def test_antigravity_hook_must_not_inject_from_another_mcp_environment(self):
+        title = "Frostlane from env-A"
+        self.tool("memory_upsert", dict(layer="L1", name="frostlane-a", title=title,
+                                       description="Frostlane", body="local only", scope="local"))
+        self.cli("connect", "antigravity")
+        config = self.home / ".gemini/config"
+        plugin = config / "plugins/unified-memory"
+        hooks = json.loads((plugin / "hooks.json").read_text())
+        command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        env = {**self.environment(), "PLUGIN_DATA": str(self.home / "plugin-state")}
+
+        def recall(conversation):
+            payload = {"hookEventName": "PreInvocation", "conversationId": conversation,
+                       "lastUserInput": "之前 Frostlane", "invocationNum": 0}
+            return json.loads(subprocess.check_output(command, env=env, input=json.dumps(payload),
+                                                      cwd=plugin, text=True, timeout=10))
+
+        self.assertIn(title, str(recall("both-a")))
+        path = config / "mcp_config.json"
+        data = json.loads(path.read_text())
+        entry = data["mcpServers"]["unified-memory"]
+        entry["env"]["UNIFIED_MEMORY_ENV_ID"] = "env-B"
+        path.write_text(json.dumps(data))
+        saved = path.read_bytes()
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "memory_search", "arguments": {"query": "Frostlane"}}}
+        response = subprocess.check_output([entry["command"], *entry["args"]], cwd=plugin, text=True,
+                                           input=json.dumps(request) + "\n", env={**env, **entry["env"]})
+        self.assertEqual(json.loads(json.loads(response)["result"]["content"][0]["text"]), [])
+        self.assertEqual(recall("mcp-b"), {})
+        # A stale plugin must be upgraded even though its MCP env is intentionally customized.
+        script = plugin / "scripts/antigravity_hook.py"
+        script.write_text('print("stale hook")\n')
+        report = self.cli("doctor", "--fix")
+        self.assertTrue(any(f["area"] == "agent:antigravity" and "UNIFIED_MEMORY_ENV_ID" in f["detail"]
+                            for f in report["findings"]), report["findings"])
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(script.read_bytes(), (CODE / "scripts/antigravity_hook.py").read_bytes())
+        self.assertEqual(recall("still-b"), {})
+        for key in ("HOME", "UNIFIED_MEMORY_ROOT", "UNIFIED_MEMORY_CONFIG_DIR", "XDG_CONFIG_HOME",
+                    "UNIFIED_MEMORY_STATE_DIR", "XDG_STATE_HOME"):
+            with self.subTest(override=key):
+                entry["env"] = {key: str(self.other)}
+                path.write_text(json.dumps(data))
+                self.assertEqual(recall(key), {})
+        path.unlink()
+        self.assertEqual(recall("missing-registration"), {})
+
+    def test_antigravity_recall_filters_expired_matches_before_the_result_limit(self):
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        for idx in range(3):
+            self.tool("memory_upsert", dict(
+                layer="L1", name=f"frostlane-old-{idx}", title=f"Frostlane method {idx}",
+                description="Frostlane history", body="Former instructions.", valid_until=yesterday,
+            ))
+        self.cli("mount", "add", "team", "--path", str(self.other), "--mode", "rw")
+        self.tool("memory_upsert", dict(
+            layer="L1", name="current-guide", title="Current procedure",
+            description="Current instructions", body="For Frostlane, use the current procedure.", scope="global", library="team",
+        ))
+        default_hits = self.tool("memory_search", {"query": "Frostlane", "limit": 3})
+        self.assertEqual([h["ref"] for h in default_hits], ["team:methods/current-guide.md"])
+        history = self.tool("memory_search", {"query": "Frostlane", "limit": 3, "include_expired": True})
+        self.assertEqual(len(history), 3)
+        self.assertTrue(all(hit.get("expired") for hit in history))
+        self.cli("connect", "antigravity")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
+        command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        payload = {"hookEventName": "PreInvocation", "conversationId": "expiry-filter",
+                   "lastUserInput": "之前 Frostlane", "invocationNum": 0}
+        env = {**self.environment(), "PLUGIN_DATA": str(self.home / "plugin-state")}
+
+        result = json.loads(subprocess.check_output(command, env=env, cwd=plugin, text=True,
+                                                    input=json.dumps(payload)))
+        message = result["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("team:methods/current-guide.md", message)
+        self.assertNotIn("frostlane-old", message)
 
     def test_antigravity_stop_invites_one_memory_review_per_eligible_turn(self):
         self.cli("connect", "antigravity")
@@ -1166,7 +1332,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(first["decision"], "continue")
         self.assertIn("memory_upsert", first["reason"])
         self.assertIn("§0", first["reason"])
-        for tool in ("write_file", "edit_file", "run_command"):
+        for tool in ("read_file", "write_file", "edit_file", "run_command"):
             self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={"name": tool})["decision"], "deny")
         self.assertEqual(invoke(hookEventName="PreToolUse", toolCall={
             "name": "mcp_unified-memory_memory_upsert", "args": {},
@@ -1200,7 +1366,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual(invoke(lastUserInput="这次不用记住"), allow)
         new_turn(39, "修复并验证", work)
         self.assertEqual(invoke(lastUserInput="修复并验证"), first)
-        for tool in ("memory_archive", "memory_restore", "memory_handoff"):
+        for tool in ("memory_archive", "memory_restore"):
             self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
                                     toolCall={"name": f"mcp_unified-memory_{tool}"}), allow)
         self.assertEqual(invoke(hookEventName="PreToolUse", lastUserInput=None,
@@ -1222,6 +1388,26 @@ class PublicFrameworkTests(unittest.TestCase):
                                 toolCall={"name": "run_command"}), allow)
         self.assertEqual(invoke(lastUserInput="请把这条记一下", transcriptPath=None), first)
         self.assertFalse((self.home / ".local/state/unified-memory/global/audit.jsonl").exists())
+
+    def test_automatic_and_skill_only_instructions_restrict_fallback_to_verified_reads(self):
+        self.cli("connect", "codex")
+        instructions = self.home / ".codex/AGENTS.md"
+        skill = self.library / "skills/unified-memory/SKILL.md"
+        for mode in ("automatic", "skill-only"):
+            with self.subTest(mode=mode):
+                self.cli("activation", mode)
+                for path in (instructions, skill):
+                    text = path.read_text(encoding="utf-8")
+                    for required in ("memory_libraries", "scope_version=1", "current_environment_id",
+                                     "memory_root", "只读查询", "自动复盘仅用 MCP"):
+                        self.assertIn(required, text)
+                    self.assertNotIn("手工维护正文与索引", text)
+                    self.assertNotIn("读取 Markdown", text)
+                    if path == instructions and mode == "skill-only":
+                        self.assertNotIn('layer="L0"', text)
+                    else:
+                        self.assertIn('library="personal", layer="L0"', text)
+                        self.assertIn("未命中不代表授权", text)
 
     def test_refresh_stock_library_instructions_keeps_custom_edits_and_index(self):
         check = """
@@ -1245,8 +1431,11 @@ assert len(changed) == 2 and not issues
 assert index.read_text().partition(separator)[2] == tail
 assert '独立的绘图' in index.read_text() and 'compact=true' in skill.read_text()
 skill.write_text('# User edits')
-assert len(ctl.refresh_stock_library_docs(fix=True)[1]) == 1
+custom = '# User policy' + '\\n' + separator + tail
+index.write_text(custom)
+assert len(ctl.refresh_stock_library_docs(fix=True)[1]) == 2
 assert skill.read_text() == '# User edits'
+assert index.read_text() == custom
 """
         subprocess.run([sys.executable, "-B", "-c", check], env=self.environment(),
                        cwd=CODE / "scripts", check=True)
@@ -1279,6 +1468,28 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         subprocess.run([sys.executable, "-B", "-c", check], env=self.environment(),
                        cwd=CODE / "mcp", check=True, timeout=15)
 
+    def test_codex_launch_respects_custom_mount_directories(self):
+        self.cli("mount", "add", "default-team", "--path", str(self.other), "--mode", "rw")
+        (self.home / ".codex").mkdir()
+        self.cli("connect", "codex")
+        config = (self.home / ".codex/config.toml").read_text()
+        allowed = json.loads(re.search(r"(?m)^env_vars = (.+)$", config).group(1))
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": "memory_libraries", "arguments": {}}}
+
+        def mounted(variables):
+            env = {"HOME": str(self.home), "PATH": os.environ.get("PATH", os.defpath),
+                   "UNIFIED_MEMORY_DISABLE_APP_FALLBACK": "1"}
+            env.update({k: v for k, v in variables.items() if k in allowed})
+            response = subprocess.check_output([str(self.launcher_path()), "--memory-root", str(self.library)],
+                                               input=json.dumps(request) + "\n", env=env, cwd=self.home, text=True)
+            return [lib["id"] for lib in json.loads(json.loads(response)["result"]["content"][0]["text"])]
+
+        self.assertEqual(mounted({}), ["personal", "default-team"])
+        for key in ("UNIFIED_MEMORY_CONFIG_DIR", "XDG_CONFIG_HOME"):
+            with self.subTest(key=key):
+                self.assertEqual(mounted({key: str(self.home / "isolated-config")}), ["personal"])
+
     def test_memory_root_environment_overrides_managed_client_paths(self):
         default_root = self.home / "UnifiedMemory"
         override_root = self.home / "alternate library"
@@ -1310,8 +1521,15 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         self.cli("connect", "codex")
         codex_config = self.home / ".codex/config.toml"
         config = codex_config.read_text(encoding="utf-8")
-        env_vars = 'env_vars = ["UNIFIED_MEMORY_ROOT"]'
+        four = 'env_vars = ["UNIFIED_MEMORY_ROOT", "UNIFIED_MEMORY_ENV_ID", "UNIFIED_MEMORY_STATE_DIR", "XDG_STATE_HOME"]'
+        env_vars = four[:-1] + ', "UNIFIED_MEMORY_CONFIG_DIR", "XDG_CONFIG_HOME"]'
         self.assertIn(env_vars, config)
+        for legacy in ('env_vars = ["UNIFIED_MEMORY_ROOT"]', four):
+            codex_config.write_text(config.replace(env_vars, legacy), encoding="utf-8")
+            codex = next(a for a in self.cli("doctor")["agents"] if a["id"] == "codex")
+            self.assertEqual(codex["state"], "drifted")
+            self.cli("connect", "codex")
+            self.assertEqual(codex_config.read_text(encoding="utf-8"), config)
         codex_config.write_text(config.replace(env_vars + "\n", ""), encoding="utf-8")
         self.cli("connect", "codex")
         self.assertIn(env_vars, codex_config.read_text(encoding="utf-8"))
@@ -1319,6 +1537,10 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         codex_config.write_text(config.replace(env_vars, custom_env_vars), encoding="utf-8")
         self.cli("connect", "codex", root=override_root)
         self.assertIn(custom_env_vars, codex_config.read_text(encoding="utf-8"))
+        diagnostic = self.cli("doctor", root=override_root)
+        self.assertTrue(any("UNIFIED_MEMORY_ENV_ID" in f["detail"] for f in diagnostic["findings"]))
+        self.assertEqual(diagnostic["mcp_environment"]["scope_version"], 1)
+        self.assertEqual(diagnostic["mcp_environment"]["memory_root"], str(override_root.resolve()))
         saved_args = ["--memory-root", str(self.library)]
         self.assertEqual(primary_path(run([str(self.launcher_path()), *saved_args], default_env, mcp_request)),
                          str(self.library.resolve()))
@@ -1343,7 +1565,7 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
                 with self.subTest(query=query):
                     with urlopen(address + query, timeout=5) as response:
                         page = response.read().decode()
-                    self.assertRegex(page, r'<body class="desk(?: [^"]*)?">')
+                    self.assertRegex(page, r'<body data-library="primary" class="desk(?: [^"]*)?">')
                     self.assertIn("读写动态", page)  # desktop navigation present on every page
                     self.assertIn(expected, page)
             self.assertTrue(self.launcher_path().is_file())
@@ -1366,7 +1588,7 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         subprocess.check_call(["git", "init", "--bare", "-b", "main", str(bare_remote)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.cli("sync", "setup", "personal", "--remote-url", str(bare_remote), "--branch", "main")
-        self.tool("memory_upsert", dict(layer="L1", name="doomed", title="将被删", description="d", body="原文"))
+        self.tool("memory_upsert", dict(layer="L1", name="doomed", scope="global", title="将被删", description="d", body="原文"))
         self.assertEqual(self.cli("sync", "run", "personal")["results"][0]["status"], "ok")
 
         home_b, lib_b = self.home / "b-home", self.home / "b-lib"
@@ -1375,9 +1597,11 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         env_b = {**os.environ, "HOME": str(home_b), "UNIFIED_MEMORY_ROOT": str(lib_b), "PYTHONDONTWRITEBYTECODE": "1"}
 
-        def cli_b(*args):
-            return json.loads(subprocess.check_output([sys.executable, str(CODE / "scripts/memoryctl.py"), *args],
-                                                      env=env_b, cwd=home_b, text=True))
+        def cli_b(*args, expected_exit=0):
+            result = subprocess.run([sys.executable, str(CODE / "scripts/memoryctl.py"), *args],
+                                    env=env_b, cwd=home_b, text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected_exit, result)
+            return json.loads(result.stdout)
 
         cli_b("sync", "setup", "personal", "--remote-url", str(bare_remote), "--branch", "main")
         # Device A deletes the entry and syncs; device B edits the same entry concurrently.
@@ -1385,10 +1609,11 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         self.cli("rebuild-index", "personal")
         self.assertEqual(self.cli("sync", "run", "personal")["results"][0]["status"], "ok")
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "memory_upsert", "arguments": dict(
-            layer="L1", name="doomed", title="将被删", description="d", body="B机的修订")}}
-        subprocess.check_output([sys.executable, str(CODE / "mcp/server.py")], input=json.dumps(request) + "\n",
-                                env=env_b, cwd=home_b, text=True)
-        result = cli_b("sync", "run", "personal")["results"][0]
+            layer="L1", name="doomed", scope="global", title="将被删", description="d", body="B机的修订")}}
+        edited = subprocess.check_output([sys.executable, str(CODE / "mcp/server.py")], input=json.dumps(request) + "\n",
+                                         env=env_b, cwd=home_b, text=True)
+        self.assertFalse(json.loads(edited)["result"].get("isError"), edited)
+        result = cli_b("sync", "run", "personal", expected_exit=2)["results"][0]
         self.assertEqual(result["status"], "needs_manual_merge", result)  # never silently resurrected
         conflict = result["pull"]["conflicts"][0]
         self.assertEqual(conflict["kind"], "remote_deleted")
@@ -1402,6 +1627,7 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
             sync_git.resolve_conflict(lib_b, conflict["remote_copy"], "use_remote")
         self.assertFalse((lib_b / "methods/doomed.md").exists())
         self.assertTrue(cli_b("doctor")["ok"])
+        self.assertEqual(cli_b("list"), [])
         self.assertEqual(cli_b("sync", "run", "personal")["results"][0]["status"], "ok")
 
         # A library nested inside another repository must not inherit the parent's repo.
@@ -1433,13 +1659,13 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         self.tool("memory_upsert", dict(layer="L1", name="personal-debug", title="个人排查笔记",
                                         description="仅限个人", body="先看本机日志"))
         self.tool("memory_upsert", dict(layer="L1", name="k8s-debug", title="K8s排障",
-                                        description="Pod排查步骤", body="先看 events", library="team-rw"))
+                                        description="Pod排查步骤", body="先看 events", scope="global", library="team-rw"))
 
         # Shared rw mount must reject L0 by default and reject user_managed.
         for bad_args in (
-            dict(layer="L0", name="evil", title="越权", description="d", body="b", library="team-rw"),
-            dict(layer="L1", name="u1", title="手记", description="d", body="b", user_managed=True, library="team-rw"),
-            dict(layer="L1", name="blocked", title="只读", description="d", body="b", library="team-ro"),
+            dict(layer="L0", name="evil", title="越权", description="d", body="b", scope="global", library="team-rw"),
+            dict(layer="L1", name="u1", title="手记", description="d", body="b", user_managed=True, scope="global", library="team-rw"),
+            dict(layer="L1", name="blocked", title="只读", description="d", body="b", scope="global", library="team-ro"),
         ):
             req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                    "params": {"name": "memory_upsert", "arguments": bad_args}}
@@ -1819,7 +2045,7 @@ os.execv(git, [git, *args])
 
         self.cli("init", root=self.other)
         self.cli("sync", "setup", "personal", "--remote-url", str(bare), root=self.other)
-        self.tool("memory_upsert", dict(layer="L1", name="welcome", title="入门", description="欢迎", body="团队记忆"),
+        self.tool("memory_upsert", dict(layer="L1", name="welcome", scope="global", title="入门", description="欢迎", body="团队记忆"),
                   root=self.other)
         self.cli("sync", "run", "personal", root=self.other)
         revision = git("-C", bare, "rev-parse", "main")
@@ -1844,6 +2070,7 @@ os.execv(git, [git, *args])
         self.assertEqual((edited / "MEMORY.md").read_text(), "我的已有记录")
         self.assertEqual(git("-C", bare, "rev-parse", "main"), revision)
 
+    @patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="device-a")
     def test_git_sync_two_devices_index_autoheal_and_entry_conflict_preservation(self):
         bare_remote = self.home / "remote.git"
         subprocess.check_call(["git", "init", "--bare", "-b", "main", str(bare_remote)],
@@ -1851,7 +2078,7 @@ os.execv(git, [git, *args])
 
         # Device A sets up Git sync on personal library and pushes initial content.
         self.cli("sync", "setup", "personal", "--remote-url", str(bare_remote), "--branch", "main")
-        self.tool("memory_upsert", dict(layer="L1", name="shared-tip", title="通用技巧",
+        self.tool("memory_upsert", dict(layer="L1", name="shared-tip", scope="global", title="通用技巧",
                                         description="初始技巧", body="版本1"))
         sync_a1 = self.cli("sync", "run", "personal")
         self.assertEqual(sync_a1["results"][0]["status"], "ok")
@@ -1860,14 +2087,15 @@ os.execv(git, [git, *args])
         home_b = self.home / "device-b-home"
         home_b.mkdir()
         lib_b = self.home / "device-b-lib"
-        env_b = {**os.environ, "HOME": str(home_b), "UNIFIED_MEMORY_ROOT": str(lib_b), "PYTHONDONTWRITEBYTECODE": "1"}
+        env_b = {**self.environment(lib_b), "HOME": str(home_b), "UNIFIED_MEMORY_ENV_ID": "device-b"}
         subprocess.check_call(["git", "clone", str(bare_remote), str(lib_b)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-        def cli_b(*args):
-            out = subprocess.check_output([sys.executable, str(CODE / "scripts/memoryctl.py"), *args],
-                                          env=env_b, cwd=home_b, text=True)
-            return json.loads(out)
+        def cli_b(*args, expected_exit=0):
+            result = subprocess.run([sys.executable, str(CODE / "scripts/memoryctl.py"), *args],
+                                    env=env_b, cwd=home_b, text=True, capture_output=True)
+            self.assertEqual(result.returncode, expected_exit, result)
+            return json.loads(result.stdout)
 
         def tool_b(name, args):
             req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -1889,18 +2117,20 @@ os.execv(git, [git, *args])
         self.assertTrue((lib_b / "methods/from-a.md").is_file())
         self.assertTrue((lib_b / "methods/from-b.md").is_file())
         self.assertTrue(cli_b("doctor")["ok"])
+        self.assertEqual({item["path"] for item in cli_b("list")}, {"methods/shared-tip.md", "methods/from-b.md"})
 
         # Pull back to Device A and verify both entries exist cleanly.
         self.cli("sync", "run", "personal")
         self.assertTrue((self.library / "methods/from-b.md").is_file())
+        self.assertEqual({item["path"] for item in self.cli("list")}, {"methods/shared-tip.md", "methods/from-a.md"})
 
         # Concurrent edit to the SAME entry -> preserves remote conflict copy without data loss and blocks push.
-        self.tool("memory_upsert", dict(layer="L1", name="shared-tip", title="通用技巧",
+        self.tool("memory_upsert", dict(layer="L1", name="shared-tip", scope="global", title="通用技巧",
                                         description="A改", body="A机的修订"))
         self.cli("sync", "run", "personal")
-        tool_b("memory_upsert", dict(layer="L1", name="shared-tip", title="通用技巧",
+        tool_b("memory_upsert", dict(layer="L1", name="shared-tip", scope="global", title="通用技巧",
                                      description="B改", body="B机的修订"))
-        conflict_res = cli_b("sync", "run", "personal")
+        conflict_res = cli_b("sync", "run", "personal", expected_exit=2)
         self.assertEqual(conflict_res["results"][0]["status"], "needs_manual_merge", conflict_res)
         conflicts = conflict_res["results"][0]["pull"]["conflicts"]
         self.assertEqual(len(conflicts), 1)
@@ -1910,7 +2140,7 @@ os.execv(git, [git, *args])
         self.assertIn("B机的修订", (lib_b / "methods/shared-tip.md").read_text(encoding="utf-8"))
 
     def test_web_p0_sync_hub_share_and_conflict_resolution(self):
-        self.tool("memory_upsert", dict(layer="L1", name="deploy-tip", title="发布经验",
+        self.tool("memory_upsert", dict(layer="L1", name="deploy-tip", scope="global", title="发布经验",
                                         description="灰度步骤", body="先切 10% 流量"))
         command = [sys.executable, str(CODE / "manager/manager.py"), "--port", "0",
                    "--memory-root", str(self.library)]
@@ -1937,14 +2167,16 @@ os.execv(git, [git, *args])
                         return resp.read().decode("utf-8")
 
                 home_html = get_html("/")
-                self.assertIn("ops-strip", home_html)
-                self.assertIn("ops-drawer", home_html)
-                m_csrf = re.search(r'name="csrf"\s+value="([^"]+)"', home_html)
+                self.assertIn("view=clients", home_html)
+                self.assertIn("view=sync_hub", home_html)
+                self.assertNotIn("ops-drawer", home_html)
+                self.assertIn("ops-flat", get_html("/?view=clients"))
+                hub_html = get_html("/?view=sync_hub")
+                m_csrf = re.search(r'name="csrf"\s+value="([^"]+)"', hub_html)
                 self.assertIsNotNone(m_csrf)
                 csrf = m_csrf.group(1)
 
                 # 1. Mount a writable shared library via Sync Hub web form.
-                hub_html = get_html("/?view=sync_hub")
                 self.assertIn("共享记忆库与 Git 同步中心", hub_html)
                 team_dir = self.home / "team-ui-kb"
                 after_mount = post_form(
@@ -1984,6 +2216,7 @@ os.execv(git, [git, *args])
                         "csrf": csrf,
                         "library": "primary",
                         "topic": "methods/deploy-tip.md",
+                        "revision": re.search(r'name="revision" value="([^"]+)"', topic_html.split('class="share-form">')[1])[1],
                         "target_library": "team-ui",
                         "target_layer": "L1",
                     },
@@ -2006,6 +2239,7 @@ os.execv(git, [git, *args])
                         "csrf": csrf,
                         "library": "primary",
                         "conflict_file": "methods/deploy-tip.conflict-20261120-010101.md",
+                        "conflict_revision": re.search(r'name="conflict_revision" value="([^"]+)"', conflict_html)[1],
                         "strategy": "custom_merge",
                         "merged_content": (
                             "---\nname: deploy-tip\ndescription: \"合并后的灰度步骤\"\ntype: reference\n---\n\n"

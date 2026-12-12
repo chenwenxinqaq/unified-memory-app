@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import ctypes
 from datetime import datetime
 import getpass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -19,6 +20,8 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, getproxies, proxy_bypass
 
+import sync_scope
+from entry_metadata import INDEX_LINK_RE, index_line
 from library_paths import (
     FRAMEWORK_ROOT,
     library_seed_files,
@@ -309,7 +312,73 @@ def original_path_for_conflict(conflict_rel_path):
     if not is_conflict_filename(p.name):
         raise ValueError(f"Not a conflict copy filename: {conflict_rel_path}")
     orig_name = CONFLICT_MARKER_RE.sub(".md", p.name)
-    return p.with_name(orig_name).as_posix()
+    original = p.with_name(orig_name).as_posix()
+    return ".gitignore" if original == ".gitignore.md" else original
+
+
+def _conflict_copies(root, folders, *, recursive=False):
+    """Find only copies whose originals are valid sync targets. Never traverse links."""
+    for folder in folders:
+        directory = root / folder
+        if not directory.is_dir() or directory.resolve() != directory:
+            continue
+        for current, children, filenames in os.walk(directory, followlinks=False):
+            if not recursive or folder not in SYNC_ENTRY_DIRS:
+                children.clear()
+            for name in filenames:
+                if not is_conflict_filename(name):
+                    continue
+                rel = (Path(current) / name).relative_to(root).as_posix()
+                if (_is_safe_sync_relpath(original_path_for_conflict(rel))
+                        and _safe_library_path(root, rel, allow_missing=False) is not None):
+                    yield rel
+
+
+def ensure_no_pending_conflict(root, rel_path):
+    """Call under the library write lock before changing an entry's identity or scope."""
+    key = sync_scope.entry_key(rel_path)
+    folders = {"user-managed"} if key[0] == "手记" else SYNC_ENTRY_DIRS - {"user-managed"}
+    for rel in _conflict_copies(Path(root).resolve(), folders):
+        if sync_scope.entry_key(original_path_for_conflict(rel)) == key:
+            raise ValueError(f"请先在同步管理页处理冲突副本 {rel}，再迁层、归档、删除或修改适用范围。")
+
+
+def _moved_topic(root, original):
+    """Recover an orphaned conflict only when a single moved topic can be identified."""
+    p = PurePosixPath(original)
+    if len(p.parts) != 2 or p.parent.name not in SYNC_ENTRY_DIRS - {"user-managed"}:
+        return None
+    key = sync_scope.entry_key(p)
+    matches = [
+        path for _, folder, _ in LAYER_HEADINGS for path in _safe_markdown_files(root, folder)
+        if not is_conflict_filename(path.name)
+        and sync_scope.entry_key(path.relative_to(root).as_posix()) == key
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def read_conflict_pair(root, conflict_rel_path, *, allow_moved=False):
+    """Use the same path checks for a preview and its locked resolution."""
+    root = Path(root).expanduser().resolve()
+    conflict_path = _safe_library_path(root, conflict_rel_path, allow_missing=False)
+    if conflict_path is None or not conflict_path.is_file():
+        raise ValueError(f"Conflict copy not found: {conflict_rel_path}")
+    if not is_conflict_filename(conflict_path.name):
+        raise ValueError(f"Not a conflict copy: {conflict_rel_path}")
+
+    orig_rel = original_path_for_conflict(conflict_path.relative_to(root).as_posix())
+    orig_path = _safe_library_path(root, orig_rel, allow_missing=True)
+    if orig_path is None or not _is_safe_sync_relpath(orig_rel):
+        raise ValueError("Resolved original path escapes library root.")
+    # Older clients could archive or move a topic while a conflict was
+    # pending. A moved file is only eligible for preview or keep_local.
+    if not orig_path.is_file() and allow_moved:
+        orig_path = _moved_topic(root, orig_rel) or orig_path
+    if not orig_path.is_file() and orig_rel != "MEMORY.md":
+        raise ValueError("无法核实原条目的范围。已迁层的条目可核对后选择保留本地，"
+                         "否则请备份双方原文并恢复冲突时的原文件。")
+    local = orig_path.read_text(encoding="utf-8") if orig_path.is_file() else ""
+    return orig_path, conflict_path, local, conflict_path.read_text(encoding="utf-8")
 
 
 def resolve_conflict(
@@ -320,22 +389,14 @@ def resolve_conflict(
     merged_content="",
     auto_commit_enabled=False,
     library_id="personal",
+    library_role="",
+    verify_snapshot=None,
 ):
     """Resolve one *.conflict-*.md copy safely by keeping local, taking remote, or saving merged content."""
     import secrets
     import shutil
 
     root = Path(root).expanduser().resolve()
-    conflict_path = _safe_library_path(root, conflict_rel_path, allow_missing=False)
-    if conflict_path is None or not conflict_path.is_file():
-        raise ValueError(f"Conflict copy not found: {conflict_rel_path}")
-    if not is_conflict_filename(conflict_path.name):
-        raise ValueError(f"Not a conflict copy: {conflict_rel_path}")
-
-    orig_rel = original_path_for_conflict(conflict_path.relative_to(root).as_posix())
-    orig_path = _safe_library_path(root, orig_rel, allow_missing=True)
-    if orig_path is None:
-        raise ValueError("Resolved original path escapes library root.")
     if strategy not in {"keep_local", "use_remote", "custom_merge"}:
         raise ValueError(f"Unknown conflict resolution strategy: {strategy}")
 
@@ -361,14 +422,30 @@ def resolve_conflict(
             pass
 
     with _library_lock(root):
+        orig_path, conflict_path, local_text, remote_text = read_conflict_pair(
+            root, conflict_rel_path, allow_moved=strategy == "keep_local"
+        )
+        orig_rel = orig_path.relative_to(root).as_posix()
+        if verify_snapshot:
+            verify_snapshot(orig_rel, local_text, remote_text)
+        deleted = remote_text.strip() == REMOTE_DELETED_TEXT.strip()
+        if not deleted and remote_text.lstrip().startswith(REMOTE_DELETED_SENTINEL):
+            raise ValueError("删除标记内容已变化，请核对冲突副本。")
+        if orig_rel != "MEMORY.md":
+            sync_scope.check_resolution(
+                local_text,
+                None if deleted else remote_text,
+                merged_content.strip() if strategy == "custom_merge" else None,
+                shared=library_role == "shared" if library_role else library_id != "personal",
+                note=orig_rel.startswith("user-managed/"),
+            )
         if strategy == "keep_local":
             _backup(conflict_path, f"conflict-discard-{conflict_path.stem}")
             conflict_path.unlink()
         elif strategy == "use_remote":
-            remote_text = conflict_path.read_text(encoding="utf-8")
             _backup(orig_path, f"conflict-local-{orig_path.stem}")
             _backup(conflict_path, f"conflict-remote-{conflict_path.stem}")
-            if remote_text.lstrip().startswith(REMOTE_DELETED_SENTINEL):
+            if deleted:
                 orig_path.unlink(missing_ok=True)  # the other device deleted it; honour that choice
             else:
                 _atomic_write(orig_path, remote_text)
@@ -398,28 +475,13 @@ def resolve_conflict(
 def find_conflict_files(memory_root):
     """Return sorted relative paths of unresolved *.conflict-*.md files."""
     root = Path(memory_root).expanduser().resolve()
-    found = []
-    # MEMORY.md conflicts live at the library root; entry conflicts live only in
-    # the managed Markdown directories.  Do not follow symlinks while scanning.
-    root_conflicts = [
-        path for path in sorted(root.glob("*.conflict-*.md"))
-        if not path.is_symlink() and path.is_file() and is_conflict_filename(path.name)
-    ]
-    found.extend(path.relative_to(root).as_posix() for path in root_conflicts)
-    scan_dirs = [folder for _, folder, _ in LAYER_HEADINGS] + ["user-managed"]
-    for folder in scan_dirs:
-        for md in _safe_markdown_files(root, folder):
-            if is_conflict_filename(md.name):
-                found.append(md.relative_to(root).as_posix())
-    return sorted(set(found))
+    parents = {str(PurePosixPath(rel).parent) for rel in SYNC_ROOT_FILES | SYNC_SEED_FILES}
+    return sorted(_conflict_copies(root, SYNC_ENTRY_DIRS | parents, recursive=True))
 
 
 def _is_index_conflict_path(rel_path):
     path = PurePosixPath(str(rel_path))
     return len(path.parts) == 1 and path.name.startswith("MEMORY.conflict-") and path.suffix == ".md"
-
-
-_INDEX_LINK_RE = re.compile(r"^\s*[-*+]\s+\[(.+?)\]\((?:<([^>]+)>|([^\s()]+))\)(?:\s+[\u2014\u2013-]\s+(.+))?$")
 
 
 def _existing_index_entries(text):
@@ -432,7 +494,7 @@ def _existing_index_entries(text):
         return {}
     entries = {}
     for line in text.splitlines():
-        m = _INDEX_LINK_RE.match(line)
+        m = INDEX_LINK_RE.match(line)
         if not m:
             continue
         rel = (m.group(2) or m.group(3) or "").strip()
@@ -487,7 +549,7 @@ def rebuild_index(memory_root, policy_template=None, lock=True):
                 desc = str(meta.get("description") or "").strip() or old_desc or title
                 title = " ".join(title.splitlines()).strip() or md.stem
                 desc = " ".join(desc.splitlines()).strip() or title
-                lines.append(f"- [{title}]({rel}) — {desc}")
+                lines.append(index_line(title, rel, desc))
                 count += 1
                 total += 1
             per_layer[layer] = count
@@ -908,7 +970,7 @@ def _github_proxy_options(root, env, remote_url="https://github.com/"):
     return ["-c", f"http.{url}.proxy={proxy}"]
 
 
-def _git_process(root, args, *, browser_login=False, timeout=None, env_extra=None):
+def _git_process(root, args, *, browser_login=False, timeout=None, env_extra=None, binary=False):
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     bundle = _git_bundle()
     if bundle:
@@ -929,7 +991,7 @@ def _git_process(root, args, *, browser_login=False, timeout=None, env_extra=Non
         if timeout is None and not browser_login:
             timeout = NETWORK_TIMEOUT
     # A timed-out Git can leave its credential helper listening for an OAuth callback.
-    with subprocess.Popen(cmd + list(args), cwd=str(root), env=env, text=True, stdin=subprocess.DEVNULL,
+    with subprocess.Popen(cmd + list(args), cwd=str(root), env=env, text=not binary, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -1336,17 +1398,52 @@ def _extract_theirs_conflict_copy(root, rel_path, stamp, text=None):
     orig = _safe_library_path(root, normalized, allow_missing=True)
     if orig is None:
         raise GitSyncError(f"冲突路径包含符号链接或越界：{_redact_remote_urls(normalized)}")
-    conflict_name = f"{orig.stem}.conflict-{stamp}{orig.suffix}"
+    suffix = orig.suffix or ".md"  # The managed .gitignore has no filename extension.
+    conflict_name = f"{orig.stem}.conflict-{stamp}{suffix}"
     conflict_path = orig.with_name(conflict_name)
     if conflict_path.exists():
         idx = 1
         while conflict_path.exists():
-            conflict_path = orig.with_name(f"{orig.stem}.conflict-{stamp}-{idx}{orig.suffix}")
+            conflict_path = orig.with_name(f"{orig.stem}.conflict-{stamp}-{idx}{suffix}")
             idx += 1
     if conflict_path.is_symlink():
         raise GitSyncError("冲突副本目标不能是符号链接。")
     _atomic_write(conflict_path, text)
     return conflict_path.relative_to(root).as_posix()
+
+
+# Complete official seeds from earlier releases, including every index row.
+# A policy-only fingerprint would silently discard user additions on first pull.
+_LEGACY_SEED_HASHES = {
+    "MEMORY.md": {
+        "e087da62155347894def0546e13c3d455467e6eba8b1e65c69cf3e229d99b004",
+        "aebb74c3cf7b1147fc0b03e39f11741bc58cdb3fc03f473f74ca9f7d9f701915",
+        "f05d5afcde3fa75df03809856b72f4e1e226cd4a5d2a6c25cadc8117b307a035",
+        "033591df7227cb9ed4648157da83f39cd8506e3c03d68f55e88589f48cdb9211",
+        "7a544eb0b4162834284af456dd1d04c6c954edc12f40c9d38f9eee5dabe41ce1",
+        "01333d50c245419f1f255d30ceef8ded9a17e1988043756e489fc66a6a2e08e6",
+        "c6e45360cd1bd154f041814b28b041022afd54b57ca95160e704af4c279eda81",
+        "a52b94936106627bf1626b0e2c80828d825817c65928cd9482e7f7ec7ed9655f",
+        "68170c8fd38895c5715f6b1309a23c08db47b171ece22bfefc49d354c8564de8",
+        "2b6d38ec2345e8232b195086db04f7865d0a356c53a5622874417c7534fbf313",
+    },
+    "skills/unified-memory/SKILL.md": {
+        "2d4bc217313aa7cf5734031c9f5685041dead658bc1d99d83015f1598682bb80",
+        "ff651cba7be8580cef76fa493f47567ab68f2799b9631c0f210f60afbfe46bc2",
+        "64d09af2c09a75960d129734077e9ea3b4957ba9ed9fa5b9680e7621e80eb064",
+        "836660ff0a5e1db5c5e555c1b601f368f576afe2fde393458fc00479485810d1",
+        "85c42814b30a4843212f7c16a12295445481372516966b188d1a54ecd4fe6f21",
+        "f86c1af2b1dc52089e9253621c702f861cc76bb5ed771f3342d3ccb30b744d9f",
+        "a093e5938c0dc9106141605f6cb6afa2fe3f250eb9ddb7c079b0b3962d434ead",
+        "f60dab4af6c3a094093c4c5ecbde6b869ae1198cebe6684889d0420299c4fa5b",
+        "ae659b047b34d113f1568894398660f33ec30d6ed17015de2fcce9bfcf52fe31",
+        "63f7b5ea7ded260ab3d790599bce8c196c9fa9bfc4909f825beb8a6727fd9a89",
+        "be08563504d6d4043c9044c0247e6fc7f3a4626dd24ad006490d4ab4692abc8b",
+        "a610f8c7f7962a6275c706e884c46f80b9c965345977db0e2ced1a59f8bd6270",
+        "516ac2688ea8d3244645f41c1c0b7c80c6d7dc545a3900acbcd49bea52551a8c",
+        "52bd84c30f82c42b278c0e2bfcd15631e80ef357b963eb3b482b72f1f91b9da3",
+    },
+}
 
 
 def _unmodified_seeds(root):
@@ -1360,8 +1457,10 @@ def _unmodified_seeds(root):
         if name != ".gitignore" and name not in sources:
             return None
         expected = DEFAULT_GITIGNORE.encode() if name == ".gitignore" else sources[name].read_bytes()
-        if (path.is_symlink() or not path.is_file() or path.stat().st_size != len(expected)
-                or path.read_bytes() != expected):
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > max(len(expected), 64 * 1024):
+            return None
+        data = path.read_bytes()
+        if data != expected and sha256(data).hexdigest() not in _LEGACY_SEED_HASHES.get(name, ()):
             return None
     return [name for name in names if name]
 
@@ -1381,6 +1480,50 @@ def _checkout_initial_branch(root, branch, remote_ref, seeds, mode):
             _run_git(root, "rm", "--cached", "--quiet", "--", *covered, check=False)
             raise
     _run_git(root, "checkout", "--no-overwrite-ignore", "-B", branch, remote_ref)
+
+
+class ScopeConflict(GitSyncError):
+    """Both revisions remain intact; there is no textual conflict copy to resolve."""
+
+
+def _preflight_pull(root, local, remote, *, dirty=False):
+    if local == remote:
+        return
+    bases = _run_git(root, "merge-base", "--all", local, remote, check=False)
+    if bases.returncode == 1:
+        raise GitSyncError("本地库与远端已有独立的提交历史，无法自动合并。")
+    revisions = bases.stdout.split()
+
+    def read_git(*args):
+        result = _git_process(root, args, binary=True)
+        if result.returncode:
+            raise ValueError(f"读取 Git 对象失败（{args[0]}）")
+        return result.stdout
+
+    try:
+        if bases.returncode or len(revisions) != 1:
+            raise ValueError("未能确定唯一的共同祖先")
+        base = revisions[0]
+        if base == remote or (base == local and not dirty):
+            return
+        pending = {}
+        if dirty:
+            paths = (read_git("diff", "--name-only", "--no-renames", "-z", local)
+                     + read_git("ls-files", "--others", "--exclude-standard", "-z"))
+            for path in paths.decode("utf-8").split("\0"):
+                if _is_safe_sync_relpath(path):
+                    source = _safe_library_path(root, path)
+                    if source is None:
+                        raise ValueError(f"无法核实待提交条目 {path}")
+                    pending[path] = source
+        sync_scope.check_divergence(
+            read_git, base, local, remote, SYNC_ENTRY_DIRS, is_conflict_filename, pending,
+        )
+    except (ValueError, OSError) as exc:
+        raise ScopeConflict(
+            f"已停止合并和推送（本地 {local[:12]}，远端 {remote[:12]}）。{exc}。"
+            "请核对两端版本，将本地改动另存为不同名称，并将原路径恢复至共同祖先的状态后重试。"
+        ) from exc
 
 
 def pull(root, remote="origin", branch="", mode="rw"):
@@ -1411,9 +1554,26 @@ def pull(root, remote="origin", branch="", mode="rw"):
                 raise GitSyncError("同步期间仓库远端已变更，请重新同步。")
             if _merge_in_progress(root):
                 raise GitSyncError(MERGE_IN_PROGRESS_MESSAGE)
+            # A later pull must not move, delete or rebind an original which
+            # the user still needs in order to resolve a previous conflict.
+            pending = _blocking_conflicts(find_conflict_files(root))
+            if pending:
+                return {"pulled": False, "status": "needs_manual_merge", "branch": br,
+                        "remote": remote, "conflicts": pending}
 
+            remote_ref = f"{remote}/{br}"
+            target = _run_git(root, "rev-parse", "--verify", remote_ref, check=False)
+            remote_rev = target.stdout.strip() if target.returncode == 0 else ""
             changes = _porcelain_changes(root)
             seeds = _unmodified_seeds(root) if changes else []
+            if mode == "rw" and remote_rev:
+                if _has_commits(root):
+                    local_rev = _run_git(root, "rev-parse", "HEAD").stdout.strip()
+                    _preflight_pull(root, local_rev, remote_rev, dirty=bool(changes))
+                elif seeds is None:
+                    raise GitSyncError("本地已有非默认内容，远端已有独立的提交历史。"
+                                       "为避免创建无关的本地提交，已停止同步。请先备份本地内容，"
+                                       "将远端克隆到空目录后逐条核对。")
             if changes and seeds is None:
                 if mode == "ro":
                     raise GitSyncError(
@@ -1421,8 +1581,7 @@ def pull(root, remote="origin", branch="", mode="rw"):
                     )
                 auto_commit(root, "sync: local snapshot before pull")
 
-            remote_ref = f"{remote}/{br}"
-            if _run_git(root, "rev-parse", "--verify", remote_ref, check=False).returncode != 0:
+            if not remote_rev:
                 return {
                     "pulled": False,
                     "status": "remote_branch_missing",
@@ -1432,7 +1591,7 @@ def pull(root, remote="origin", branch="", mode="rw"):
                 }
 
             if not _has_commits(root):
-                _checkout_initial_branch(root, br, remote_ref, seeds or [], mode)
+                _checkout_initial_branch(root, br, remote_rev, seeds or [], mode)
                 return {
                     "pulled": True,
                     "status": "checked_out_remote",
@@ -1442,8 +1601,11 @@ def pull(root, remote="origin", branch="", mode="rw"):
                 }
 
             before_rev = _run_git(root, "rev-parse", "HEAD").stdout.strip()
+            if mode == "rw" and changes and seeds is None:
+                # Validate the exact snapshot, including Git clean-filter effects.
+                _preflight_pull(root, before_rev, remote_rev)
             if mode == "ro":
-                ff = _run_git(root, "merge", "--ff-only", remote_ref, check=False)
+                ff = _run_git(root, "merge", "--ff-only", remote_rev, check=False)
                 if ff.returncode != 0:
                     raise GitSyncError(
                         f"Read-only library diverged from {remote_ref}; clean local commits before pulling."
@@ -1457,7 +1619,7 @@ def pull(root, remote="origin", branch="", mode="rw"):
                     "conflicts": find_conflict_files(root),
                 }
 
-            merge = _run_git(root, "merge", "--no-edit", remote_ref, check=False)
+            merge = _run_git(root, "merge", "--no-edit", "-Xno-renames", remote_rev, check=False)
             if merge.returncode == 0:
                 after_rev = _run_git(root, "rev-parse", "HEAD").stdout.strip()
                 return {
@@ -1649,6 +1811,21 @@ def _blocking_conflicts(conflicts):
     return blocking
 
 
+def sync_exit_code(results):
+    """Aggregate CLI sync results: 0 complete or skipped, 1 error, 2 needs resolution."""
+    if isinstance(results, dict):
+        results = results["results"]
+    code = 0
+    for row in results:
+        if row.get("skipped"):
+            continue
+        if row.get("status") in {"scope_conflict", "needs_manual_merge"}:
+            code = 2
+        elif row.get("status") != "ok" or row.get("error"):
+            return 1
+    return code
+
+
 def sync(root, remote="origin", branch="", mode="rw", pull_only=False, push_only=False, browser_login=True):
     """Run bidirectional (or one-way) Git synchronization for a library."""
     result = {"path": str(Path(root).expanduser().resolve()), "mode": mode, "pull": None, "push": None}
@@ -1664,7 +1841,10 @@ def sync(root, remote="origin", branch="", mode="rw", pull_only=False, push_only
             if _run_git(root, "remote", "get-url", remote).stdout.strip() != remote_url:
                 raise GitSyncError("授权期间仓库绑定已变更，请对新的仓库重新同步。")
     if not push_only:
-        pull_res = pull(root, remote=remote, branch=branch, mode=mode)
+        try:
+            pull_res = pull(root, remote=remote, branch=branch, mode=mode)
+        except ScopeConflict as exc:
+            return {**result, "status": "scope_conflict", "error": str(exc)}
         result["pull"] = pull_res
         blocking_conflicts = _blocking_conflicts(pull_res.get("conflicts"))
         if blocking_conflicts:

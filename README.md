@@ -2,7 +2,7 @@
 
 Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Gemini CLI, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. Nothing leaves your machine unless you set up sync. The desktop app only asks GitHub for the latest release tag once a day; you can turn this off in the app menu.
 
-![Unified Memory desktop app](docs/images/demo.gif)
+![Unified Memory desktop library](docs/images/desktop-list.png)
 
 ### Quick start (macOS, Apple silicon)
 
@@ -12,11 +12,13 @@ Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBudd
 
 On Linux, or without the desktop app, use `unified-memory-cli.tar.gz` from the same release (Python 3.9+ and Git, see below). The desktop UI is currently Chinese only.
 
+Run `umem web` to open the local Web manager. From the extracted CLI directory, run `./bin/umem web`. Use the URL printed in the terminal and press Ctrl+C to stop the server.
+
 | Search | Entry detail |
 | --- | --- |
-| ![Search](docs/images/search.png) | ![Detail](docs/images/detail.png) |
-| **Read/write activity** | **Client setup** |
-| ![Activity](docs/images/activity.png) | ![Clients](docs/images/clients.png) |
+| ![Search](docs/images/desktop-search.png) | ![Detail](docs/images/desktop-read.png) |
+| **Filter by environment** | **Create a memory** |
+| ![Filters](docs/images/desktop-filters.png) | ![Editor](docs/images/desktop-new.png) |
 
 Screenshots use a demo library with sample entries.
 
@@ -24,15 +26,46 @@ Screenshots use a demo library with sample entries.
 
 用一套 Markdown 记忆库为 Claude Code、Codex、Cursor、WorkBuddy、Gemini CLI、Antigravity 和 DeepSeek Harness 提供上下文。框架包含本地 MCP 服务、中文全文与时间检索、Web 编辑和归档、技能管理、客户端接入与配置恢复。需要 macOS 或 Linux、Python 3.9 以上，仅使用标准库。
 
+CLI、Web、Electron 和 MCP 共用[本地记忆引擎](docs/engine.md)。环境过滤、检索评分和写入规则集中维护。浏览器与桌面端共用管理器，桌面端另外负责窗口、托盘和系统菜单。
+
 ## 桌面版和命令行版
 
-macOS 桌面版使用 Electron。Apple 芯片发行包为 `Unified-Memory-macOS-arm64.zip`。先将解压出的 **Unified Memory.app** 移到用户的 Applications 目录，再打开。应用内置 Python、Git 和 Git Credential Manager，首次打开会初始化个人库。侧栏提供记忆检索、技能、读写动态、客户端接入和共享同步。在「客户端接入」里可以选择要配置的客户端。
+已安装 CLI 的用户，在任意目录运行一条命令即可打开网页管理器。
+
+```sh
+umem web
+```
+
+浏览器会自动打开。终端首行显示实际地址，服务只监听本机 `127.0.0.1`。默认端口为 8765，若被占用则自动换到空闲端口。保持终端运行，按 Ctrl+C 停止。首次使用且没有配置库路径时，会在默认目录 `~/UnifiedMemory` 不存在时创建个人库。
+
+| 需求 | 命令 |
+| --- | --- |
+| 仅启动服务，自己打开地址 | `umem web --no-open` |
+| 指定端口，繁忙时提示退出 | `umem web --port 9000` |
+| 让系统选择空闲端口 | `umem web --port 0` |
+| 临时使用另一个已有的个人库 | `umem web --memory-root "$HOME/my-private-memory"` |
+| 在切换菜单中增加本地对照库 | `umem web --also-root "$HOME/another-library"` |
+
+macOS 桌面版使用 Electron。Apple 芯片发行包为 `Unified-Memory-macOS-arm64.zip`。先将解压出的 **Unified Memory.app** 移到用户的 Applications 目录，再打开。应用内置 Python、Git 和 Git Credential Manager，首次打开会初始化个人库。
+
+Web 和桌面版共用记忆工作台。宽屏左侧选库与视图，中间搜索，右侧检视。默认先展示 L0 约束和 L3 项目，再列出 L1 方法、L2 偏好和 L4 归档。点「时间流」按时间浏览，搜索时默认按相关度排序。宽度不足 980 像素时，打开条目进入单页，返回会保留筛选条件。手机上点左上角的菜单展开导航。
+
+- **快速抽查**　宽屏按 ↑ 或 ↓ 连续切换条目。点侧栏放大镜或按 ⌘K / Ctrl+K 可跨库查找。搜索框只查当前列表。
+- **待我关注**　汇总本库待确认的 L0 提议、近 7 天 AI 新写入且尚未核实的当前版本、临近到期或已过期的记忆，以及同步问题。点开提议先核对差异，再决定是否生效。
+- **AI 近期命中**　只统计近 7 天可识别的 AI 客户端成功搜索或读取本库可见条目的次数。同次调用中重复引用一条记忆只计一次。命中无法证明模型采纳了内容。左下角显示近期活跃端数，点环境编号可查看口径，Web 还会列出本地路径。
+- **读写动态**　趋势图按本地日期统计最近七天的成功调用，待审批的提案尚未生效，不计入成功写入。旧日志没有环境编号时，单独展示每天成功读写的次数和有记录的用量估算。旧记录不会归给当前环境中的任何条目。已打开的 AI 客户端需要重启或重连 MCP，使用新版服务后产生的读写才带环境编号。
+- **适用范围**　检视器会分别展示检索摘要、正文和关联记忆。个人库可编辑的 L1–L3 标准条目可以在属性栏切换范围，确认前先核对全文能否跨环境使用。他机记忆只读，环境编号不会阻止 Git 同步。
 
 独立命令行包为 `unified-memory-cli.tar.gz`，适用于有 Python 3.9+ 和 Git 的 macOS / Linux。解压到固定目录后运行：
 
 ```sh
 cd unified-memory-cli
-./bin/umem init
+./bin/umem web
+```
+
+如需直接在终端操作，可在另一个终端进入同一目录运行以下命令。
+
+```sh
 ./bin/umem list
 ./bin/umem search "部署"
 ./bin/umem doctor
@@ -41,7 +74,7 @@ cd unified-memory-cli
 
 `umem read` 接受上一条结果的 `ref`。`umem write --help` 给出写入所需字段，可用 `--body` 或 `--body-file -` 传入 Markdown。独立安装的 CLI 包可随时运行 `umem version` 查看版本、运行 `umem upgrade` 经 SHA-256 校验与自检后原地原子升级（桌面版自带的 CLI 或 Git 源码仓库会被自动保护，避免误覆盖）。把 `bin/umem` 链接到 PATH 中的个人 bin 目录即可从任何目录调用。独立使用 CLI 时，GitHub HTTPS 浏览器登录需要可在 PATH 中找到的 Git Credential Manager，或已安装到 Applications 的桌面版。已有 Git 凭据也可继续使用。
 
-网页管理端右上角的「检查更新」可以查看可用版本。独立 CLI 安装可以在网页确认升级，校验完成后，管理端会以原端口重新启动，页面会在连上新版后刷新。Git 源码和桌面应用按各自的方式升级。
+网页工作台左下角的「检查更新」可以查看可用版本。独立 CLI 安装可以在网页确认升级，校验完成后，管理端会以原端口重新启动，页面会在连上新版后刷新。Git 源码和桌面应用按各自的方式升级。
 
 桌面版会常驻 macOS 菜单栏：关闭窗口不会退出，菜单栏图标可打开读写动态、共享与同步，并提供「开机自动启动」开关（首次打开会询问一次）。
 
@@ -51,7 +84,11 @@ cd unified-memory-cli
 
 CLI、桌面版、Web 管理器以及 MCP 和 Hook 均可通过进程环境变量 `UNIFIED_MEMORY_ROOT` 指定个人记忆库目录，默认使用 `~/UnifiedMemory`。请使用绝对路径，并在启动应用或客户端前设置该变量。从终端执行的 `export` 只影响从该终端启动的进程。
 
-客户端通过稳定启动器运行 MCP 和 Hook 时，环境变量优先于接入时保存的路径。去掉变量后，客户端会继续使用接入时保存的目录。要让接入规则和本地技能链接也指向新库，可用相同环境重新同步客户端。Codex 接入会配置 MCP 转发 `UNIFIED_MEMORY_ROOT`，如果已自定义 `env_vars`，请确保其中包含该变量名。
+客户端通过稳定启动器运行 MCP 和 Hook 时，环境变量优先于接入时保存的路径。去掉变量后，客户端会继续使用接入时保存的目录。要让接入规则和本地技能链接也指向新库，可用相同环境重新同步客户端。
+
+Codex 默认向 MCP 转发 `UNIFIED_MEMORY_ROOT`、`UNIFIED_MEMORY_ENV_ID`、`UNIFIED_MEMORY_STATE_DIR`、`XDG_STATE_HOME`、`UNIFIED_MEMORY_CONFIG_DIR` 和 `XDG_CONFIG_HOME`。重新接入时会更新旧版自动生成的名单。自定义的 `env_vars` 会原样保留，运行 `umem doctor` 可查看缺失项。配置目录决定了加载哪些共享库。
+
+Antigravity 的 Hook 会核对宿主环境和已注册的 MCP。编号、库根、状态目录或配置目录不一致时，Hook 会暂停自动注入和复盘。用 `umem doctor` 查看差异，核对 `~/.gemini/config/mcp_config.json` 中的 `env`，修正后重启客户端。升级时请一并升级 `backend.json` 指定的自定义后端。桌面端会在运行旧后端或混装组件之前停止并提示。
 
 桌面窗口单独分配回环端口，原有的 8765 网页可以继续使用。已有 CLI 源码安装的用户，可在 macOS 的 `~/Library/Application Support/Unified Memory/backend.json` 配置 `framework` 和 `python` 两个绝对路径，让应用沿用同一份已升级的源码和解释器；新安装默认使用包内运行时。
 
@@ -79,12 +116,12 @@ CLI、桌面版、Web 管理器以及 MCP 和 Hook 均可通过进程环境变�
 
 ```sh
 export UNIFIED_MEMORY_ROOT="$HOME/my-private-memory"
-python3 scripts/memoryctl.py init
-python3 scripts/memoryctl.py doctor
-python3 manager/manager.py
+./bin/umem init
+./bin/umem doctor
+./bin/umem web
 ```
 
-打开 http://127.0.0.1:8765/ ，新建一条 L1 方法并搜索标题。初始化可重复执行，已存在的索引和技能会保留。导入已有同格式库时直接指定其根目录，运行 doctor 检查索引。
+在自动打开的页面中新建一条 L1 方法并搜索标题。初始化可重复执行，已存在的索引和技能会保留。指定路径找不到库时，先检查挂载状态，确认需要新建后再运行 `umem init`。
 
 ## Agent 如何决定写什么
 
@@ -163,11 +200,36 @@ python3 scripts/memoryctl.py connect codex
 
 `memory_search` 和 `umem search` 默认搜索个人库和已挂载的可用共享库。只搜个人库时，MCP 可传 `library="personal"`，CLI 可传 `--library personal`。也可以指定共享库的挂载 ID。
 
-**第一次用桌面版同步 GitHub**
+### 让本机经验只在合适的环境生效
+
+例如在工作站上验证了“驱动降到 540 即可”，即使内容没提设备名，个人库也默认把它保存为**仅当前环境**。换到笔记本时，AI 只能检索笔记本自己的记录和跨环境通用的记录。已同步的工作站经验可在「记忆库 → 其他环境」只读查看。
+
+| 操作 | 适用范围 |
+| --- | --- |
+| 新建个人记忆、手记、确认导入 | 默认仅当前环境。通用方法、跨设备偏好和通用约束可明确选「跨环境通用」 |
+| 修改通用记忆 | MCP 传 `scope="global"`，CLI 传 `--scope global`，追加和局部更新同样需要确认。环境差异单独另存 |
+| 改变已有记忆的范围 | 在编辑器核对整篇再保存。MCP 或 CLI 需整篇替换并带上读取时的 `updated_at`，分别使用 `expected_updated_at` 或 `--expected-updated-at` |
+| 写入或分享给团队库 | 只接受明确确认的通用记忆。个人库里的通用记忆仍留在个人库，分享是独立操作 |
+
+首次使用会在本机状态目录生成随机编号。同一状态目录下的客户端共用编号，默认文件为 `~/.local/state/unified-memory/global/environment-id`。复用同一用户目录的容器或多个运行环境，可为每组进程固定不同的 `UNIFIED_MEMORY_ENV_ID`，例如 `work-linux` 与 `dev-container`。编号区分大小写，以英文字母或数字开头，其余可用英文字母、数字、点、下划线、连字符，最长 64 位。
+
+```sh
+umem environment
+umem environment --review
+UNIFIED_MEMORY_ENV_ID=dev-container umem environment
+```
+
+`--review` 只列出通用记忆中含本机路径、内网地址等线索的候选，供人工复核。历史无编号条目仍按通用处理，不会自动改写。升级时先统一更新各个写入端并重新接入客户端，完全退出再启动。通过 `memory_libraries` 核对个人库的 `scope_version=1`、编号和库路径。SSH 到另一台机器不会自动切换本地进程的编号，应在对应环境启动工具。不要把环境编号文件随库复制。
+
+**环境范围控制检索和写入，Git 仍会同步文件。** 持有仓库的人可以读到原始文件。旧客户端、外部编辑器和直接执行 Git 命令都可能跳过检查。详见[多环境设计与两轮评审](docs/environment-scope.md)。
+
+[署名、别名和关键词](docs/metadata.md)按库启用，默认关闭。先升级所有写入端，避免旧端更新时丢失字段。
+
+### 第一次用桌面版同步 GitHub
 
 - 备份自己的记忆时，在「共享与同步 → 个人主库跨设备同步」粘贴自己有写权限的仓库 HTTPS 地址，点「连接并同步」。已绑定的库点「立即同步」。首次需要凭据时，按系统浏览器的 GitHub 授权提示操作，回到应用看结果。后续同步可复用 macOS 钥匙串中的凭据。新设备上的默认空库也能直接接入自己已有的远端记忆库。
 - 加入已有团队库时，先用自己的 GitHub 账号接受仓库邀请，再到「挂载新的共享记忆库」粘贴团队仓库 HTTPS 地址，选择只读或共写。应用将它克隆到独立目录，个人记忆仍在个人库中。向团队仓库推送需要 GitHub 写权限。
-- 想先确认能否访问，可以先「仅保存地址」，再点库卡片上的「连接 GitHub（仅验证）」。这一步只读取远端引用。
+- 想先确认能否访问，可以先「保存设置，暂不同步」，再点库卡片上的「连接 GitHub（仅验证）」。保存时也会记录分支、自动提交和自动推送选项。
 
 ```sh
 # 1. 为个人主库绑定私有 Git 远端并同步
@@ -179,11 +241,29 @@ python3 scripts/memoryctl.py mount add team-kb --path ~/UnifiedMemory-Team --lab
 python3 scripts/memoryctl.py sync run all
 ```
 
-也可以直接在 Web 管理页顶部点击「共享与同步」图形化配置远端、增删共享库，或在条目页一键将个人记忆分享到共享库；多端同时改同一篇条目时，系统会保留冲突副本并在管理页提供行级 Diff 对比与一键合并。
+也可以在 Web 管理页的「共享与同步」配置远端和挂载，或在条目页分享通用记忆。普通正文冲突保留冲突副本，可在管理页对比并合并。两端并发修改同一条目且范围不一致时，UniMem 会在合并前停止，保留两端版本。请先用不同名称另存各环境的独有内容，核对原条目的范围后再同步。
+
+有未决冲突的条目需先处理副本，再归档、迁层、删除或更改适用范围。已迁层的旧冲突可以在同范围且同名原件唯一时选择保留本地。若范围已有差异，请先备份双方内容并核对冲突发生时的版本。同步命令在成功或跳过时返回 0，存在错误时返回 1，仅需人工处理冲突时返回 2。
+
+## 检查各层记忆有没有被找到
+
+同一项目的多条进展可能占满搜索结果。普通主题搜索保留首条，再让主题明确匹配的个人约束、方法、个人偏好和项目快照有机会排到前面。命中 `promoted: true` 表示排序提前，原始分数仍可查看。需要确认发布条件时，可以直接在个人库查 L0。
+
+```sh
+umem search "青禾 发布" --limit 5 --compact
+umem search "青禾 发布" --library personal --layer L0 --compact
+umem usage --days 7
+```
+
+管理页和 `usage` 按层区分返回、排名提前、读取和写入。读取还包括大纲和小节，无法据此判断助手是否照做。详见[分层检索的规则、研究依据和验证方法](docs/layer-retrieval.md)。
 
 ## 验证与分发
 
 运行 `python3 -m unittest discover -s tests -v`。回归测试在临时目录生成样本，并为客户端配置使用独立的临时 HOME。
+
+在源码根目录运行 `python3 -B benchmarks/run.py`，会用合成条目和本地 Git 双克隆检验环境隔离、中文检索、过期与归档处理、并发同步和冲突恢复。查看 `dist/benchmark/REPORT.md`。可选的旧版本对照、LongMemEval-S 会话检索、数据格式和指标见 [评测说明](benchmarks/README.md)。
+
+另可运行 `python3 -B benchmarks/ui.py` 检查多库切换、小窗口和保存后回读。需要 Node.js、playwright-core 和本机 Chrome 或 Chromium。
 
 发布源码仓库或从该仓库打包。备份个人记忆时备份数据目录。模板中写入示范格式，测试中使用虚构数据。
 

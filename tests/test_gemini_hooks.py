@@ -27,11 +27,14 @@ class GeminiHookTests(unittest.TestCase):
         self.library = self.directory / "private library"
         self.library.mkdir()
         (self.library / "methods").mkdir()
-        (self.library / "methods" / "synthetic.md").write_text(PRIVATE_BODY, encoding="utf-8")
+        (self.library / "methods" / "synthetic.md").write_text(
+            "---\ntitle: Synthetic method\ndescription: A safe index summary.\n---\n" + PRIVATE_BODY,
+            encoding="utf-8",
+        )
         (self.library / "MEMORY.md").write_text(
             "# §0\nKeep synthetic test data local.\n\n"
             "## L0 操作约束\n- Preserve existing data.\n\n"
-            "## L1 可复用方法\n- [Synthetic method](methods/synthetic.md) — A safe index summary.\n",
+            "## L1 可复用方法\n- [Synthetic method](methods/synthetic.md) — stale summary\n",
             encoding="utf-8",
         )
         self.before = self.library_snapshot()
@@ -140,6 +143,7 @@ class GeminiHookTests(unittest.TestCase):
         self.assertEqual(output["hookEventName"], "SessionStart")
         self.assertIn("MCP 服务 `unified-memory`", output["additionalContext"])
         self.assertIn("A safe index summary", output["additionalContext"])
+        self.assertNotIn("stale summary", output["additionalContext"])
         self.assertNotIn("MCP 服务 `unified_memory`", output["additionalContext"])
         self.assertNotIn(PRIVATE_BODY, output["additionalContext"])
         event = json.loads(self.audit_path.read_text(encoding="utf-8").splitlines()[-1])

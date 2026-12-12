@@ -3,12 +3,9 @@
 
 import argparse
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from datetime import date, datetime
-import difflib
 import errno
-from hashlib import sha256
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,22 +15,20 @@ from pathlib import Path
 import re
 import secrets
 from socketserver import TCPServer
-import stat
 from string import Template
 import subprocess
 import sys
 import tarfile
 import time
 import threading
-from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
+SCOPE_CONTRACT_VERSION = 1
 APP = Path(__file__).resolve().parent
 ROOT_DIR = APP.parent
 if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
-if str(ROOT_DIR / "mcp") not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR / "mcp"))
 if str(ROOT_DIR / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
@@ -43,15 +38,18 @@ from library_paths import (  # noqa: E402
     data_root,
     library_state_dir,
     library_unavailable_reason,
+    mount_availability,
     resolve_libraries,
     unavailable_issue,
 )
 import audit_log  # noqa: E402
 import cli_updater  # noqa: E402
-import handoff  # noqa: E402
+import entry_fields  # noqa: E402
+import environment_scope  # noqa: E402
+import library_actions  # noqa: E402
 import memory_import  # noqa: E402
 import secret_guard  # noqa: E402
-import server as mcp_server  # noqa: E402
+import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
 import upkeep  # noqa: E402
 from async_sync import AsyncSyncScheduler, record_external_result  # noqa: E402
@@ -68,18 +66,40 @@ from markdown_render import (  # noqa: E402
     render_md_link,
     split_table_row,
 )
+
+# Retain the console's original import surface for callers and extensions.
+from memory_entries import (  # noqa: E402
+    ALLOWED_LAYER_TYPES,
+    INDEX_LAYER,
+    INDEX_LINK,
+    LAYERS,
+    MAX_BODY_CHARS,
+    MAX_DESC_CHARS,
+    MAX_MARKDOWN_SIZE,
+    MAX_TITLE_CHARS,
+    STATES,
+    VALID_TOPIC_TYPES,
+    Entry,
+    IndexedTopic,
+    InvalidEntry,
+    StaleEntry,
+    TopicEntry,
+    parse_index_markdown,
+    validate_common_fields,
+)
+from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
+from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
+from ui.clients import can_batch_connect  # noqa: E402
+from ui.review_actions import review_proposal  # noqa: E402
+from ui.inspector import scope_target  # noqa: E402
+from ui.listing import STARTERS  # noqa: E402
 import views as manager_views  # noqa: E402
 from views import (  # noqa: E402
     CUR_ATTR,
     IMPORT_INSTRUCTIONS,
-    LAYERS,
     LAYER_SHORT,
-    MAX_BODY_CHARS,
-    MAX_DESC_CHARS,
-    MAX_TITLE_CHARS,
     NAV_ICONS,
     SKILL_CATS,
-    STATES,
     VERSION_REASONS,
     _LINT_CHECK_LABELS,
     _TOOL_LABELS,
@@ -110,7 +130,6 @@ from views import (  # noqa: E402
     render_conflicts_view_html,
     render_delete_dialog_html,
     render_detail_timestamps_html,
-    render_handoff_panel,
     render_index_editor_html,
     render_l0_review,
     render_layer_checkboxes,
@@ -134,26 +153,10 @@ from views import (  # noqa: E402
     topic_search_fields,
 )
 
-ALLOWED_LAYER_TYPES = {
-    "L0": {"feedback", "reference"},
-    "L1": {"reference"},
-    "L2": {"feedback"},
-    "L3": {"project"},
-    "L4": {"reference"},
-}
-VALID_TOPIC_TYPES = {"user", "feedback", "project", "reference"}
-SOURCES = {"all": "全部来源", "index": "现有记忆", "user": "用户管理"}
-ENTRY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
-TOPIC_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 MASKED_REMOTE_URL_RE = re.compile(r"^(?:https?|ssh)://\*\*\*@", re.IGNORECASE)
-ASCII_TOKEN_RE = re.compile(r"[a-z0-9]+")
-INDEX_LAYER = re.compile(r"^## (L[0-4])(?:\s|$)")
-INDEX_LINK = re.compile(
-    r"^\s*[-*+]\s+\[(.+?)\]\((?:<([^>]+)>|([^\s()]+))\)(?:\s+[—–-]\s+(.+))?$"
-)
 IMPORT_PROVENANCE_RE = re.compile(r"^> 来源：.+，原日期 .+$")
 
-MAX_POST = 1_200_000
+MAX_POST = MAX_MARKDOWN_SIZE
 
 DESKTOP = False
 PAGE_TEMPLATE = manager_views.PAGE_TEMPLATE
@@ -169,772 +172,6 @@ class SyncJob:
     created_at: float = 0.0
 
 
-class InvalidEntry(ValueError):
-    """An entry could not be saved or decoded."""
-
-
-class StaleEntry(Exception):
-    """The file was edited after this form opened."""
-
-
-@dataclass(frozen=True)
-class IndexedTopic:
-    title: str
-    description: str
-    layer: str
-    path: str
-    created_at: str = ""
-    updated_at: str = ""
-    created_epoch: float = 0.0
-    updated_epoch: float = 0.0
-    verified_at: str = ""
-    valid_until: str = ""
-
-
-@dataclass(frozen=True)
-class TopicEntry:
-    path: str = ""
-    slug: str = ""
-    meta_name: str = ""
-    title: str = ""
-    description: str = ""
-    file_description: str = ""
-    layer: str = "L1"
-    entry_type: str = "reference"
-    created_at: str = ""
-    updated_at: str = ""
-    verified_at: str = ""
-    valid_until: str = ""
-    body: str = ""
-    revision: str = ""
-
-
-@dataclass(frozen=True)
-class Entry:
-    name: str = ""
-    title: str = ""
-    description: str = ""
-    layer: str = "L2"
-    entry_type: str = ""
-    body: str = ""
-    status: str = "active"
-    created_at: str = ""
-    updated_at: str = ""
-    verified_at: str = ""
-    valid_until: str = ""
-    created_epoch: float = 0.0
-    updated_epoch: float = 0.0
-    revision: str = ""
-
-    def resolved_type(self):
-        allowed = ALLOWED_LAYER_TYPES.get(self.layer, {"feedback"})
-        if self.entry_type in allowed:
-            return self.entry_type
-        return LAYERS[self.layer][1]
-
-    def markdown(self):
-        return mcp_server.format_user_markdown(
-            self.name,
-            self.title,
-            self.description,
-            self.resolved_type(),
-            self.layer,
-            self.status,
-            self.created_at or self.updated_at,
-            self.updated_at,
-            self.body,
-            verified_at=self.verified_at,
-            valid_until=self.valid_until,
-        )
-
-    @classmethod
-    def from_file(cls, name, raw):
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-        opening, boundary, body = text.removeprefix("---\n").partition("\n---\n")
-        if not text.startswith("---\n") or not boundary:
-            raise InvalidEntry("缺少条目头部。")
-        fields = {}
-        for line in opening.splitlines():
-            key, separator, value = line.partition(":")
-            if not separator or key in fields:
-                raise InvalidEntry("条目头部格式无效。")
-            fields[key] = json.loads(value)
-        required = {"name", "title", "description", "type", "layer", "status", "updated_at"}
-        allowed_keys = required | {"created_at", "verified_at", "valid_until"}
-        if not (required <= fields.keys() <= allowed_keys) or any(not isinstance(v, str) for v in fields.values()):
-            raise InvalidEntry("条目头部字段不匹配。")
-        if fields["name"] != name or fields["layer"] not in LAYERS or fields["status"] not in STATES:
-            raise InvalidEntry("条目名称、层级或状态无效。")
-        entry_type = fields.pop("type")
-        if entry_type not in ALLOWED_LAYER_TYPES[fields["layer"]]:
-            raise InvalidEntry("条目类型与层级不匹配。")
-        upd_str = fields["updated_at"]
-        cre_str = fields.pop("created_at", "") or upd_str
-        verified_str = fields.pop("verified_at", "").strip()
-        valid_until_str = fields.pop("valid_until", "").strip()
-        upd_dt, _ = mcp_server.parse_timestamp(upd_str)
-        cre_dt, _ = mcp_server.parse_timestamp(cre_str)
-        if cre_dt > upd_dt:
-            cre_dt = upd_dt
-        return cls(
-            **fields,
-            created_at=cre_str,
-            verified_at=verified_str,
-            valid_until=valid_until_str,
-            created_epoch=cre_dt.timestamp(),
-            updated_epoch=upd_dt.timestamp(),
-            entry_type=entry_type,
-            body=body.removeprefix("\n").removesuffix("\n"),
-            revision=sha256(raw).hexdigest(),
-        )
-
-
-def parse_index_markdown(markdown):
-    """Parse L0-L4 indexed topics from MEMORY.md text."""
-    topics = {}
-    layer = ""
-    for line in markdown.splitlines():
-        if line.startswith("#"):
-            heading = INDEX_LAYER.match(line)
-            layer = heading[1] if heading else ""
-        match = INDEX_LINK.match(line) if layer else None
-        if not match:
-            continue
-        title, named_path, plain_path, description = match.groups()
-        try:
-            url = urlsplit(named_path or plain_path)
-        except ValueError:
-            continue
-        relative = Path(unquote(url.path))
-        if (
-            url.scheme
-            or url.netloc
-            or relative.is_absolute()
-            or ".." in relative.parts
-            or not relative.parts
-            or relative.parts[0] == "user-managed"
-            or relative.suffix.lower() != ".md"
-            or relative == Path("MEMORY.md")
-        ):
-            continue
-        path = relative.as_posix()
-        topics.setdefault(path, IndexedTopic(title.strip(), description or "", layer, path))
-    return topics
-
-
-class Library:
-    def __init__(
-        self,
-        root,
-        label,
-        *,
-        library_id="personal",
-        role="personal",
-        mode="rw",
-        allowed_layers=None,
-        allow_user_managed=True,
-        sync_config=None,
-        async_scheduler=None,
-    ):
-        root = data_root(root).resolve(strict=True)
-        self.root = root
-        self.library_id = library_id
-        self.role = role
-        self.mode = mode
-        self.allowed_layers = frozenset(allowed_layers if allowed_layers is not None else ALL_LAYERS)
-        self.allow_user_managed = bool(allow_user_managed)
-        self.sync_config = sync_config
-        # One scheduler is shared by all libraries in a manager process.  Keeping
-        # this injectable preserves the lightweight Library API used by tests and
-        # lets the process owner control worker shutdown.
-        self.async_scheduler = async_scheduler
-        self.index = root / "MEMORY.md"
-        if root.name.casefold() in {"memories", "memories_v2"} or not self.index.is_file():
-            raise InvalidEntry("请选择包含 MEMORY.md 的手工记忆库目录。")
-        self.folder = root / "user-managed"
-        if self.allow_user_managed:
-            self.folder.mkdir(mode=0o700, exist_ok=True)
-            if self.folder.is_symlink() or not self.folder.is_dir():
-                raise InvalidEntry("用户管理目录必须是普通目录。")
-        self.state_dir = library_state_dir(root)
-        self.lock_path = self.state_dir / "library.lock"
-        self.trash_dir = self.state_dir / "trash"
-        self.label = label
-        self.store = mcp_server.MemoryStore(
-            root,
-            library_id=library_id,
-            label=label,
-            role=role,
-            mode=mode,
-            allowed_layers=self.allowed_layers,
-            allow_user_managed=self.allow_user_managed,
-            sync_config=sync_config,
-            async_scheduler=async_scheduler,
-            audit_source="manager",
-            audit_client="Unified Memory Web",
-            log_sync_warnings=True,
-        )
-        # The web UI keeps the primary write API stable (save_topic still returns a path), while
-        # retaining the latest non-fatal Git snapshot outcome for notices and diagnostics.
-
-    @property
-    def last_sync_status(self):
-        return self.store.last_sync_status
-
-    @last_sync_status.setter
-    def last_sync_status(self, value):
-        self.store.last_sync_status = value
-
-    def _enqueue_async_sync(self, message):
-        """Queue a debounced remote Git sync via the shared MemoryStore."""
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        return self.store._enqueue_async_sync(message)
-
-    def async_sync_status(self):
-        """Return the latest persisted/in-process asynchronous sync status."""
-        self.store.async_scheduler = self.async_scheduler
-        return self.store.async_sync_status()
-
-    @property
-    def is_readonly(self):
-        return self.mode == "ro"
-
-    def _ensure_writable(self, layer=None, user_managed=False):
-        if self.is_readonly:
-            raise InvalidEntry(f"记忆库「{self.label}」为只读挂载，不支持写入或删除。")
-        if user_managed and not self.allow_user_managed:
-            raise InvalidEntry(f"共享记忆库「{self.label}」不支持保存个人手记。")
-        if layer is not None and layer not in self.allowed_layers:
-            allowed_str = " / ".join(sorted(self.allowed_layers))
-            raise InvalidEntry(f"记忆库「{self.label}」未启用层级 {layer}（允许：{allowed_str}）。")
-
-    def _maybe_auto_commit(self, message):
-        """Auto-commit to Git via the shared MemoryStore."""
-        self.store.sync_config = self.sync_config
-        return self.store._maybe_auto_commit(message)
-
-    @contextmanager
-    def write_lock(self):
-        """Serialize concurrent writes with MCP servers."""
-        with self.store.write_lock():
-            yield
-
-    def _backup_to_trash(self, src_path, slug_hint):
-        """Save a safety backup copy into .state/trash/ before deleting a memory."""
-        return self.store._backup_to_trash(src_path, slug_hint)
-
-    def topic_versions(self, slug, limit=8):
-        """List saved previous versions of one entry.
-
-        The MCP server and this UI share one trash directory per library
-        (``library_state_dir``), so both see every backup the other made.
-        """
-        if not mcp_server.NAME_RE.fullmatch(slug or ""):
-            return []
-        try:
-            return self.store.entry_history(slug, limit=limit).get("versions", [])
-        except (ValueError, OSError):
-            return []
-
-    def topic_links(self, topic_path, body):
-        """Return (outgoing links, incoming backlinks) for one topic."""
-        try:
-            return self.store.entry_links(topic_path, body)
-        except (ValueError, OSError):
-            return [], []
-
-    def verify_topic(self, topic_path, expected_revision=""):
-        """Mark a topic as verified today; clear an already-expired valid_until date."""
-        _, current_topics = self.read_index()
-        try:
-            cur = self.read_topic(topic_path, current_topics)
-        except (FileNotFoundError, InvalidEntry) as exc:
-            raise StaleEntry from exc
-        if expected_revision and cur.revision != expected_revision:
-            raise StaleEntry
-        today = datetime.now().astimezone().strftime("%Y-%m-%d")
-        next_valid_until = "" if mcp_server.is_date_expired(cur.valid_until) else cur.valid_until
-        return self.save_topic(
-            orig_path=cur.path,
-            expected_revision=cur.revision,
-            layer=cur.layer,
-            title=cur.title,
-            description=cur.description,
-            body=cur.body,
-            slug=cur.slug,
-            entry_type=cur.entry_type,
-            verified_at=today,
-            valid_until=next_valid_until,
-        )
-
-    def restore_version(self, version):
-        """Put a saved version back as the current entry; returns its path."""
-        if self.is_readonly:
-            raise InvalidEntry("该库为只读挂载，无法恢复历史版本。")
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        # restore_entry takes the shared write lock itself, so do not wrap it.
-        result = self.store.restore_entry(version)
-        return result.get("path", "")
-
-    def version_diff(self, version):
-        """Return a unified diff between one saved backup version and the live entry."""
-        preview = self.store.restore_entry(version, dry_run=True)
-        _, backup_body = mcp_server.parse_frontmatter(preview.get("content") or "")
-        backup_lines = backup_body.strip().splitlines()
-        current_rel = preview.get("would_replace") or ""
-        current_body = ""
-        if current_rel:
-            cur_path = (self.root / current_rel).resolve()
-            if cur_path.is_relative_to(self.root) and cur_path.is_file():
-                _, current_body = mcp_server.parse_frontmatter(cur_path.read_text(encoding="utf-8", errors="replace"))
-        current_lines = current_body.strip().splitlines()
-        diff_lines = list(
-            difflib.unified_diff(
-                backup_lines,
-                current_lines,
-                fromfile=f"历史备份 ({preview.get('version') or version})",
-                tofile=f"当前版本 ({current_rel or preview.get('name') or ''})",
-                lineterm="",
-                n=3,
-            )
-        )
-        added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
-        removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
-        max_lines = 300
-        return {
-            "version": preview.get("version") or version,
-            "title": preview.get("title") or "",
-            "layer": preview.get("layer") or "",
-            "chars": preview.get("chars") or len(backup_body),
-            "verified_at": preview.get("verified_at") or "",
-            "valid_until": preview.get("valid_until") or "",
-            "added": added,
-            "removed": removed,
-            "identical": not diff_lines,
-            "diff_lines": diff_lines[:max_lines],
-            "truncated": len(diff_lines) > max_lines,
-        }
-
-    def read_markdown(self, path, resource_roots=()):
-        resolved = path.resolve(strict=True)
-        allowed = resolved.is_relative_to(self.root) or any(resolved.is_relative_to(r) for r in resource_roots)
-        if not allowed or resolved.suffix.lower() != ".md" or not resolved.is_file():
-            raise InvalidEntry("只能读取当前库或技能目录中的 Markdown。")
-        with resolved.open(encoding="utf-8") as stream:
-            content = stream.read(MAX_POST + 1)
-        if len(content) > MAX_POST:
-            raise InvalidEntry("Markdown 超过可预览的大小。")
-        return content
-
-    def read_index(self):
-        markdown = self.read_markdown(self.index)
-        parsed = parse_index_markdown(markdown)
-        enriched = {}
-        for rel_path, t in parsed.items():
-            md_file = self.root / rel_path
-            if md_file.is_file():
-                try:
-                    meta, _ = mcp_server.load_entry(md_file)
-                    cre_at, upd_at, cre_ep, upd_ep = mcp_server.file_timestamps(md_file, meta)
-                    enriched[rel_path] = replace(
-                        t,
-                        created_at=cre_at,
-                        updated_at=upd_at,
-                        created_epoch=cre_ep,
-                        updated_epoch=upd_ep,
-                        verified_at=str(meta.get("verified_at") or "").strip(),
-                        valid_until=str(meta.get("valid_until") or "").strip(),
-                    )
-                    continue
-                except OSError:
-                    pass
-            enriched[rel_path] = t
-        return markdown, enriched
-
-    def read_index_with_revision(self):
-        raw = self.index.read_bytes()
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-        return text, sha256(raw).hexdigest()
-
-    def save_index_markdown(self, new_markdown, expected_revision):
-        self._ensure_writable()
-        normalized = new_markdown.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not normalized or len(normalized) > MAX_BODY_CHARS:
-            raise InvalidEntry("MEMORY.md 内容不能为空且须在长度上限内。")
-        found_layers = []
-        for line in normalized.splitlines():
-            m = INDEX_LAYER.match(line)
-            if m:
-                found_layers.append(m.group(1))
-        for req_layer in ("L0", "L1", "L2", "L3", "L4"):
-            if req_layer not in found_layers:
-                raise InvalidEntry(f"MEMORY.md 必须保留完整分层标题，缺少 ## {req_layer}。")
-        parsed_topics = parse_index_markdown(normalized)
-        for rel_path in parsed_topics:
-            candidate = (self.root / rel_path).resolve()
-            if not candidate.is_relative_to(self.root) or not candidate.is_file():
-                raise InvalidEntry(f"索引引用的文件不存在：{rel_path}")
-
-        def verify_revision():
-            cur_rev = sha256(self.index.read_bytes()).hexdigest()
-            if cur_rev != expected_revision:
-                raise StaleEntry
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        self.store.save_index_text(normalized, before_write=verify_revision)
-
-    @staticmethod
-    def _topic_revision(raw_bytes, topic):
-        meta_sig = f"\n{topic.layer}\n{topic.title}\n{topic.description}".encode("utf-8")
-        return sha256(raw_bytes + meta_sig).hexdigest()
-
-    @staticmethod
-    def _canonical_topic_path(topic_path, topics):
-        """Resolve a topic URL against the current library's indexed paths only."""
-        if not isinstance(topic_path, str):
-            raise InvalidEntry("条目路径无效。")
-        topic_path = topic_path.strip()
-        if (
-            not topic_path
-            or "\x00" in topic_path
-            or "\\" in topic_path
-            or topic_path.startswith("/")
-            or any(part in {"", ".", ".."} for part in topic_path.split("/"))
-        ):
-            raise InvalidEntry("条目路径无效。")
-        if topic_path in topics:
-            return topic_path
-        if not topic_path.endswith(".md"):
-            with_suffix = f"{topic_path}.md"
-            if with_suffix in topics:
-                return with_suffix
-        raise InvalidEntry("条目不在索引中。")
-
-    def read_topic(self, topic_path, topics=None):
-        if topics is None:
-            _, topics = self.read_index()
-        canonical_path = self._canonical_topic_path(topic_path, topics)
-        topic = topics[canonical_path]
-        detail_path = (self.root / topic.path).resolve(strict=True)
-        if not detail_path.is_relative_to(self.root) or not detail_path.is_file():
-            raise InvalidEntry("找不到对应的记忆 Markdown 文件。")
-        raw_bytes = detail_path.read_bytes()
-        if len(raw_bytes) > MAX_POST:
-            raise InvalidEntry("条目超过大小限制。")
-        detail = raw_bytes.decode("utf-8").replace("\r\n", "\n")
-        meta, body = mcp_server.parse_frontmatter(detail)
-        cre_at, upd_at, _, _ = mcp_server.file_timestamps(detail_path, meta)
-        stem = Path(topic.path).stem
-        return TopicEntry(
-            path=topic.path,
-            slug=stem,
-            meta_name=meta.get("name", stem),
-            title=topic.title,
-            description=topic.description,
-            file_description=meta.get("description", ""),
-            layer=topic.layer,
-            entry_type=meta.get("type", LAYERS[topic.layer][1]),
-            created_at=cre_at,
-            updated_at=upd_at,
-            verified_at=(meta.get("verified_at") or "").strip(),
-            valid_until=(meta.get("valid_until") or "").strip(),
-            body=body.rstrip("\n"),
-            revision=self._topic_revision(raw_bytes, topic),
-        )
-
-    def _generate_unique_slug(self, title, preferred_slug=""):
-        slug = preferred_slug.strip()
-        if slug:
-            if not TOPIC_SLUG_RE.fullmatch(slug) or slug.lower() == "readme":
-                raise InvalidEntry("文件标识仅支持英文字母、数字、点、下划线或连字符（且不能为 readme）。")
-            for folder in mcp_server.LAYER_DIRS.values():
-                if (self.root / folder / f"{slug}.md").exists():
-                    raise InvalidEntry(f"已存在同名文件 {folder}/{slug}.md，请更换文件标识或直接编辑原条目。")
-            return slug
-
-        tokens = ASCII_TOKEN_RE.findall(title.casefold())
-        prefix = "-".join(tokens)[:42].strip("-") if tokens else "mem"
-        if not prefix:
-            prefix = "mem"
-        stamp = date.today().strftime("%Y%m%d")
-        candidate = f"{prefix}-{stamp}"
-        while any((self.root / folder / f"{candidate}.md").exists() for folder in mcp_server.LAYER_DIRS.values()):
-            candidate = f"{prefix}-{stamp}-{secrets.token_hex(2)}"
-        return candidate
-
-    def discard_unindexed_topic(self, slug):
-        """Move aside a topic file that a stopped save left on disk without an index line.
-
-        ``save_topic`` writes the file before the index, so a process that dies in
-        between leaves a file that every later save with the same slug collides with.
-        The file goes to the trash backups first, so nothing is lost.
-        """
-        return self.store.discard_unindexed_topic(slug)
-
-    def save_topic(self, orig_path, expected_revision, layer, title, description, body, slug="", entry_type="",
-                   verified_at=None, valid_until=None, body_limit=MAX_BODY_CHARS):
-        self._ensure_writable(layer=layer)
-        validate_common_fields(layer, title, description, body, verified_at=verified_at, valid_until=valid_until,
-                               body_limit=body_limit)
-        norm_verified = None if verified_at is None else str(verified_at).strip()
-        norm_valid_until = None if valid_until is None else str(valid_until).strip()
-
-        def prepare_topic():
-            if orig_path:
-                _, current_topics = self.read_index()
-                try:
-                    cur = self.read_topic(orig_path, current_topics)
-                except (FileNotFoundError, InvalidEntry) as exc:
-                    raise StaleEntry from exc
-                if cur.revision != expected_revision:
-                    raise StaleEntry
-
-                stem = cur.slug
-                fm_name = cur.meta_name or stem
-                if description.strip() == cur.description.strip() and cur.file_description:
-                    fm_desc = cur.file_description
-                else:
-                    fm_desc = description.strip() or title
-
-                if entry_type in VALID_TOPIC_TYPES:
-                    fm_type = entry_type
-                elif layer == cur.layer and cur.entry_type in VALID_TOPIC_TYPES:
-                    fm_type = cur.entry_type
-                else:
-                    fm_type = LAYERS[layer][1]
-
-                eff_verified = cur.verified_at if norm_verified is None else norm_verified
-                eff_valid_until = cur.valid_until if norm_valid_until is None else norm_valid_until
-                if eff_verified and eff_valid_until and eff_valid_until < eff_verified:
-                    raise InvalidEntry("有效期截止日期不能早于核实日期。")
-                return {
-                    "orig_rel": cur.path,
-                    "slug": stem,
-                    "entry_type": fm_type,
-                    "frontmatter_name": fm_name,
-                    "file_description": fm_desc,
-                    "created_at": cur.created_at,
-                    "previous_updated_at": cur.updated_at,
-                    "verified_at": eff_verified,
-                    "valid_until": eff_valid_until,
-                }
-
-            final_slug = self._generate_unique_slug(title, slug)
-            fm_type = entry_type if entry_type in VALID_TOPIC_TYPES else LAYERS[layer][1]
-            return {
-                "orig_rel": "",
-                "slug": final_slug,
-                "entry_type": fm_type,
-                "frontmatter_name": final_slug,
-                "file_description": None,
-                "created_at": "",
-                "previous_updated_at": "",
-                "verified_at": norm_verified or "",
-                "valid_until": norm_valid_until or "",
-            }
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        try:
-            return self.store.save_topic_entry(
-                layer=layer,
-                title=title,
-                description=description,
-                body=body,
-                before_write=prepare_topic,
-            )
-        except InvalidEntry:
-            raise
-        except ValueError as exc:
-            raise InvalidEntry(str(exc)) from exc
-
-    def archive_topic(self, topic_path, expected_revision):
-        self._ensure_writable(layer="L4")
-
-        def prepare_archive():
-            _, current_topics = self.read_index()
-            try:
-                cur = self.read_topic(topic_path, current_topics)
-            except (FileNotFoundError, InvalidEntry) as exc:
-                raise StaleEntry from exc
-            if cur.revision != expected_revision:
-                raise StaleEntry
-            if cur.layer == "L4":
-                return {"already_archived": True, "orig_rel": cur.path, "slug": cur.slug}
-            return {"orig_rel": cur.path, "slug": cur.slug}
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        try:
-            result = self.store.archive_entry(before_archive=prepare_archive)
-        except InvalidEntry:
-            raise
-        except ValueError as exc:
-            msg = str(exc)
-            if msg.startswith("Archive file already exists: "):
-                raise InvalidEntry(f"归档目录已存在同名文件：{msg.split(': ', 1)[1]}") from exc
-            raise InvalidEntry(msg) from exc
-        return result.get("to", "")
-
-    def delete_topic(self, topic_path, expected_revision):
-        self._ensure_writable()
-
-        def prepare_delete():
-            _, current_topics = self.read_index()
-            try:
-                cur = self.read_topic(topic_path, current_topics)
-            except (FileNotFoundError, InvalidEntry) as exc:
-                raise StaleEntry from exc
-            if cur.revision != expected_revision:
-                raise StaleEntry
-            return {"rel_path": cur.path, "slug_hint": cur.slug}
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        try:
-            self.store.delete_entry(user_managed=False, before_delete=prepare_delete)
-        except InvalidEntry:
-            raise
-        except ValueError as exc:
-            raise InvalidEntry(str(exc)) from exc
-
-    def path(self, name):
-        if not self.allow_user_managed:
-            raise InvalidEntry("共享记忆库不支持个人手记。")
-        if not ENTRY_NAME.fullmatch(name) or name == "readme":
-            raise InvalidEntry("条目名称无效。")
-        return self.folder / f"{name}.md"
-
-    def read(self, name):
-        path = self.path(name)
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise InvalidEntry("条目必须是普通 Markdown 文件。")
-            raw = stream.read(MAX_POST + 1)
-        if len(raw) > MAX_POST:
-            raise InvalidEntry("条目超过大小限制。")
-        return Entry.from_file(name, raw)
-
-    def list(self):
-        if not self.allow_user_managed or not self.folder.is_dir():
-            return [], []
-        entries, unreadable = [], []
-        for path in sorted(self.folder.glob("*.md")):
-            if path.name == "README.md" or sync_git.is_conflict_filename(path.name):
-                continue
-            try:
-                entries.append(self.read(path.stem))
-            except (ValueError, OSError):
-                unreadable.append(path.name)
-        entries.sort(key=lambda entry: (entry.updated_at, entry.title.casefold()), reverse=True)
-        return entries, unreadable
-
-    def save(self, entry):
-        self._ensure_writable(layer=entry.layer, user_managed=True)
-        try:
-            secret_guard.ensure_no_secrets(entry.title, entry.description, entry.body)
-            norm_v = mcp_server.normalize_iso_date(entry.verified_at, "verified_at") if entry.verified_at else ""
-            norm_u = mcp_server.normalize_iso_date(entry.valid_until, "valid_until") if entry.valid_until else ""
-        except ValueError as exc:
-            raise InvalidEntry(str(exc)) from exc
-        if norm_v and norm_u and norm_u < norm_v:
-            raise InvalidEntry("有效期截止日期不能早于核实日期。")
-        entry = replace(entry, verified_at=norm_v, valid_until=norm_u)
-        self.path(entry.name)
-
-        def prepare_user():
-            if entry.revision:
-                try:
-                    current = self.read(entry.name)
-                except (FileNotFoundError, ValueError) as exc:
-                    raise StaleEntry from exc
-                if entry.revision != current.revision:
-                    raise StaleEntry
-                return {
-                    "previous_updated_at": current.updated_at,
-                    "created_at": entry.created_at or current.created_at,
-                }
-            return {"previous_updated_at": "", "created_at": entry.created_at}
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        try:
-            self.store.save_user_entry(
-                name=entry.name,
-                title=entry.title,
-                description=entry.description,
-                body=entry.body,
-                layer=entry.layer,
-                entry_type=entry.resolved_type(),
-                status=entry.status,
-                created_at=entry.created_at,
-                verified_at=entry.verified_at,
-                valid_until=entry.valid_until,
-                exclusive_create=not entry.revision,
-                before_write=prepare_user,
-            )
-        except InvalidEntry:
-            raise
-        except ValueError as exc:
-            raise InvalidEntry(str(exc)) from exc
-
-    def delete_user_entry(self, name, expected_revision):
-        self._ensure_writable(user_managed=True)
-        self.path(name)
-
-        def prepare_delete():
-            try:
-                current = self.read(name)
-            except (FileNotFoundError, ValueError) as exc:
-                raise StaleEntry from exc
-            if current.revision != expected_revision:
-                raise StaleEntry
-            return {"rel_path": f"user-managed/{name}.md", "slug_hint": name}
-
-        self.store.sync_config = self.sync_config
-        self.store.async_scheduler = self.async_scheduler
-        try:
-            self.store.delete_entry(
-                rel_path=f"user-managed/{name}.md",
-                user_managed=True,
-                slug_hint=name,
-                before_delete=prepare_delete,
-            )
-        except InvalidEntry:
-            raise
-        except ValueError as exc:
-            raise InvalidEntry(str(exc)) from exc
-
-
-def validate_common_fields(layer, title, description, body, verified_at=None, valid_until=None,
-                           body_limit=MAX_BODY_CHARS):
-    if layer not in LAYERS:
-        raise InvalidEntry("请选择 L0–L4 中的一层。")
-    if not title or len(title) > MAX_TITLE_CHARS or len(title.splitlines()) != 1:
-        raise InvalidEntry(f"标题须为单行且长度为 1–{MAX_TITLE_CHARS} 个字符。")
-    if "](" in title:
-        raise InvalidEntry("标题中不能包含 Markdown 链接分隔符 ']('。")
-    if len(description) > MAX_DESC_CHARS or len(description.splitlines()) > 1:
-        raise InvalidEntry(f"检索摘要须为单行且不超过 {MAX_DESC_CHARS} 个字符。")
-    if not body.strip() or len(body) > body_limit:
-        raise InvalidEntry(f"正文不能为空且不超过 {MAX_BODY_CHARS:,} 个字符。")
-    try:
-        norm_v = "" if verified_at is None else mcp_server.normalize_iso_date(verified_at, "verified_at")
-        norm_u = "" if valid_until is None else mcp_server.normalize_iso_date(valid_until, "valid_until")
-    except ValueError as exc:
-        raise InvalidEntry("核实日期和有效期截止日期须为 YYYY-MM-DD 格式。") from exc
-    if norm_v and norm_u and norm_u < norm_v:
-        raise InvalidEntry("有效期截止日期不能早于核实日期。")
-    try:
-        secret_guard.ensure_no_secrets(title, description, body)
-    except ValueError as exc:
-        raise InvalidEntry(str(exc)) from exc
-
-
 def _strip_import_provenance(body):
     lines = body.rstrip().split("\n")
     while lines and IMPORT_PROVENANCE_RE.match(lines[-1].strip()):
@@ -945,24 +182,60 @@ def _strip_import_provenance(body):
     return cleaned if cleaned.strip() else body.strip()
 
 
+def selected_agent_targets(fields, home):
+    """Check every submitted ID before changing any configuration. Never expand the selection."""
+    import memoryctl
+
+    chosen = {key.removeprefix("include_") for key, value in fields.items()
+              if key.startswith("include_") and value == "1"}
+    if not chosen:
+        raise InvalidEntry("请至少选择一个要接入的客户端。")
+    specs = memoryctl.agent_specs(home=home)
+    if not chosen.issubset(specs):
+        raise InvalidEntry("客户端列表已变化，请刷新后重新选择。")
+    targets = [(aid, spec) for aid, spec in specs.items() if aid in chosen]
+    for aid, spec in targets:
+        if not can_batch_connect(memoryctl.inspect_agent(aid, spec)):
+            raise InvalidEntry(f"{spec['name']} 的接入状态已变化，请刷新后重新选择。")
+    return targets
+
+
 def approve_import(library, client, import_id, revision, draft, merge_target=""):
     """File one reviewed candidate into the library, record its receipt, return the topic path."""
+    if library.role == "shared":
+        raise InvalidEntry("导入候选只能归入个人库。")
     with memory_import.review_lock(library.root, client):
         item = memory_import.read_candidate(library.root, client, import_id)
         if revision != memory_import.revision(item):
             raise InvalidEntry("导入原文已更新，请重新核对。")
+        environment_id = environment_scope.current_environment_id()
+
+        def local_target(path):
+            target = library.read_topic(path, index)
+            if target.environment_id != environment_id:
+                raise InvalidEntry("导入候选只能合并或更新当前环境专属的条目。")
+            return target
+
         # Browsers submit textarea content with CRLF line endings.
         normalized_body = _strip_import_provenance(draft["body"].replace("\r\n", "\n").replace("\r", "\n"))
+        terms = {k: item[k] for k in entry_fields.LIMITS if k in item}
+        unchanged = (draft["title"] == item["title"] and draft["description"] == item.get("description", "")
+                     and normalized_body == item["body"].strip())
+        writer = "import" if unchanged else "user"
         merge_target = str(merge_target or "").strip()
         original_date = item["source_date"] or "未知"
         session = f'，会话 {item["thread_id"]}' if item["thread_id"] else ""
         provenance = f'> 来源：{item["source"]}，原日期 {original_date}{session}'
-        # Recover a completed save if the prior process stopped before recording its receipt.
-        _, index = library.read_index()
-        if merge_target:
+        if "environment_id" in item:
+            # Separate pasted drafts and files with identical modification times.
+            provenance += f'，导入编号 {import_id}'
+        _, index = library.read_index(enrich=False)
+        prior = item.get("previously_approved")
+        separate = merge_target == ":new:"
+        if merge_target and not separate:
             if merge_target not in index:
                 raise InvalidEntry("所选合并目标已不在索引中，请刷新后重试。")
-            current = library.read_topic(merge_target, index)
+            current = local_target(merge_target)
             validate_common_fields(
                 current.layer,
                 current.title,
@@ -985,30 +258,46 @@ def approve_import(library, client, import_id, revision, draft, merge_target="")
                 verified_at=current.verified_at,
                 valid_until=current.valid_until,
                 body_limit=max(MAX_BODY_CHARS, len(merged_body) + 16),
+                **entry_fields.merged_terms(entry_fields.from_entry(current), terms), _writer=writer,
             )
+            # This topic now holds multiple sources. The receipt must never
+            # authorize replacing it on a subsequent source refresh.
             memory_import.mark_approved(library.root, client, item, saved)
             return saved
         draft = dict(draft, body=normalized_body)
         validate_common_fields(**draft)
         body = f'{draft["body"]}\n\n{provenance}'
-        saved = next(
-            (path for path in index if Path(path).stem == item["id"]
-             and provenance in library.read_markdown(library.root / path).splitlines()),
-            None,
-        )
-        prior = item.get("previously_approved")
-        if not saved and prior in index:
-            # The source changed after it was filed: update that entry instead of forking it.
-            current = library.read_topic(prior, index)
-            saved = library.save_topic(prior, current.revision, draft["layer"], draft["title"], draft["description"],
-                                       body, body_limit=MAX_BODY_CHARS + len(provenance) + 2)
-        if not saved:
+        # A separate copy gets a deterministic slug for retries. Only an exact
+        # match can recover a completed write with a missing receipt. A provenance
+        # line alone may also belong to a later manual edit or merged article.
+        slug = Path(prior).stem if prior else item["id"]
+        if separate:
+            slug = f'{item["id"]}-{revision[:12]}'
+        target = f'{engine.LAYER_DIRS[draft["layer"]]}/{slug}.md'
+        existing = local_target(target) if target in index else None
+        if (existing and existing.body == body.strip() and existing.title == draft["title"]
+                and existing.description == (draft["description"].strip() or draft["title"])
+                and all(getattr(existing, k) == tuple(v) for k, v in terms.items())):
+            saved, saved_revision = target, existing.revision
+        elif prior and not separate:
+            current = local_target(prior) if prior in index else None
+            if not current or item.get("target_revision") != current.revision:
+                raise InvalidEntry("原条目已变化或缺少上次归层版本。请核对后选择追加或另存，原内容已保留。")
+            saved, saved_revision = library.save_topic(
+                prior, current.revision, draft["layer"], draft["title"], draft["description"],
+                body, body_limit=MAX_BODY_CHARS + len(provenance) + 2, with_revision=True,
+                **terms, _writer=writer,
+            )
+        else:
             # The same stop can also leave the file without its index line.
-            library.discard_unindexed_topic(item["id"])
+            library.discard_unindexed_topic(slug, expected_body=body, expected_layer=draft["layer"])
             # The draft was checked against the normal limit; the source line is added on top of it.
-            saved = library.save_topic("", "", draft["layer"], draft["title"], draft["description"], body,
-                                       slug=item["id"], body_limit=MAX_BODY_CHARS + len(provenance) + 2)
-        memory_import.mark_approved(library.root, client, item, saved)
+            saved, saved_revision = library.save_topic(
+                "", "", draft["layer"], draft["title"], draft["description"], body,
+                slug=slug, scope="local", body_limit=MAX_BODY_CHARS + len(provenance) + 2, with_revision=True,
+                **terms, _writer=writer,
+            )
+        memory_import.mark_approved(library.root, client, item, saved, target_revision=saved_revision)
     return saved
 
 
@@ -1087,7 +376,16 @@ class Handler(BaseHTTPRequestHandler):
         self.request.settimeout(5)
         super().setup()
 
+    def wants_editor_reply(self):
+        return (getattr(self, "path", "") in {"/save", "/save_index", "/memory_import", "/l0_review",
+                                              "/resolve_conflict", "/upkeep", "/verify_topic", "/verify_note"}
+                and getattr(self, "command", "") == "POST"
+                and self.headers.get("Accept") == "application/json")
+
     def respond(self, status, content, mime="text/html; charset=utf-8", location=None):
+        if status == HTTPStatus.SEE_OTHER and location and self.wants_editor_reply():
+            # Acknowledge the write exactly once. The browser follows this with a GET.
+            return self.respond_json(HTTPStatus.OK, {"location": location})
         data = content.encode("utf-8") if isinstance(content, str) else content
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -1102,14 +400,27 @@ class Handler(BaseHTTPRequestHandler):
         )
         if location:
             self.send_header("Location", location)
-        self.end_headers()
-        if data:
-            self.wfile.write(data)
+        try:
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # A newer keystroke can cancel the previous in-flight preview.
+            if self.command != "GET":
+                raise
+            self.close_connection = True
 
     def known_host(self):
         return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
+    _return_filters = MemoryFilters()
+    _draft_memory_scope = ""
+
     def page(self, code=HTTPStatus.OK, entry=Entry(), key="primary", **kwargs):
+        if self.wants_editor_reply() and code >= 400:
+            return self.respond_json(code, {"error": kwargs.get("error") or "保存失败，请检查输入。"})
+        if getattr(self, "command", "") == "POST":
+            kwargs = {**self._return_filters.page_args(), "draft_memory_scope": self._draft_memory_scope, **kwargs}
         agent_home = getattr(self.server, "agent_home", None)
         self.respond(
             code,
@@ -1129,6 +440,21 @@ class Handler(BaseHTTPRequestHandler):
             loader(force=force)
         self.__dict__.pop("_libraries", None)
 
+    def _run_for_environment(self, handler, *args):
+        # A form opened before a state restore must not save under a new ID.
+        # Keep the identity fixed throughout rendering, validation and writing.
+        with ExitStack() as stack:
+            try:
+                expected = getattr(self.server, "environment_id", None)
+                stack.enter_context(environment_scope.request_environment(expected))
+            except (OSError, ValueError):
+                self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
+                             f"环境编号无效或已变化，已暂停记忆读写。请检查 {environment_scope.identity_source()} 后重启管理端。",
+                             "text/plain; charset=utf-8")
+                return
+            self._refresh_mounts()
+            handler(*args)
+
     def do_GET(self):
         if not self.known_host():
             self.respond(HTTPStatus.FORBIDDEN, "地址无效。", "text/plain; charset=utf-8")
@@ -1140,7 +466,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/sync_jobs":
             self.show_inline_sync_jobs()
             return
-        self._refresh_mounts()
+        self._run_for_environment(self._get, url)
+
+    def _get(self, url):
         if url.path == "/quick_search":
             self.handle_quick_search(parse_qs(url.query, max_num_fields=8))
             return
@@ -1164,55 +492,65 @@ class Handler(BaseHTTPRequestHandler):
             params = parse_qs(url.query, max_num_fields=18)
             requested_key = params.get("library", ["primary"])[0]
             if requested_key not in self.libraries:
-                raise InvalidEntry("记忆库不存在。")
+                self.respond(HTTPStatus.BAD_REQUEST, "记忆库不存在或已解除挂载，请重新选择。", "text/plain; charset=utf-8")
+                return
             key = requested_key
             tab = "skills" if params.get("tab", [""])[0] == "skills" else "memory"
-            q = params.get("q", [""])[0].strip()[:120]
-            layer = params.get("layer", [""])[0]
-            status = params.get("status", ["active"])[0]
-            source = params.get("source", ["all"])[0]
-            window = params.get("window", [""])[0]
-            sort_by = params.get("sort", ["updated"])[0]
+            filters = MemoryFilters.parse({k: v[0] for k, v in params.items()})
             cat = params.get("cat", [""])[0]
             sk_state = params.get("sk_state", ["all"])[0]
             skill_slug = params.get("skill", [""])[0]
             sub_doc = params.get("doc", [""])[0]
             view = params.get("view", [""])[0]
             topic_path = params.get("topic", [""])[0]
+            reviews = [(field, value) for field in ("proposal", "upkeep", "sync_issue")
+                       for value in params.get(field, ())]
+            if reviews and (len(reviews) != 1 or filters.lens != "attention" or filters.env == "other"
+                            or tab != "memory" or view or topic_path or "entry" in params or "raw" in params
+                            or len(params.get("library", ())) > 1 or len(reviews[0][1]) > 160
+                            or (reviews[0][0] == "proposal" and key != "primary")
+                            or (reviews[0][0] == "sync_issue" and reviews[0][1] != "1")):
+                raise InvalidEntry("请从待我关注重新选择一项。")
             import_client = params.get("client", ["codex"])[0]
             raw_mode = params.get("raw", [""])[0] == "1"
             if (
-                (layer and layer not in LAYERS)
-                or status not in STATES
-                or source not in SOURCES
-                or window not in {"", "7d"}
-                or sort_by not in {"updated", "created", "index"}
-                or (cat and cat not in SKILL_CATS)
+                (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
-                or view not in ({"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts", "clients", "memory_import", "l0_review", "upkeep", "handoff"}
-                                | ({"activity"} if DESKTOP else set()))
+                or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
+                                "clients", "memory_import", "l0_review", "upkeep", "activity"}
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or import_client not in memory_import.CLIENTS))
                 or (view == "l0_review" and (key != "primary" or tab != "memory"))
-                or (view == "handoff" and (key != "primary" or tab != "memory"))
             ):
                 raise InvalidEntry("筛选条件无效。")
             name = params.get("entry", [""])[0]
             library = self.libraries[key]
-            entry = library.read(name) if (name and tab == "memory") else Entry(layer=layer or "L2")
+            starter = params.get("starter", [""])[0]
+            if starter:
+                # A template only seeds a new GET. POST retries keep the user's edited draft.
+                template = STARTERS.get(starter)
+                if (not template or template.layer not in library.allowed_layers or library.is_readonly
+                        or view != "new" or tab != "memory" or name or topic_path
+                        or filters.source == "user" or filters.env == "other"):
+                    raise InvalidEntry("当前记忆库不支持此模板。")
+                entry = Entry(layer=template.layer, body=template.body)
+            else:
+                entry = library.read(name) if (name and tab == "memory") else Entry(layer=filters.layer or "L2")
         except (ValueError, OSError):
             self.page(HTTPStatus.BAD_REQUEST, key=key, error="无法打开条目，请重新选择。")
             return
         notices = {
             "saved": "个人手记已保存。",
             "topic_saved": "记忆已保存并同步更新 MEMORY.md 索引。",
-            "topic_verified": "已将该记忆标记为今日核实（若原有效期已过则同步清除过期状态）。",
+            "topic_verified": "已将该记忆标记为今日核实。",
+            "scope_local": "已设为仅本环境适用。",
+            "scope_global": "已设为跨环境通用。",
             "topic_archived": "记忆已移入 L4 事故归档并同步更新索引。",
             "index_saved": "MEMORY.md 规范与索引已保存。",
             "deleted": "记忆条目已移除（已在本机回收站保留安全备份）。",
             "archived": "手记已归档。",
             "restored": "手记已恢复生效。",
             "version_restored": "历史版本已恢复为当前内容（原内容已另存为新备份）。",
-            "connected": "客户端配置已保存，可在读写动态查看实际调用。",
+            "connected": "客户端配置已保存。请重启对应客户端，在读写动态中查看实际调用。",
             "claude-desktop_connected": "Claude Desktop 配置已保存。请重启 Claude Desktop 并在新会话中试用 Unified Memory。",
             "workbuddy_connected": "WorkBuddy 配置已保存。如果当前会话还看不到记忆工具，请重新打开 WorkBuddy 会话。",
             "gemini_connected": "Gemini CLI 配置已保存。请重新打开 Gemini CLI，用 gemini mcp list 核对 unified-memory。已有信任、MCP 启用状态、Skills 与 Hooks 禁用设置均保留；需要使用时请按自己的选择启用。",
@@ -1226,39 +564,34 @@ class Handler(BaseHTTPRequestHandler):
             "synced_conflicts": "已合并远端更新，发现正文冲突副本，请前往冲突对比页合并后再推送。",
             "index_rebuilt": "MEMORY.md 索引已按磁盘条目重新生成。",
             "remote_readable": "读取连接成功。远端仓库可访问，本次测试未上传记忆。",
-            "sync_setup_saved": "Git 远端同步配置已保存。",
+            "sync_setup_saved": "地址、分支和自动同步设置已保存。本次没有发起同步。",
             "mount_added": "共享记忆库已挂载生效，顶栏可直接切换。",
             "mount_updated": "共享库挂载设置已更新。",
             "mount_removed": "已解除挂载（本地目录与文件已完整保留）。",
             "conflict_resolved": "冲突已解决并清理冲突副本。",
             "topic_shared": "已将该个人记忆分享到目标共享库。",
             "memory_import_approved": "已将确认后的记忆归入个人记忆库。",
+            "import_pending": "已加入待确认列表，请核对内容和类别后再归入记忆库。",
+            "import_unchanged": "已找到相同内容，本次没有新增待确认记忆。",
             "l0_approved": "L0 操作约束已确认生效并写入 constraints/。",
             "l0_rejected": "已拒绝并丢弃该条 L0 约束提案，现有约束未改动。",
             "upkeep_applied": "整理建议已应用（原内容已在本机回收站保留历史版本备份）。",
             "upkeep_dismissed": "已忽略该条整理建议（条目内容变化后会重新评估）。",
             "upkeep_reset": "已恢复所有被忽略的整理建议。",
-            "handoff_created": "会话交接包已生成，可一键复制或在目标客户端直接接力。",
-            "handoff_completed": "会话交接包已标记结单。",
-            "handoff_deleted": "会话交接包已删除。",
         }
         notice = notices.get(params.get("notice", [""])[0], "")
         self.page(
             entry=entry,
             key=key,
             tab=tab,
-            q=q,
-            layer=layer,
-            status=status,
-            source=source,
-            window=window,
-            sort_by=sort_by,
+            **filters.page_args(),
             cat=cat,
             sk_state=sk_state,
             skill_slug=skill_slug,
             sub_doc=sub_doc,
             view=view,
             topic_path=topic_path,
+            review=reviews[0] if reviews else None,
             raw_mode=raw_mode,
             notice=notice,
             import_client=import_client,
@@ -1275,6 +608,8 @@ class Handler(BaseHTTPRequestHandler):
             "/save_index",
             "/archive_topic",
             "/verify_topic",
+            "/verify_note",
+            "/change_scope",
             "/preview_markdown",
             "/delete",
             "/archive",
@@ -1295,13 +630,14 @@ class Handler(BaseHTTPRequestHandler):
             "/memory_import",
             "/l0_review",
             "/upkeep",
-            "/handoff",
             "/cli_update",
         }
         if self.path not in allowed_routes:
             self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
             return
-        self._refresh_mounts()
+        self._run_for_environment(self._post)
+
+    def _post(self):
         if self.headers.get_content_type() != "application/x-www-form-urlencoded":
             self.page(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, error="请使用页面上的表单。")
             return
@@ -1324,9 +660,39 @@ class Handler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(
             fields.get("csrf", "").encode("utf-8"), self.server.token.encode("ascii")
         ):
-            self.respond(HTTPStatus.FORBIDDEN, "请刷新页面后重试。", "text/plain; charset=utf-8")
+            if self.wants_editor_reply():
+                self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请刷新页面后重试。"})
+            else:
+                self.respond(HTTPStatus.FORBIDDEN, "请刷新页面后重试。", "text/plain; charset=utf-8")
             return
 
+        if self.path in {"/l0_review", "/upkeep", "/verify_topic", "/verify_note"}:
+            library = self.libraries.get(fields.get("library"))
+            if (not library or not fields.get("mount_revision")
+                    or fields.get("environment_id") != environment_scope.current_environment_id()):
+                self.page(HTTPStatus.CONFLICT, error="请刷新后重新核对记忆库和环境编号。")
+                return
+            if library.is_readonly or library.store.mode != "rw":
+                self.page(HTTPStatus.CONFLICT, key=fields["library"], error="记忆库为只读挂载，不能执行此操作。")
+                return
+        if "library" in fields:
+            library = self.libraries.get(fields["library"])
+            if library is None or ("mount_revision" in fields and
+                                   fields["mount_revision"] != library_actions.mount_revision(library)):
+                message = "记忆库不存在或挂载已变化，请刷新后重新选择。"
+                if self.wants_inline_sync() or self.wants_editor_reply() or self.path == "/preview_markdown":
+                    self.respond_json(HTTPStatus.CONFLICT, {"error": message})
+                else:
+                    self.respond(HTTPStatus.CONFLICT, message, "text/plain; charset=utf-8")
+                return
+        try:
+            self._return_filters = MemoryFilters.parse({
+                k[7:]: v for k, v in fields.items() if k.startswith("return_")
+            })
+        except InvalidEntry as exc:
+            self.page(HTTPStatus.BAD_REQUEST, error=str(exc))
+            return
+        self._draft_memory_scope = fields.get("memory_scope", "")
         if self.path == "/memory_import":
             self.handle_memory_import(fields)
             return
@@ -1339,13 +705,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/upkeep":
             self.handle_upkeep(fields)
             return
-        if self.path == "/handoff":
-            self.handle_handoff(fields)
+        if self.path == "/skill":
+            self.handle_skill(fields)
             return
         if self.path in {
             "/agent",
             "/doctor",
-            "/skill",
             "/sync",
             "/sync_test",
             "/rebuild_index",
@@ -1364,8 +729,28 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/archive_topic":
             self.handle_archive_topic(fields)
             return
+        if self.path == "/verify_note":
+            key = fields.get("library", "primary")
+            name = fields.get("name", "")
+            try:
+                self.libraries[key].verify_note(name, fields.get("revision", ""))
+            except StaleEntry:
+                self.page(HTTPStatus.CONFLICT, key=key, error="手记已变化，请刷新后重新核实。")
+                return
+            except (ValueError, OSError) as exc:
+                self.page(HTTPStatus.BAD_REQUEST, key=key, error=str(exc))
+                return
+            if fields.get("return_review") == "1":
+                self.respond(HTTPStatus.SEE_OTHER, "", location=self._review_location(key, "topic_verified"))
+                return
+            location = query(library=key, entry=name, notice="topic_verified", **self._return_filters.params())
+            self.respond(HTTPStatus.SEE_OTHER, "", location=location + "#feedback")
+            return
         if self.path == "/verify_topic":
             self.handle_verify_topic(fields)
+            return
+        if self.path == "/change_scope":
+            self.handle_change_scope(fields)
             return
         if self.path == "/preview_markdown":
             self.handle_preview_markdown(fields)
@@ -1393,6 +778,11 @@ class Handler(BaseHTTPRequestHandler):
                     report = memory_import.import_memories(library.root, client, home=self.server.agent_home)
                 else:
                     report = memory_import.import_text(library.root, client, fields.get("title", ""), fields.get("body", ""))
+                    if self.wants_editor_reply():
+                        notice = "import_pending" if report["added"] or report["updated"] else "import_unchanged"
+                        target = query(view="memory_import", client=client, notice=notice) + "#feedback"
+                        self.respond(HTTPStatus.SEE_OTHER, "", location=target)
+                        return
                 name = memory_import.CLIENTS[client]
                 if report["found"]:
                     notice = f'找到 {report["found"]} 条 {name} 记忆，新增 {report["added"]} 条，更新 {report["updated"]} 条。'
@@ -1413,113 +803,71 @@ class Handler(BaseHTTPRequestHandler):
             )
             target = query(topic=saved, notice="memory_import_approved") + "#detail-title"
             self.respond(HTTPStatus.SEE_OTHER, "", location=target)
-        except (ValueError, OSError) as exc:
-            self.page(HTTPStatus.CONFLICT, view="memory_import", topic_path=selected, error=str(exc), import_draft=draft, import_client=client)
+        except (ValueError, OSError, StaleEntry) as exc:
+            message = "目标条目已变化，请重新核对后导入。" if isinstance(exc, StaleEntry) else str(exc)
+            self.page(HTTPStatus.CONFLICT, view="memory_import", topic_path=selected, error=message,
+                      import_draft=draft, import_client=client)
+
+    def _review_location(self, key, notice):
+        return query(library=key, notice=notice, **self._return_filters.params()) + "#feedback"
 
     def handle_l0_review(self, fields):
-        key = fields.get("library", "primary")
-        if key not in self.libraries or key != "primary":
-            self.page(HTTPStatus.BAD_REQUEST, error="L0 待确认区仅支持个人记忆库。")
-            return
+        key = fields["library"]
         library = self.libraries[key]
-        proposal_id = fields.get("proposal_id", "").strip()
-        revision = fields.get("revision", "").strip()
-        op = fields.get("op", "").strip()
+        in_queue = fields.get("return_review") == "1"
+        return_fields = ""
+        if in_queue:
+            return_fields = hidden("mount_revision", fields["mount_revision"]) + "".join(
+                hidden("return_" + k, v) for k, v in self._return_filters.params().items())
         try:
-            if op == "approve":
-                title = fields["title"].strip() if "title" in fields else None
-                description = fields["description"].strip() if "description" in fields else None
-                body = (
-                    fields["body"].replace("\r\n", "\n").replace("\r", "\n").strip()
-                    if "body" in fields
-                    else None
-                )
-                res = library.store.approve_l0_proposal(
-                    proposal_id,
-                    revision=revision,
-                    title=title,
-                    description=description,
-                    body=body,
-                )
-                target = query(library=key, topic=res["path"], notice="l0_approved") + "#detail-title"
-                self.respond(HTTPStatus.SEE_OTHER, "", location=target)
+            result = review_proposal(self.server.token, key, library, fields, return_fields=return_fields)
+            if fields.get("op") == "preview":
+                html, digest = result
+                if self.wants_editor_reply():
+                    self.respond_json(HTTPStatus.OK, {"preview_html": html, "preview_digest": digest})
+                else:
+                    self.respond(HTTPStatus.OK, (
+                        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                        '<title>修订预览 · UniMem</title><link rel="stylesheet" href="/style.css">'
+                        '<body><main class="l0-review-panel"><a href="/?view=l0_review">返回待审批</a>'
+                        + html + '</main></body></html>'))
                 return
-            if op == "reject":
-                library.store.reject_l0_proposal(proposal_id)
-                target = query(library=key, view="l0_review", notice="l0_rejected") + "#feedback"
-                self.respond(HTTPStatus.SEE_OTHER, "", location=target)
-                return
-            raise InvalidEntry("未知的 L0 审核操作。")
-        except (ValueError, OSError) as exc:
+            if fields["op"] == "approve":
+                notice = "l0_approved"
+                target = query(library=key, topic=result["path"], notice=notice) + "#detail-title"
+            else:
+                notice = "l0_rejected"
+                target = query(library=key, view="l0_review", notice=notice) + "#feedback"
+            self.respond(HTTPStatus.SEE_OTHER, "", location=self._review_location(key, notice) if in_queue else target)
+        except (ValueError, OSError, RuntimeError) as exc:
             self.page(HTTPStatus.CONFLICT, key=key, view="l0_review", error=f"操作未完成：{exc}")
 
     def handle_upkeep(self, fields):
-        key = fields.get("library", "primary")
-        if key not in self.libraries:
-            self.page(HTTPStatus.BAD_REQUEST, error="记忆库不存在。")
-            return
+        key = fields["library"]
         library = self.libraries[key]
-        op = fields.get("op", "").strip()
-        suggestion_id = fields.get("suggestion_id", "").strip()
+        op = fields.get("op", "")
+        sid = fields.get("suggestion_id", "").strip()
         fingerprint = fields.get("fingerprint", "").strip()
         agent_home = getattr(self.server, "agent_home", None)
         try:
-            if op == "apply":
-                upkeep.apply_suggestion(
-                    library.store,
-                    suggestion_id,
-                    expected_fingerprint=fingerprint,
-                    audit_home=agent_home,
-                )
-                notice = "upkeep_applied"
-            elif op == "dismiss":
-                upkeep.dismiss_suggestion(library.root, suggestion_id, fingerprint=fingerprint)
-                notice = "upkeep_dismissed"
+            if op in {"apply", "dismiss"}:
+                if not sid or not fingerprint:
+                    raise InvalidEntry("缺少建议编号或版本，请刷新后重试。")
+                action = upkeep.apply_suggestion if op == "apply" else upkeep.dismiss_reviewed
+                action(library.store, sid, expected_fingerprint=fingerprint, audit_home=agent_home)
+                notice = "upkeep_applied" if op == "apply" else "upkeep_dismissed"
             elif op == "reset_dismissed":
-                upkeep.reset_dismissed(library.root, suggestion_id)
+                upkeep.reset_dismissed(library.root, sid)
                 notice = "upkeep_reset"
             else:
                 raise InvalidEntry("未知的整理日报操作。")
             target = query(library=key, view="upkeep", notice=notice) + "#feedback"
+            if fields.get("return_review") == "1":
+                target = self._review_location(key, notice)
             self.respond(HTTPStatus.SEE_OTHER, "", location=target)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             self.page(HTTPStatus.CONFLICT, key=key, view="upkeep", error=f"操作未完成：{exc}")
-
-    def handle_handoff(self, fields):
-        key = fields.get("library", "primary")
-        if key not in self.libraries or key != "primary":
-            self.page(HTTPStatus.BAD_REQUEST, error="会话交接包仅支持个人记忆库。")
-            return
-        library = self.libraries[key]
-        op = fields.get("op", "").strip()
-        hid = fields.get("handoff_id", "").strip()
-        try:
-            if op == "create":
-                handoff.create_handoff(
-                    library.root,
-                    title=fields.get("title", ""),
-                    summary=fields.get("summary", ""),
-                    next_steps=fields.get("next_steps", ""),
-                    files=fields.get("files", ""),
-                    memory_refs=fields.get("memory_refs", ""),
-                    source_client=fields.get("source_client", ""),
-                    target_client=fields.get("target_client", ""),
-                    workspace=fields.get("workspace", ""),
-                    store=library.store,
-                )
-                notice = "handoff_created"
-            elif op == "complete":
-                handoff.complete_handoff(library.root, hid)
-                notice = "handoff_completed"
-            elif op == "delete":
-                handoff.delete_handoff(library.root, hid)
-                notice = "handoff_deleted"
-            else:
-                raise InvalidEntry("未知的会话交接操作。")
-            target = query(library=key, view="handoff", notice=notice) + "#feedback"
-            self.respond(HTTPStatus.SEE_OTHER, "", location=target)
-        except (ValueError, OSError) as exc:
-            self.page(HTTPStatus.CONFLICT, key=key, view="handoff", error=f"操作未完成：{exc}")
 
     def start_sync_action(self, key, read_only, tab, return_view):
         library = self.libraries[key]
@@ -1535,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
             result = sync_git.sync(library.root, remote=remote, branch=cfg.get("branch") or "", mode=library.mode)
             if cfg.get("auto_push") and library.mode == "rw":
                 record_external_result(library.root, result=result, reason="manual sync")
+            if result.get("status") == "scope_conflict":
+                raise InvalidEntry(result.get("error") or "环境范围冲突，已停止同步。")
             if result.get("status") == "needs_manual_merge":
                 return query(library=key, view="conflicts", notice="synced_conflicts")
             return query(library=key, tab=tab, view=return_view, notice="synced")
@@ -1679,69 +1029,43 @@ class Handler(BaseHTTPRequestHandler):
         q = (params.get("q", [""])[0] or "").strip()[:120]
         active_key = params.get("library", ["primary"])[0]
         if active_key not in self.libraries:
-            active_key = "primary"
+            self.respond_json(HTTPStatus.NOT_FOUND, {"error": "记忆库已变化，请刷新后重新选择。"})
+            return
         items = []
         active_lib = self.libraries[active_key]
-        if not q:
-            # Show the most recently updated items across mounted libraries when empty.
-            recent = []
-            for lib_key, lib in self.libraries.items():
-                try:
-                    for entry in lib.store.list_entries(include_archived=False, sort="updated")[:8]:
-                        recent.append((entry.get("updated_at") or "", lib_key, lib.label, entry))
-                except OSError:
-                    continue
-            recent.sort(key=lambda row: row[0], reverse=True)
-            for _, lib_key, lib_label, entry in recent[:10]:
-                rel_path = entry.get("path") or entry.get("ref", "")
-                if rel_path.startswith("user-managed/") and rel_path.endswith(".md"):
-                    href = query(library=lib_key, entry=Path(rel_path).stem) + "#detail-title"
-                else:
-                    href = query(library=lib_key, topic=rel_path) + "#detail-title"
-                items.append(
-                    {
-                        "title": entry.get("title") or rel_path,
-                        "description": entry.get("description") or "",
-                        "layer": entry.get("layer") or "",
-                        "library": lib_label,
-                        "ref": rel_path,
-                        "href": href,
-                        "expired": bool(entry.get("expired")),
-                    }
+        # Use the current request's libraries. Reloading mounts halfway through
+        # a search could direct a result or a command to a different library.
+        stores = [lib.store for lib in self.libraries.values()]
+        labels = {lib.library_id: (key, lib.label) for key, lib in self.libraries.items()}
+        try:
+            if q:
+                hits = engine.WorkspaceStore.search_stores(
+                    stores, q, limit=12, include_archived=True, include_expired=True,
                 )
-        else:
-            scored = []
-            for lib_key, lib in self.libraries.items():
-                try:
-                    for hit in lib.store.search(q, limit=8, include_archived=True):
-                        scored.append((hit.get("score", 0), hit.get("updated_at") or "", lib_key, lib.label, hit))
-                except OSError:
-                    continue
-            # Sort by descending score, breaking ties by descending updated_at.
-            scored.sort(key=lambda row: row[1], reverse=True)
-            scored.sort(key=lambda row: row[0], reverse=True)
-            for _, _, lib_key, lib_label, hit in scored[:12]:
-                rel_path = hit.get("path") or hit.get("ref", "")
-                if rel_path.startswith("user-managed/") and rel_path.endswith(".md"):
-                    href = query(library=lib_key, entry=Path(rel_path).stem) + "#detail-title"
-                else:
-                    href = query(library=lib_key, topic=rel_path) + "#detail-title"
-                items.append(
-                    {
-                        "title": hit.get("title") or rel_path,
-                        "description": hit.get("description") or hit.get("snippet") or "",
-                        "layer": hit.get("layer") or "",
-                        "library": lib_label,
-                        "ref": rel_path,
-                        "href": href,
-                        "expired": bool(hit.get("expired")),
-                    }
-                )
+            else:
+                hits = engine.WorkspaceStore.list_stores(stores, limit=10, include_expired=True)
+        except (OSError, ValueError):
+            self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "暂时无法检索记忆库，请检查挂载状态。"})
+            return
+        for hit in hits:
+            lib_key, lib_label = labels[hit["library"]]
+            rel_path = hit["path"]
+            target = ({"entry": Path(rel_path).stem} if rel_path.startswith("user-managed/")
+                      else {"topic": rel_path})
+            items.append({
+                "title": hit.get("title") or rel_path,
+                "description": hit.get("description") or hit.get("snippet") or "",
+                "layer": hit.get("layer") or "",
+                "library": lib_label,
+                "ref": rel_path,
+                "href": query(library=lib_key, **target) + "#detail-title",
+                "expired": bool(hit.get("expired")),
+                "fuzzy": hit.get("match") == "fuzzy",
+            })
         actions = []
         if not active_lib.is_readonly:
             actions.append({"title": "新建记忆", "subtitle": f"写入 {active_lib.label}", "href": query(library=active_key, view="new") + "#detail-title", "shortcut": "⌘N"})
-        if DESKTOP:
-            actions.append({"title": "读写动态与体检", "subtitle": "查看 AI 调用、7 天趋势与一键修复", "href": query(library=active_key, view="activity")})
+        actions.append({"title": "读写动态与体检", "subtitle": "查看 AI 调用、7 天趋势与一键修复", "href": query(library=active_key, view="activity")})
         actions.extend(
             [
                 {"title": "客户端接入", "subtitle": "管理 Claude / Codex / Cursor / Claude Desktop", "href": query(library=active_key, view="clients")},
@@ -1821,13 +1145,38 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.respond(HTTPStatus.SEE_OTHER, "", location=query(view="sync_hub"))
 
+    def handle_skill(self, fields):
+        import memoryctl
+
+        key = fields.get("library", "primary")
+        folder = fields.get("folder", "")
+        op = fields.get("op", "")
+        cat, state = fields.get("cat", ""), fields.get("sk_state", "all")
+        if (key not in self.libraries or (cat and cat not in SKILL_CATS)
+                or state not in {"all", "enabled", "disabled"} or op not in {"enable", "disable"}):
+            self.page(HTTPStatus.BAD_REQUEST, tab="skills", error="技能操作或筛选条件无效。")
+            return
+        slug = "" if folder == "all" else folder
+        q = fields.get("q", "").strip()[:120]
+        doc = fields.get("doc", "") if slug else ""
+        raw = fields.get("raw") == "1"
+        try:
+            if key != "primary":
+                raise InvalidEntry("请在个人库管理本机技能的启用状态。")
+            memoryctl.set_skill_enabled(folder, op == "enable", home=getattr(self.server, "agent_home", None))
+        except (RuntimeError, ValueError, OSError, SystemExit) as exc:
+            self.page(HTTPStatus.CONFLICT, key=key, tab="skills", q=q, cat=cat, sk_state=state,
+                      skill_slug=slug, sub_doc=doc, raw_mode=raw, error=f"操作未完成：{exc}")
+            return
+        loc = query(library=key, tab="skills", skill=slug, q=q, cat=cat, sk_state="" if state == "all" else state,
+                    doc=doc, raw="1" if raw else "", notice="skill_enabled" if op == "enable" else "skill_disabled")
+        self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
+
     def handle_control_action(self, fields):
         import memoryctl
 
         key = fields.get("library", "primary")
-        if key not in self.libraries:
-            key = "primary"
-        return_tab = "skills" if fields.get("tab") == "skills" or self.path == "/skill" else ""
+        return_tab = "skills" if fields.get("tab") == "skills" else ""
         agent_home = getattr(self.server, "agent_home", None)
         try:
             if self.path in {"/sync_setup", "/mount_add", "/mount_update", "/mount_remove"}:
@@ -1836,21 +1185,6 @@ class Handler(BaseHTTPRequestHandler):
                 for job_key, job in self._sync_jobs_snapshot():
                     if not job.outcome.done() and (job.action == "挂载共享库" or job_key == target):
                         raise InvalidEntry("正在连接或同步，请完成后再修改仓库配置。")
-            if self.path == "/skill":
-                folder = fields.get("folder", "")
-                op = fields.get("op", "")
-                if op not in {"enable", "disable"}:
-                    raise InvalidEntry("不支持的技能操作。")
-                memoryctl.set_skill_enabled(folder, op == "enable", home=agent_home)
-                notice = "skill_enabled" if op == "enable" else "skill_disabled"
-                loc = query(
-                    library=key,
-                    tab="skills",
-                    skill="" if folder == "all" else folder,
-                    notice=notice,
-                )
-                self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
-                return
             if self.path == "/rebuild_index":
                 lib_obj = self.libraries[key]
                 lib_obj._ensure_writable()
@@ -1945,6 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
                     auto_commit=auto_commit if remote_url else None,
                     auto_push=auto_push if remote_url else None,
                     home=agent_home,
+                    expected_signature=fields.get("config_revision"),
                 )
                 self._refresh_mounts(force=True)
                 dest_key = key if key in self.libraries else "primary"
@@ -1953,60 +1288,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path == "/mount_remove":
                 mount_id = fields.get("mount_id", "").strip()
-                memoryctl.mount_remove(mount_id, home=agent_home)
+                memoryctl.mount_remove(mount_id, home=agent_home, expected_signature=fields.get("config_revision"))
                 self._refresh_mounts(force=True)
                 dest_key = key if key in self.libraries else "primary"
                 loc = query(library=dest_key, view="sync_hub", notice="mount_removed")
                 self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
                 return
             if self.path == "/resolve_conflict":
-                lib_obj = self.libraries[key]
-                lib_obj._ensure_writable()
-                conflict_file = fields.get("conflict_file", "").strip()
-                strategy = fields.get("strategy", "").strip()
-                merged_content = fields.get("merged_content", "")
-                sync_cfg = lib_obj.sync_config or {}
-                res = sync_git.resolve_conflict(
-                    lib_obj.root,
-                    conflict_file,
-                    strategy,
-                    merged_content=merged_content,
-                    auto_commit_enabled=bool(sync_cfg.get("driver") == "git" and sync_cfg.get("auto_commit", True)),
-                    library_id=lib_obj.library_id,
-                )
+                res = library_actions.resolve_conflict(self.libraries[key], fields)
                 next_view = "conflicts" if res.get("remaining_conflicts") else ""
                 loc = query(library=key, view=next_view, notice="conflict_resolved")
                 self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
                 return
             if self.path == "/share_topic":
-                src_lib = self.libraries[key]
-                topic_path = fields.get("topic", "").strip()
                 target_key = fields.get("target_library", "").strip()
-                target_layer = fields.get("target_layer", "").strip()
-                overwrite = fields.get("overwrite") == "1"
                 if target_key not in self.libraries:
                     raise InvalidEntry("目标共享库不存在或未启用。")
-                dst_lib = self.libraries[target_key]
-                dst_lib._ensure_writable(layer=target_layer)
-                t_entry = src_lib.read_topic(topic_path)
-                dst_folder = mcp_server.LAYER_DIRS[target_layer]
-                dst_file = dst_lib.root / dst_folder / f"{t_entry.slug}.md"
-                if dst_file.exists() and not overwrite:
-                    raise InvalidEntry(
-                        f"目标库「{dst_lib.label}」已存在 {dst_folder}/{t_entry.slug}.md；如需覆盖请勾选确认项。"
-                    )
-                dst_lib.store.sync_config = dst_lib.sync_config
-                dst_lib.store.async_scheduler = getattr(self.server, "async_scheduler", dst_lib.async_scheduler)
-                saved = dst_lib.store.upsert_entry(
-                    layer=target_layer,
-                    name=t_entry.slug,
-                    title=t_entry.title,
-                    description=t_entry.description or t_entry.file_description or t_entry.title,
-                    body=t_entry.body,
-                    topic_type=t_entry.entry_type,
-                    user_managed=False,
-                )
-                loc = query(library=target_key, topic=saved["path"], notice="topic_shared")
+                saved = library_actions.share_topic(self.libraries[key], self.libraries[target_key], fields)
+                loc = query(library=target_key, topic=saved, notice="topic_shared")
                 self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
                 return
             if self.path == "/doctor":
@@ -2022,13 +1321,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 notice = "doctored"
             else:
-                target = fields.get("target", "all")
+                target = fields.get("target", "")
                 op = fields.get("op", "")
-                targets = memoryctl.resolve_targets(target, home=agent_home)
+                if op == "connect" and target == "selected":
+                    targets = selected_agent_targets(fields, agent_home)
+                elif op in {"connect", "disconnect"}:
+                    if target in {"", "all", "detected", "selected"}:
+                        raise InvalidEntry("请刷新页面并明确选择要修改的客户端。")
+                    targets = memoryctl.resolve_targets(target, home=agent_home)
                 if op == "activation":
                     result = memoryctl.set_activation_mode(fields.get("activation_mode", ""), home=agent_home)
                     if result["errors"]:
-                        raise RuntimeError("启用方式已保存，部分客户端待同步：" + "；".join(item["id"] + "：" + item["error"] for item in result["errors"]))
+                        raise RuntimeError("启用方式已保存，部分客户端配置待检查。" + "、".join(item["id"] + " " + item["error"] for item in result["errors"]))
                     notice = "activation_saved"
                 elif op == "connect":
                     for aid, spec in targets:
@@ -2052,7 +1356,9 @@ class Handler(BaseHTTPRequestHandler):
                     notice = "disconnected"
                 else:
                     raise InvalidEntry("不支持的控制操作。")
-        except (RuntimeError, ValueError, OSError, SystemExit) as exc:
+        except (RuntimeError, ValueError, OSError, SystemExit, StaleEntry) as exc:
+            if isinstance(exc, StaleEntry):
+                exc = InvalidEntry("目标条目已变化，请重新核对后分享。")
             if self.wants_inline_sync():
                 self.respond_json(HTTPStatus.CONFLICT, {"error": str(exc)})
                 return
@@ -2114,7 +1420,7 @@ class Handler(BaseHTTPRequestHandler):
                 error="写入 MEMORY.md 失败，请检查文件权限。",
             )
             return
-        loc = query(library=key, view="index", notice="index_saved")
+        loc = query(library=key, view="index", notice="index_saved", **self._return_filters.params())
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def handle_archive_topic(self, fields):
@@ -2138,7 +1444,7 @@ class Handler(BaseHTTPRequestHandler):
         except (InvalidEntry, OSError) as exc:
             self.page(HTTPStatus.BAD_REQUEST, key=key, topic_path=topic_path, error=str(exc))
             return
-        loc = query(library=key, topic=new_rel, notice="topic_archived")
+        loc = query(library=key, topic=new_rel, notice="topic_archived", **self._return_filters.params())
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def handle_verify_topic(self, fields):
@@ -2151,6 +1457,8 @@ class Handler(BaseHTTPRequestHandler):
         revision = fields.get("revision", "")
         return_view = fields.get("return_view", "")
         try:
+            if not revision:
+                raise StaleEntry
             new_rel = library.verify_topic(topic_path, revision)
         except StaleEntry:
             self.page(
@@ -2170,23 +1478,77 @@ class Handler(BaseHTTPRequestHandler):
                 error=str(exc),
             )
             return
+        if fields.get("return_review") == "1":
+            self.respond(HTTPStatus.SEE_OTHER, "", location=self._review_location(key, "topic_verified"))
+            return
         if return_view:
-            loc = query(library=key, view=return_view, notice="topic_verified")
+            loc = query(library=key, view=return_view, notice="topic_verified", **self._return_filters.params())
         else:
-            loc = query(library=key, topic=new_rel, notice="topic_verified")
+            loc = query(library=key, topic=new_rel, notice="topic_verified", **self._return_filters.params())
+        self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
+
+    def handle_change_scope(self, fields):
+        """Change applicability only, never trust replacement text or layer from the browser."""
+        key = fields.get("library")
+        library = self.libraries.get(key)
+        if (not library or not fields.get("mount_revision")
+                or fields.get("environment_id") != environment_scope.current_environment_id()):
+            # _post already validated the submitted mount revision, but old
+            # endpoints allow omission. This action requires both identities.
+            self.page(HTTPStatus.CONFLICT, error="请刷新后重新核对记忆库和环境编号。")
+            return
+        topic = fields.get("topic", "")
+        target = fields.get("memory_scope", "")
+        raw = fields.get("raw") == "1"
+        try:
+            _, topics = library.read_index(enrich=False)
+            item = library.read_topic(topic, topics)
+            if not fields.get("revision") or item.revision != fields["revision"]:
+                raise StaleEntry
+            if item.path != topic or scope_target(item, library, key) != target:
+                raise InvalidEntry("无法切换此条记忆的适用范围。")
+            # save_topic writes canonical Markdown. Keep hand-authored fields
+            # and meaningful indentation out of this shortcut's rewrite path.
+            meta, _ = engine.parse_frontmatter(item.markdown)
+            standard = {"name", "title", "description", "type", "created_at", "updated_at",
+                        "verified_at", "valid_until", "environment_id", *entry_fields.KEYS}
+            if meta.keys() - standard or item.entry_type not in VALID_TOPIC_TYPES or item.body != item.body.strip():
+                raise InvalidEntry("文件含特殊字段或首尾空格，请先核对源码后再编辑适用范围。")
+            # Index-only edits must not be lost, or silently expose a different
+            # file summary to other environments when promoting a local entry.
+            row = topics[topic]
+            if ((meta.get("title") and meta["title"] != item.title)
+                    or (item.file_description and item.file_description != item.description)
+                    or row.title != item.title or row.description != item.description):
+                raise InvalidEntry("文件与索引中的标题或摘要不同，请先编辑并核对两处内容。")
+            # save_topic rechecks the revision, ownership and pending conflicts
+            # under the same write lock used for regular editor submissions.
+            saved = library.save_topic(
+                orig_path=item.path, expected_revision=item.revision, layer=item.layer,
+                title=item.title, description=item.description, body=item.body,
+                entry_type=item.entry_type, scope=target,
+            )
+        except StaleEntry:
+            self.page(HTTPStatus.CONFLICT, key=key, topic_path=topic, raw_mode=raw,
+                      error="条目或索引已更新，请重新核对后再切换范围。")
+            return
+        except (OSError, ValueError) as exc:
+            self.page(HTTPStatus.BAD_REQUEST, key=key, topic_path=topic, raw_mode=raw,
+                      error=str(exc) if isinstance(exc, InvalidEntry) else "无法切换范围，请重新核对记忆。")
+            return
+        loc = query(library=key, topic=saved, raw="1" if raw else "", notice="scope_" + target,
+                    **self._return_filters.params())
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def handle_preview_markdown(self, fields):
         """Render Markdown editor draft safely and flag suspected plaintext secrets before save."""
         key = fields.get("library", "primary")
-        if key not in self.libraries:
-            key = "primary"
         library = self.libraries[key]
         body = fields.get("body", "")
         title = fields.get("title", "").strip()
         description = fields.get("description", "").strip()
         try:
-            _, topics = library.read_index()
+            _, topics = library.read_index(enrich=False)
         except (InvalidEntry, OSError):
             topics = {}
         html_out = (
@@ -2194,7 +1556,7 @@ class Handler(BaseHTTPRequestHandler):
                 body,
                 fields.get("orig_topic", "") or "MEMORY.md",
                 library.root,
-                topics,
+                VisibleTopicLinks(library, topics, MemoryFilters(), environment_scope.current_environment_id()),
                 dict(library=key),
                 skip_h1=title,
                 include_toc=False,
@@ -2228,7 +1590,12 @@ class Handler(BaseHTTPRequestHandler):
         slug = fields.get("slug", "")
         topic_path = ""
         try:
-            topic_path = library.restore_version(fields.get("version", ""))
+            topic_path = library.restore_version(fields.get("version", ""), slug=slug,
+                                                 expected_revision=fields.get("revision", ""))
+        except StaleEntry:
+            self.page(HTTPStatus.CONFLICT, key=key, topic_path=self._slug_topic_path(library, slug),
+                      error="记忆已变化，请刷新并重新核对后恢复。")
+            return
         except (InvalidEntry, ValueError, OSError) as exc:
             self.page(
                 HTTPStatus.BAD_REQUEST,
@@ -2237,15 +1604,15 @@ class Handler(BaseHTTPRequestHandler):
                 error=f"恢复失败：{exc}",
             )
             return
-        loc = query(library=key, topic=topic_path, notice="version_restored")
+        loc = query(library=key, topic=topic_path, notice="version_restored", **self._return_filters.params())
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     @staticmethod
     def _slug_topic_path(library, slug):
         """Best-effort current path of an entry slug, for error redirects."""
-        if not mcp_server.NAME_RE.fullmatch(slug or ""):
+        if not engine.NAME_RE.fullmatch(slug or ""):
             return ""
-        for folder in mcp_server.LAYER_DIRS.values():
+        for folder in engine.LAYER_DIRS.values():
             if (library.root / folder / f"{slug}.md").is_file():
                 return f"{folder}/{slug}.md"
         return ""
@@ -2276,7 +1643,7 @@ class Handler(BaseHTTPRequestHandler):
         except (InvalidEntry, OSError) as exc:
             self.page(HTTPStatus.BAD_REQUEST, key=key, error=str(exc))
             return
-        loc = query(library=key, notice="deleted")
+        loc = query(library=key, notice="deleted", **self._return_filters.params())
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def update_entry(self, fields):
@@ -2288,6 +1655,8 @@ class Handler(BaseHTTPRequestHandler):
         saving = self.path == "/save"
         scope = fields.get("scope", "user") if saving else "user"
 
+        terms = {key: tuple(fields[key].replace("\r\n", "\n").split("\n")) if fields[key] else ()
+                 for key in entry_fields.LIMITS if key in fields} if saving else {}
         if saving and scope == "index":
             orig_topic = fields.get("orig_topic", "").strip()
             revision = fields.get("revision", "")
@@ -2300,7 +1669,7 @@ class Handler(BaseHTTPRequestHandler):
             verified_at = fields.get("verified_at", "").strip()
             valid_until = fields.get("valid_until", "").strip()
             draft = TopicEntry(
-                path=orig_topic,
+                **terms, path=orig_topic,
                 slug=Path(orig_topic).stem if orig_topic else slug,
                 title=title,
                 description=description,
@@ -2314,7 +1683,8 @@ class Handler(BaseHTTPRequestHandler):
             err_view = "edit_topic" if orig_topic else "new"
             try:
                 saved_rel = library.save_topic(
-                    orig_path=orig_topic,
+                    **terms, orig_path=orig_topic,
+                    scope=fields.get("memory_scope") or None,
                     expected_revision=revision,
                     layer=layer,
                     title=title,
@@ -2361,7 +1731,7 @@ class Handler(BaseHTTPRequestHandler):
                     error="写入失败，请检查目录权限或磁盘空间。",
                 )
                 return
-            loc = query(library=key, topic=saved_rel, notice="topic_saved")
+            loc = query(library=key, topic=saved_rel, notice="topic_saved", **self._return_filters.params())
             self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
             return
 
@@ -2371,7 +1741,7 @@ class Handler(BaseHTTPRequestHandler):
         view = "edit" if (saving and name) else ("new" if saving else "")
         if saving:
             entry = Entry(
-                name=name,
+                **terms, name=name,
                 revision=revision,
                 title=fields.get("title", "").strip(),
                 description=fields.get("description", "").strip(),
@@ -2391,6 +1761,7 @@ class Handler(BaseHTTPRequestHandler):
                 entry = replace(
                     entry,
                     entry_type=preserved_type,
+                    environment_id=current.environment_id,
                     status=current.status,
                     updated_at=current.updated_at,
                 )
@@ -2416,7 +1787,7 @@ class Handler(BaseHTTPRequestHandler):
                 state = "archived" if self.path == "/archive" else "active"
                 entry = replace(current, status=state)
                 notice = "archived" if state == "archived" else "restored"
-            library.save(entry)
+            library.save(entry, scope=(fields.get("memory_scope") or None) if saving else None, **terms)
         except (StaleEntry, FileNotFoundError, FileExistsError):
             self.page(
                 HTTPStatus.CONFLICT,
@@ -2449,11 +1820,12 @@ class Handler(BaseHTTPRequestHandler):
                 error="写入失败。请检查目录权限或 Markdown 文件格式。",
             )
             return
-        location = query(library=key, entry=entry.name, status=entry.status, notice=notice)
+        location = query(library=key, entry=entry.name, notice=notice, **self._return_filters.params(status=entry.status))
         self.respond(HTTPStatus.SEE_OTHER, "", location=location + "#feedback")
 
 
-def build_libraries_map(primary_root, also_root=None, home=None, issues=None, async_scheduler=None):
+def build_libraries_map(primary_root, also_root=None, home=None, issues=None, async_scheduler=None,
+                        *, mount_states=None, previous=None):
     """Build ordered mapping of key -> Library from primary root, mounts.json, and optional --also-root.
 
     Invalid or unavailable shared mounts are reported through ``issues`` instead of silently
@@ -2462,9 +1834,15 @@ def build_libraries_map(primary_root, also_root=None, home=None, issues=None, as
     """
     mount_issues = issues if issues is not None else []
     descriptors = resolve_libraries(primary_root=primary_root, home=home, issues=mount_issues)
+    states = mount_availability(d["path"] for d in descriptors if d["id"] != "personal")
     libraries = {}
     for desc in descriptors:
         key = "primary" if desc["id"] == "personal" else desc["id"]
+        old = (previous or {}).get(key)
+        if (old is not None and mount_states is not None and old.root == desc["path"]
+                and mount_states.get(old.root) == states.get(old.root)):
+            libraries[key] = old
+            continue
         try:
             libraries[key] = Library(
                 desc["path"],
@@ -2487,7 +1865,22 @@ def build_libraries_map(primary_root, also_root=None, home=None, issues=None, as
         alternate = Library(also_root, "对照记忆库", library_id="local", async_scheduler=async_scheduler)
         if all(lib.root != alternate.root for lib in libraries.values()):
             libraries["local"] = alternate
+    if mount_states is not None:
+        mount_states.clear()
+        mount_states.update(states)
     return libraries
+
+
+def open_browser(url):
+    """Opening the user's browser is optional, including in headless sessions."""
+    try:
+        import webbrowser
+        if webbrowser.open(url):
+            return
+    except Exception:
+        # Browser backends may raise platform-specific errors.
+        pass
+    print(f"未能自动打开浏览器，请手动访问 {url}", file=sys.stderr, flush=True)
 
 
 def main():
@@ -2495,9 +1888,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memory-root", type=Path, help="记忆库目录，默认读取 UNIFIED_MEMORY_ROOT 或 ~/UnifiedMemory")
     parser.add_argument("--also-root", type=Path, help="同一页面可切换到的本机记忆库")
-    parser.add_argument("--port", type=int, default=8765, help="端口，0 表示自动选择")
+    parser.add_argument("--port", type=int, help="默认使用 8765，繁忙时自动选择。指定 0 可随机分配端口")
+    parser.add_argument("--open-browser", action="store_true", help="服务启动后打开浏览器")
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.port is not None and not 0 <= args.port <= 65535:
+        parser.error("--port 必须在 0 到 65535 之间。")
     launch_dir = Path.cwd()
     also_root = args.also_root.resolve() if args.also_root else None
     if args.desktop:
@@ -2512,6 +1908,7 @@ def main():
         primary = data_root(args.memory_root).resolve(strict=True)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(primary)
         initial_config_signature = config_signature()
+        mount_states = {}
         mount_issues = []
         async_scheduler = AsyncSyncScheduler()
         libraries = build_libraries_map(
@@ -2519,22 +1916,30 @@ def main():
             also_root=args.also_root,
             issues=mount_issues,
             async_scheduler=async_scheduler,
+            mount_states=mount_states,
         )
         for lib in libraries.values():
             if lib.mode == "rw" and (lib.sync_config or {}).get("auto_push"):
                 async_scheduler.recover_stale(lib.root, sync_config=lib.sync_config, mode=lib.mode)
-        server = ManagerServer(("127.0.0.1", args.port), Handler)
+        try:
+            server = ManagerServer(("127.0.0.1", 8765 if args.port is None else args.port), Handler)
+        except OSError as exc:
+            if args.port is not None or exc.errno != errno.EADDRINUSE:
+                raise
+            server = ManagerServer(("127.0.0.1", 0), Handler)
+            print(f"端口 8765 已占用，已改用 {server.server_port}。", file=sys.stderr, flush=True)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
-            parser.exit(
-                2,
-                f"端口 127.0.0.1:{args.port} 已在运行服务，可直接访问 http://127.0.0.1:{args.port}/ "
-                f"（如需另起实例可加 --port 8766）。\n",
-            )
+            parser.exit(2, f"端口 {args.port} 已占用。运行 umem web --port 0 可自动选择空闲端口。\n")
         parser.exit(2, f"{exc}\n")
     except ValueError as exc:
         parser.exit(2, f"{exc}\n")
     with server:
+        try:
+            server.environment_id = environment_scope.current_environment_id()
+        except (OSError, ValueError):
+            # Still serve diagnostics. An invalid startup identity cannot be used for memory requests.
+            server.environment_id = ""
         server.libraries = libraries
         server.async_scheduler = async_scheduler
         server.mount_issues = mount_issues
@@ -2554,13 +1959,16 @@ def main():
         def reload_mounts(force=False):
             with reload_lock:
                 cur_signature = config_signature()
-                if force or cur_signature != state_holder["signature"]:
+                reuse = not force and cur_signature == state_holder["signature"]
+                if not reuse or mount_availability(mount_states) != mount_states:
                     issues = []
                     server.libraries = build_libraries_map(
                         primary,
                         also_root=args.also_root,
                         issues=issues,
                         async_scheduler=server.async_scheduler,
+                        mount_states=mount_states,
+                        previous=server.libraries if reuse else None,
                     )
                     server.mount_issues = issues
                     state_holder["signature"] = cur_signature
@@ -2572,10 +1980,15 @@ def main():
                 server.shutdown()
             threading.Thread(target=watch_parent, daemon=True).start()
         server.reload_mounts = reload_mounts
-        print(f"http://127.0.0.1:{server.server_port}/", flush=True)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        print(url, flush=True)
         for library in libraries.values():
             print(f"{library.label}: {library.index}", flush=True)
         try:
+            if not DESKTOP:
+                print("按 Ctrl+C 停止网页管理器。", file=sys.stderr, flush=True)
+                if args.open_browser:
+                    threading.Thread(target=open_browser, args=(url,), daemon=True).start()
             server.serve_forever()
         except KeyboardInterrupt:
             pass

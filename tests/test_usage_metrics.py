@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -58,6 +59,80 @@ class UsageStatsTests(unittest.TestCase):
         stats = audit_log.usage_stats([])
         self.assertEqual(stats["tokens_total"], 0)
         self.assertIsNone(stats["read_rate"])
+        self.assertEqual(set(stats["by_layer"]), {"L0", "L1", "L2", "L3", "L4"})
+        for counts in stats["by_layer"].values():
+            self.assertEqual(counts, {"returned": 0, "tracked": 0, "promoted": 0, "opened": 0, "upserts": 0})
+
+    def test_layer_metrics_match_for_cli_and_compact_mcp_without_text(self):
+        import memoryctl
+
+        hits = [
+            {"ref": "projects/x.md", "layer": "L3"},
+            {"ref": "team:methods/y.md", "layer": "L1", "promoted": True, "snippet": "机密摘要"},
+        ]
+        mcp = mcp_server._audit_event(
+            "memory_search", {"query": "x"}, [mcp_server.compact_search_hit(h) for h in hits], True, 7,
+        )
+        with mock.patch.object(audit_log, "record") as record:
+            memoryctl._record_cli_audit("search", SimpleNamespace(query="x", library="*"), hits, True, 7)
+        cli = record.call_args.args[0]
+        for event in (mcp, cli):
+            self.assertEqual(event["layer_counts"], {"L3": 1, "L1": 1})
+            self.assertEqual(event["promoted_counts"], {"L1": 1})
+            self.assertEqual(event["promoted_indexes"], [1])
+            self.assertNotIn("机密摘要", json.dumps(event, ensure_ascii=False))
+        layers = audit_log.usage_stats([cli, mcp])["by_layer"]
+        self.assertEqual(layers["L1"], {"returned": 2, "tracked": 2, "promoted": 2, "opened": 0, "upserts": 0})
+        self.assertEqual(layers["L3"]["tracked"], 2)
+        self.assertEqual(layers["L3"]["promoted"], 0)
+
+    def test_layer_metrics_scope_uses_only_capped_joinable_refs(self):
+        cap = audit_log.MAX_AUDIT_REFS
+        hits = [{"ref": f"projects/{i}.md", "layer": "L3"} for i in range(cap)]
+        hits.extend({"ref": f"methods/extra-{i}.md", "layer": "L1", "promoted": True} for i in range(2))
+        event = mcp_server._audit_event("memory_search", {}, hits, True, 7)
+        self.assertEqual(len(event["refs"]), cap)
+        self.assertEqual(len(event["ref_layers"]), cap)
+        self.assertNotIn("extra-", json.dumps(event))
+        self.assertEqual(audit_log.usage_stats([event])["by_layer"]["L1"]["promoted"], 2)
+        visible = {("personal", row["ref"]): row["layer"] for row in hits}
+        layers = audit_log.usage_stats([event], visible_layers=visible)["by_layer"]
+        self.assertEqual(layers["L1"]["returned"], 0)
+        self.assertEqual(layers["L3"]["returned"], cap)
+
+    def test_optional_layer_metrics_tolerate_missing_fields_without_misaligning_refs(self):
+        event = mcp_server._audit_event("memory_search", {}, [
+            {"layer": "L3"}, {"ref": "methods/a.md", "layer": "L1", "promoted": True},
+        ], True, 7)
+        self.assertEqual(event["refs"], ["methods/a.md"])
+        self.assertEqual(event["ref_layers"], ["L1"])
+        self.assertEqual(event["promoted_indexes"], [0])
+        bad_event = self.ev(1, "memory_read", ref="MEMORY.md")
+        audit_log.add_layer_metrics(bad_event, {"entries": None})
+        self.assertNotIn("layer_counts", bad_event)
+
+    def test_old_qualified_refs_without_promotion_info_and_unconfirmed_writes(self):
+        events = [
+            self.ev(1, "memory_search", library="*", refs=["methods/a.md", "team:methods/a.md"]),
+            self.ev(2, "memory_read", library="team", ref="methods/a.md"),
+            self.ev(3, "memory_read", library="team", ref="other:methods/a.md"),
+            self.ev(4, "memory_upsert", library="team", ref="methods/a.md", mode="append"),
+            self.ev(5, "memory_upsert", library="team", ref="methods/a.md", ok=False),
+            self.ev(6, "memory_upsert", ref="constraints/rule.md", mode="replace", action="pending_approval"),
+            self.ev(7, "memory_read", refs=["MEMORY.md", "methods/README.md", "methods/subfolder/info.md"]),
+            mcp_server._audit_event("memory_search", {"library": "team"}, [
+                {"ref": "methods/a.md", "layer": "L1", "promoted": True},
+            ], True, 7),
+            mcp_server._audit_event("memory_upsert", {"layer": "L0"}, {
+                "status": "pending_approval", "ref": "constraints/rule.md", "mode": "replace", "updated_at": "now",
+            }, True, 7),
+            mcp_server._audit_event("memory_read", {}, {"ref": "MEMORY.md"}, True, 7),
+        ]
+        layers = audit_log.usage_stats(events, visible_layers={("team", "methods/a.md"): "L1"})["by_layer"]
+        self.assertEqual(layers["L1"], {"returned": 2, "tracked": 1, "promoted": 1, "opened": 1, "upserts": 1})
+        all_layers = audit_log.usage_stats(events)["by_layer"]
+        self.assertEqual(all_layers["L0"]["upserts"], 0)
+        self.assertEqual(sum(layer["opened"] for layer in all_layers.values()), 2)
 
     def test_batch_memory_read_counts_all_read_refs(self):
         events = [
@@ -89,6 +164,8 @@ class UsageStatsTests(unittest.TestCase):
             self.assertEqual(read_ev["tool"], "memory_read")
             self.assertEqual(read_ev["refs"], ["methods/one.md", "methods/two.md"])
             self.assertEqual(read_ev["hits"], 2)
+            self.assertEqual(read_ev["layer_counts"], {"L1": 2})
+            self.assertEqual(read_ev["ref_layers"], ["L1", "L1"])
             self.assertNotIn("机密正文", json.dumps(events, ensure_ascii=False))
 
 
@@ -176,6 +253,7 @@ class ToolCallAuditSizeTests(unittest.TestCase):
                 )
             self.assertEqual(events[-2]["mode"], "replace")
             self.assertEqual(events[-1]["mode"], "append")
+            self.assertEqual(events[-1]["layer_counts"], {"L3": 1})
 
     def test_cli_source_events_count_in_usage_stats_and_summarize(self):
         now = 1_800_000_000.0
@@ -199,6 +277,23 @@ class ToolCallAuditSizeTests(unittest.TestCase):
         self.assertEqual(summary["reads_today"], 2)
         self.assertEqual(summary["daily"][-1]["writes"], 1)
         self.assertEqual(summary["daily"][-1]["reads"], 2)
+
+    def test_failed_attempts_count_as_errors_only_in_today_and_trend(self):
+        now = 1_800_000_000.0
+        events = [
+            dict(t=now, source="mcp", client="Codex", environment_id="A", tool=tool, ok=False)
+            for tool in ("memory_search", "memory_upsert")
+        ]
+        with mock.patch.object(audit_log, "read_events", return_value=events):
+            summary = audit_log.summarize(now=now, environment_id="A", include_legacy=True)
+        client, day = summary["clients"][0], summary["daily"][-1]
+        self.assertEqual(client["calls_7d"], 2)
+        self.assertEqual(client["errors_today"], 2)
+        self.assertEqual(day["errors"], 2)
+        for metric in ("reads", "writes"):
+            self.assertEqual(summary[metric + "_today"], 0)
+            self.assertEqual(client[metric + "_today"], day[metric])
+            self.assertEqual(day[metric], 0)
 
 
 if __name__ == "__main__":

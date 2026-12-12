@@ -1,0 +1,403 @@
+"""Exercise environment-aware navigation, form round trips and permission checks."""
+
+from html import unescape
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+from string import Template
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE / "manager"))
+import manager
+import unimem_engine as engine
+import memory_query
+from ui import assets
+
+
+class EnvironmentNavigationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = self.home = Path(tmp.name)
+        env = patch.dict(os.environ, HOME=str(home), UNIFIED_MEMORY_ENV_ID="desk-a",
+                         UNIFIED_MEMORY_STATE_DIR=str(home / "state"))
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(manager.configure_ui, desktop=assets.DESKTOP, template=assets.PAGE_TEMPLATE)
+        self.configure(True)
+
+        def library(name, **options):
+            root = home / name
+            root.mkdir()
+            (root / "MEMORY.md").write_text("# §0\n\n## L0\n\n## L1\n\n## L2\n\n## L3\n\n## L4\n")
+            for folder in (*engine.LAYER_DIRS.values(), "user-managed"):
+                (root / folder).mkdir()
+            return manager.Library(root, name, **options)
+
+        self.lib = library("personal")
+        self.team = library("team", role="shared", library_id="team", allowed_layers=["L1"], allow_user_managed=False)
+        self.libs = {"primary": self.lib, "team": self.team}
+        self.filters = dict(q="case", source="index", layer="L1", window="expired", sort="created", env="local")
+        self.lib.store.upsert_entry("L1", "guide", "Case portable", "流程", "通用步骤",
+                                    scope="global", verified_at="2022-01-01", valid_until="2099-01-01")
+        self.lib.store.upsert_entry("L1", "driver", "Case driver", "驱动", "alpha 内容", valid_until="2023-01-01")
+        self.lib.store.upsert_entry("L2", "note", "Case note", "本地", "手记", user_managed=True)
+        with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="desk-b"):
+            self.lib.store.upsert_entry("L1", "other", "Case Beta", "环境二", "Beta 内容")
+            self.lib.store.upsert_entry("L2", "memo", "Case B-note", "环境二", "Beta 手记", user_managed=True)
+
+    def configure(self, desktop):
+        path = CODE / "manager" / ("desktop.html" if desktop else "page.html")
+        manager.configure_ui(desktop=desktop, template=Template(path.read_text()))
+
+    def render(self, **kw):
+        return manager.render(self.libs, "primary", "tok", agent_home=self.home, **kw)
+
+    def start(self):
+        http = ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler)
+        http.libraries, http.library, http.token, http.agent_home = self.libs, self.lib, "tok", self.home
+        threading.Thread(target=http.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.addCleanup(http.server_close)
+        self.addCleanup(http.shutdown)
+        self.base = f"http://127.0.0.1:{http.server_port}"
+
+    def fetch(self, path="/", **fields):
+        data = urlencode(dict(csrf="tok", **fields)).encode() if fields else None
+        with urlopen(Request(self.base + path, data=data), timeout=5) as response:
+            return dict(parse_qsl(urlsplit(response.geturl()).query)), response.read().decode()
+
+    @staticmethod
+    def links(html):
+        return [dict(parse_qsl(urlsplit(unescape(link)).query)) for link in re.findall(r'href="([^"]+)"', html)]
+
+    def test_web_and_desktop_explicit_foreign_view_is_read_only(self):
+        for desktop in (True, False):
+            self.configure(desktop)
+            with self.subTest(desktop=desktop):
+                default = self.render()
+                self.assertIn("desk-a", default)
+                self.assertIn("Case portable", default)
+                self.assertIn("Case driver", default)
+                self.assertNotIn("Case Beta", default)
+                self.assertNotIn("Case B-note", default)
+                self.assertNotIn("Case driver", self.render(env="global"))
+                self.assertNotIn("Case portable", self.render(env="local"))
+                other = self.render(env="other")
+                self.assertIn("Case Beta", other)
+                self.assertIn("Case B-note", other)
+                self.assertNotIn("Case driver", other)
+                for selection in [dict(topic_path="methods/other.md"), dict(entry=self.lib.read("memo"))]:
+                    self.assertNotIn("Beta ", self.render(**selection))
+                    detail = self.render(env="other", **selection)
+                    self.assertIn("Beta ", detail)
+                    self.assertIn("其他环境 · 只读", detail)
+                    self.assertNotIn('action="/delete', detail)
+                    self.assertNotIn('action="/verify_topic', detail)
+                    self.assertNotIn('action="/share_topic', detail)
+                    self.assertNotIn('action="/archive', detail)
+
+    def test_shared_editor_and_invalid_current_identity(self):
+        self.start()
+        html = self.fetch("/?view=new&library=team")[1]
+        self.assertIn('name="memory_scope" value="global" required', html)
+        self.assertIn('name="layer" value="L1" checked', html)
+        self.assertNotIn('name="layer" value="L0"', html)
+        self.assertNotIn('name="scope" value="user"', html)
+        with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="not an id"):
+            for request in (lambda: self.fetch("/"), lambda: self.fetch("/save", scope="index", body="err")):
+                with self.assertRaises(HTTPError) as fault:
+                    request()
+                self.assertEqual(fault.exception.code, 503)
+                self.assertIn("UNIFIED_MEMORY_ENV_ID", fault.exception.read().decode())
+
+    def test_editor_queues_same_mount_activity_without_eager_scans_or_false_zero(self):
+        self.team.store.upsert_entry("L1", "guide", "Team guide", "团队流程", "说明", scope="global")
+        event = dict(source="mcp", client="Codex", tool="memory_read", ok=True, t=time.time(),
+                     ref="methods/guide.md", environment_id="desk-a")
+        events = [event, {**event, "client": "Cursor", "environment_id": "desk-b"},
+                  {**event, "client": "Gemini", "ref": "methods/other.md"}]
+        for desktop in (True, False):
+            self.configure(desktop)
+            for key, expected in (("primary", 1), ("team", 0)):
+                library = self.libs[key]
+                with self.subTest(desktop=desktop, key=key), patch("audit_log.read_events", return_value=events):
+                    with patch.object(library, "list", side_effect=AssertionError("scanned notes")), \
+                         patch.object(library, "read_index", wraps=library.read_index) as index:
+                        editor = manager.render(self.libs, key, "tok", view="new", agent_home=self.home)
+                        index.assert_called_once()
+                        self.assertFalse(index.call_args.kwargs["enrich"])
+                    self.assertIn('class="wb-device" aria-busy="true"', editor)
+                    self.assertIn("desk-a</span> · 7 天活跃 …", editor)
+                    self.assertIn(f'data-summary-url="/?library={key}"', editor)
+                    summary = manager.render(self.libs, key, "tok", agent_home=self.home)
+                    self.assertNotIn('class="wb-device" aria-busy="true"', summary)
+                    self.assertIn(f"desk-a</span> · 7 天活跃 {expected} 端", summary)
+
+    def test_missing_topic_is_not_global(self):
+        (self.lib.root / "methods/other.md").unlink()
+        for desktop in (False, True):
+            self.configure(desktop)
+            for env in ("", "global", "other"):
+                with self.subTest(desktop=desktop, env=env):
+                    page = self.render(env=env)
+                    self.assertNotIn("Case Beta", page)
+                    self.assertIn("无法读取", page)
+
+    def test_tooltip_does_not_recover_foreign_title(self):
+        body = "查看 `methods/other.md` 和 `methods/guide.md`"
+        path = self.lib.save_topic("", "", "L1", "入口", "说明", body, scope="global")
+        for desktop in (False, True):
+            self.configure(desktop)
+            with self.subTest(desktop=desktop):
+                html = self.render(topic_path=path)
+                self.assertNotIn("Case Beta", html)
+                self.assertIn("打开 Case portable", html)
+                self.assertNotIn("topic=methods%2Fother.md", html)
+        self.start()
+        _, preview = self.fetch("/preview_markdown", body=body)
+        self.assertNotIn("Case Beta", preview)
+        self.assertIn("Case portable", preview)
+
+    def test_detail_and_search_use_the_same_snapshot_as_the_scope(self):
+        original_read = self.lib.read_topic
+
+        def interleave(path, topics=None):
+            old = original_read(path, topics)
+            if path == "methods/guide.md":
+                with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="desk-b"):
+                    self.lib.store.upsert_entry("L1", "guide", "B private", "B private", "B-only marker",
+                                                scope="local", expected_updated_at=old.updated_at)
+            return old
+
+        _, topics = self.lib.read_index()
+        with patch.object(self.lib, "read_topic", side_effect=interleave):
+            page = self.render(topic_path="methods/guide.md", raw_mode=True)
+        self.assertNotIn("B-only marker", page)
+        self.assertIn("通用步骤", page)
+        self.assertEqual(manager.filter_and_score(self.lib, topics, [], "marker", "", "active", ""), [])
+
+    def test_version_diff_rechecks_live_scope_after_preview(self):
+        path = "methods/guide.md"
+        self.lib.store.upsert_entry("L1", "guide", "Later", "public", "v2", scope="global")
+        version = self.lib.topic_versions("guide")[0]["version"]
+        restore = self.lib.store.restore_entry
+
+        def interleave(*args, **kwargs):
+            preview = restore(*args, **kwargs)
+            with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="desk-b"):
+                old = self.lib.read_topic(path)
+                self.lib.save_topic(path, old.revision, "L1", "B", "private", "B only", scope="local")
+            return preview
+
+        with patch.object(self.lib.store, "restore_entry", side_effect=interleave), self.assertRaises(ValueError):
+            self.lib.version_diff(version)
+
+    def test_cleaned_public_file_does_not_reuse_an_old_private_index_row(self):
+        path = "methods/other.md"
+        stale = self.lib.index.read_bytes()
+        with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="desk-b"):
+            current = self.lib.read_topic(path)
+            self.lib.save_topic(path, current.revision, "L1", "新版", "公开版", "通用内容", scope="global")
+        self.lib.index.write_bytes(stale)
+        for page in (self.render(), self.render(topic_path=path)):
+            self.assertNotIn("Case Beta", page)
+            self.assertNotIn("环境二", page)
+            self.assertIn("新版", page)
+            self.assertIn("公开版", page)
+
+    def test_one_score_per_candidate_and_no_detail_rescan(self):
+        with patch.object(memory_query, "relevance", wraps=memory_query.relevance) as score, \
+             patch.object(self.lib.store, "lint", wraps=self.lib.store.lint) as lint:
+            self.render(q="case")
+            self.assertEqual(score.call_count, 3)
+            with patch.object(self.lib, "list", side_effect=AssertionError("unexpected note scan")):
+                self.render(q="case", topic_path="methods/driver.md")
+            self.assertEqual(score.call_count, 3)
+            lint.assert_not_called()
+        html = self.render()
+        self.assertIn('aria-label="待处理事项"', html)
+        self.assertEqual(html.count("1 条已过期"), 1)
+        self.assertIn(dict(library="primary", window="expired"), self.links(html))
+
+    def test_web_reader_renders_only_the_open_item_and_restores_filtered_results(self):
+        self.configure(False)
+        self.start()
+        with patch.object(self.lib, "list", side_effect=AssertionError("unexpected note scan")), \
+             patch.object(memory_query, "relevance", side_effect=AssertionError("unexpected reranking")):
+            _, page = self.fetch("/?" + urlencode(dict(self.filters, topic="methods/driver.md")))
+        self.assertIn("alpha 内容", page)
+        self.assertNotIn('class="entry-link"', page)
+        self.assertNotIn('id="filter-q"', page)
+        back = re.search(r'class="reading-back" href="([^"]+)"', page)
+        self.assertIsNotNone(back)
+        params = dict(parse_qsl(urlsplit(unescape(back.group(1))).query))
+        self.assertEqual(params, dict(self.filters, library="primary"))
+
+    def test_facets_save_retry_and_redirect_keep_the_same_filters(self):
+        self.start()
+        _, html = self.fetch("/?" + urlencode(self.filters))
+        self.assertIn(dict(self.filters, library="primary", topic="methods/driver.md"), self.links(html))
+        self.assertIn(dict(self.filters, library="primary", source="user"), self.links(html))
+        self.assertIn(dict(self.filters, library="primary", sort="updated"), self.links(html))
+        _, edit = self.fetch("/?" + urlencode(dict(self.filters, topic="methods/driver.md", view="edit_topic")))
+        self.assertIn('name="memory_scope" value="local" checked', edit)
+        fields = {k: unescape(v) for k, v in re.findall(r'type="hidden" name="(return_[^"]+)" value="([^"]*)"', edit)}
+        self.assertEqual(fields, {"return_" + k: v for k, v in self.filters.items()})
+        draft = dict(fields, orig_topic="methods/driver.md", scope="index", title="Case driver", description="驱动",
+                     revision=self.lib.read_topic("methods/driver.md").revision, memory_scope="global", layer="L1")
+        with self.assertRaises(HTTPError) as failure:
+            self.fetch("/save", body="", **draft)
+        self.assertIn('name="memory_scope" value="global" checked', failure.exception.read().decode())
+        redirect, html = self.fetch("/save", body="新版", **draft)
+        self.assertTrue(self.filters.items() <= redirect.items())
+        self.assertIn(dict(self.filters, library="primary"), self.links(html))
+        self.assertIn("跨环境通用", html)
+        self.assertFalse(self.lib.read_topic("methods/driver.md").environment_id)
+        with self.assertRaises(HTTPError):
+            self.fetch("/?env=any")
+        with self.assertRaises(HTTPError):
+            self.fetch("/save", return_env="invalid", body="不允许", title="拦截")
+
+    def test_inline_save_receipt_and_stale_draft_do_not_redirect(self):
+        self.start()
+        revision = self.lib.read_topic("methods/driver.md").revision
+        fields = dict(csrf="tok", library="primary", orig_topic="methods/driver.md", scope="index",
+                      layer="L1", title="Updated Driver", body="Version two", revision=revision,
+                      memory_scope="local", return_q="case", return_env="local")
+
+        def save(**updates):
+            request = Request(self.base + "/save", data=urlencode({**fields, **updates}).encode(),
+                              headers={"Accept": "application/json"})
+            return urlopen(request, timeout=5)
+
+        with save() as reply:
+            self.assertEqual(reply.status, 200)
+            location = json.load(reply)["location"]
+            params = dict(parse_qsl(urlsplit(location).query))
+            self.assertEqual(params["topic"], "methods/driver.md")
+            self.assertEqual(params["env"], "local")
+            self.assertEqual(params["q"], "case")
+        with self.assertRaises(HTTPError) as stale:
+            save(body="Unsaved content")
+        self.assertEqual(stale.exception.code, 409)
+        error = json.load(stale.exception)["error"]
+        self.assertIn("冲突", error)
+        self.assertNotIn("Unsaved content", error)
+        self.assertIn("Version two", self.lib.read_topic("methods/driver.md").markdown)
+
+    def test_first_run_filters_and_alerts_on_both_surfaces(self):
+        for desktop in (False, True):
+            self.configure(desktop)
+            html = self.render(q="portable", env="local", layer="L1", sort_by="created")
+            self.assertIn('aria-label="当前可用，移除筛选 仅此环境专属"', html)
+            self.assertIn('没有匹配的本环境专属记忆', html)
+            self.assertIn(dict(q="portable", library="primary", layer="L1", sort="created"), self.links(html))
+            self.assertIn(dict(q="portable", library="primary", sort="created"), self.links(html))
+            self.assertNotIn("data-new-memory", self.render(env="other"))
+            with patch("views.render_activity_panel", side_effect=AssertionError("eager activity")), \
+                 patch("views.render_agent_panel", side_effect=AssertionError("eager clients")):
+                home = self.render()
+                self.assertIn('view=activity', home)
+                self.assertEqual(home.count("1 条已过期"), 1)
+                empty = manager.render(self.libs, "team", "tok", agent_home=self.home)
+                self.assertIn("新建第一条记忆", empty)
+                with patch.object(self.team, "mode", "ro"):
+                    readonly = manager.render(self.libs, "team", "tok", agent_home=self.home)
+                    self.assertNotIn("data-new-memory", readonly)
+                    self.assertNotIn("新建第一条记忆", readonly)
+                    self.assertIn("只读库", readonly)
+
+    def test_starters_only_seed_allowed_drafts_and_keep_scope_confirmation(self):
+        self.start()
+        for desktop in (True, False):
+            self.configure(desktop)
+            with self.subTest(desktop=desktop):
+                _, empty = self.fetch("/?library=team")
+                self.assertEqual(empty.count("data-new-memory"), 1)
+                self.assertIn("starter=method", empty)
+                self.assertNotIn("starter=project", empty)
+                self.assertNotIn("选择一条记忆", empty)
+                _, draft = self.fetch("/?library=team&view=new&starter=method")
+                self.assertIn('name="layer" value="L1" checked', draft)
+                self.assertIn("## 操作步骤", draft)
+                self.assertIn('name="memory_scope" value="global" required', draft)
+                self.assertNotIn("导出周报前怎样核对数据", draft)
+                self.assertEqual(self.team.read_index()[1], {})
+                _, project = self.fetch("/?view=new&starter=project")
+                self.assertIn('name="layer" value="L3" checked', project)
+                self.assertIn("## 依据与确认日期", project)
+                self.assertIn('name="memory_scope" value="local" checked', project)
+        for options in ("starter=wrong", "library=team&starter=project", "env=other&starter=project",
+                        "source=user&starter=method", "topic=methods/driver.md&starter=method"):
+            with self.assertRaises(HTTPError) as failure:
+                self.fetch("/?view=new&" + options)
+            self.assertEqual(failure.exception.code, 400)
+        with patch.object(self.team, "mode", "ro"), self.assertRaises(HTTPError):
+            self.fetch("/?library=team&view=new&starter=method")
+        with self.assertRaises(HTTPError) as failure:
+            self.fetch("/save", library="team", layer="L1", scope="index", title="edited", body="changed draft")
+        retry = failure.exception.read().decode()
+        self.assertIn("changed draft", retry)
+        self.assertNotIn("## 操作步骤", retry)
+
+    def test_empty_read_errors_override_search_and_completion_hints(self):
+        for target in ("list", "read_index"):
+            for fields in ({}, {"q": "无结果"}, {"lens": "attention"}, {"lens": "hits"}, {"env": "global"}):
+                with self.subTest(target=target, fields=fields), patch.object(self.team, target, side_effect=OSError):
+                    html = manager.render(self.libs, "team", "tok", agent_home=self.home, **fields)
+                    self.assertIn("重新读取", html)
+                    self.assertIn("读取未完成", html)
+                    self.assertIn(dict(library="team", **fields), self.links(html))
+                    for text in ("选择一条记忆", "已处理完毕", "暂无命中记录", "data-new-memory", "starter="):
+                        self.assertNotIn(text, html)
+
+    def test_share_never_implicitly_changes_a_category(self):
+        self.lib.store.upsert_entry("L0", "policy", "Release", "人工确认", "值班负责人确认", scope="global")
+        item = self.lib.read_topic("constraints/policy.md")
+        self.start()
+        html = self.fetch("/?topic=constraints/policy.md")[1]
+        select = html.split('id="share-target-layer"')[1].split("</select>")[0]
+        self.assertIn('<option value="">', select)
+        self.assertIn('<option value="L1">', select)
+        self.assertNotIn(" selected", select)
+        self.assertNotIn('<option value="L0"', select)
+        fields = dict(topic=item.path, revision=item.revision, target_library="team")
+        for target in ("", "L0", "L1"):
+            with self.assertRaises(HTTPError) as failure:
+                self.fetch("/share_topic", target_layer=target, **fields)
+            self.assertEqual(failure.exception.code, 409)
+        self.assertFalse((self.team.root / "methods/policy.md").exists())
+        self.fetch("/share_topic", target_layer="L1", confirm_layer_change="1", **fields)
+        self.assertEqual(self.team.read_topic("methods/policy.md").layer, "L1")
+        self.assertEqual(self.lib.read_topic("constraints/policy.md"), item)
+
+    def test_forged_share_and_foreign_edits_fail_and_portable_dates_survive(self):
+        self.start()
+        for slug in ("driver", "other", "guide"):
+            current = self.lib.read_topic(f"methods/{slug}.md")
+            revision = "obsolete" if slug == "guide" else current.revision
+            with self.assertRaises(HTTPError) as error:
+                self.fetch("/share_topic", topic=current.path, target_library="team", target_layer="L1", revision=revision)
+            self.assertEqual(error.exception.code, 409)
+            self.assertFalse((self.team.root / current.path).exists())
+        other = self.lib.read_topic("methods/other.md")
+        with self.assertRaises(HTTPError):
+            self.fetch("/save", orig_topic=other.path, revision=other.revision, scope="index", layer="L1",
+                       memory_scope="global", body="changed", title="changed", description="changed")
+        self.assertEqual(self.lib.read_topic(other.path), other)
+        guide = self.lib.read_topic("methods/guide.md")
+        self.fetch("/share_topic", topic=guide.path, target_library="team", target_layer="L1", revision=guide.revision)
+        shared = self.team.read_topic(guide.path)
+        self.assertEqual((shared.verified_at, shared.valid_until), ("2022-01-01", "2099-01-01"))
+        self.assertNotIn("全库原始索引", self.fetch("/?view=index&library=team")[1])

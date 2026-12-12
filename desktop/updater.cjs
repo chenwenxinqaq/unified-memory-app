@@ -7,6 +7,29 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
+// The installed app carries its own contract. An external backend or staged
+// update cannot opt out by omitting an entry from its own manifest.
+const scopeFiles = fs.existsSync(path.join(__dirname, 'runtime_scope.json'))
+  ? require('./runtime_scope.json') : require('../scripts/runtime_scope.json');
+
+function verifyScopeRuntime(framework) {
+  const message = '后端缺少环境隔离支持或混用了旧版组件。请升级完整框架，并核对 backend.json。';
+  const manifest = readJsonSafe(path.join(framework, 'scripts', 'runtime_scope.json'), null);
+  if (!Array.isArray(manifest) || !scopeFiles.every(file => manifest.includes(file))) {
+    throw new Error(message);
+  }
+  for (const file of scopeFiles) {
+    let source;
+    try {
+      source = fs.readFileSync(path.join(framework, file), 'utf8');
+    } catch {
+      throw new Error(message + ' ' + file);
+    }
+    if (!source.split(/\r?\n/).includes('SCOPE_CONTRACT_VERSION = 1')) {
+      throw new Error(message + ' ' + file);
+    }
+  }
+}
 
 const REPO_URL = 'https://github.com/chenwenxinqaq/unified-memory-app';
 const RELEASES_URL = REPO_URL + '/releases/latest';
@@ -35,6 +58,48 @@ function isNewerVersion(latest, current) {
     if (a[i] !== b[i]) return a[i] > b[i];
   }
   return false;
+}
+
+// Use the installed build's highlights, never the next remote release's notes.
+const highlights = {
+  '0.1.38': '新增分层工作台，可在「待我关注」中审批和合并记忆。',
+  '0.1.39': '恢复旧版读写趋势，改进记忆预览、手机操作栏和整理日报。',
+};
+
+function postUpgradeNotice(current, previous, phase) {
+  const from = normalizeVersion(previous);
+  const to = normalizeVersion(current);
+  const upgrading = isNewerVersion(to, from);
+  const version = from && from !== to ? `v${from} → v${to}` : `v${to}`;
+  const label = from && !upgrading ? '当前版本' : '更新完成';
+  const failed = phase === 'error';
+  return {
+    kind: failed ? 'error' : 'success',
+    message: `${label} · ${version}`,
+    highlight: highlights[to] || '',
+    detail: phase === 'checking' ? '正在核对启动器和客户端接入配置…'
+      : failed ? '部分接入配置尚未核实。请在「客户端接入」中检查，或运行 umem doctor。'
+      : '已核对启动器和接入配置。请重启 AI 客户端或重连 MCP。',
+  };
+}
+
+function postUpgradeState(current, previous, result) {
+  const changed = Boolean(previous && previous !== current);
+  const updated = result?.status === 'updated' && result.to === current &&
+    (!previous || previous === result.from);
+  if (changed || updated) {
+    const from = previous || result.from;
+    return { check: true, from, notice: postUpgradeNotice(current, from, 'checking') };
+  }
+  if ((result?.status === 'rolled_back' || result?.status === 'failed') &&
+      (!result.from || result.from === current)) {
+    return { check: false, notice: {
+      kind: 'error',
+      message: result.status === 'rolled_back' ? '上次更新失败，已自动回滚到旧版本' : '上次更新未完成',
+      detail: result.message || '请查看更新日志或前往 GitHub 发布页手动更新。',
+    }};
+  }
+  return { check: false };
 }
 
 function readJsonSafe(file, fallback = {}) {
@@ -501,6 +566,7 @@ async function stageMacApp({
       } catch {
         throw new Error('更新包缺少内嵌运行环境，已中止安装');
       }
+      verifyScopeRuntime(path.join(stagedApp, 'Contents', 'Resources', 'framework'));
     }
 
     return { stagedApp, bundleVersion: bundleVersion || wantVersion, bundleId: plist.CFBundleIdentifier || '' };
@@ -1063,6 +1129,7 @@ function createUpdateController(options = {}) {
 }
 
 module.exports = {
+  verifyScopeRuntime,
   APP_BUNDLE_NAME,
   EXPECTED_BUNDLE_ID,
   LATEST_RELEASE_API,
@@ -1083,6 +1150,8 @@ module.exports = {
   normalizeVersion,
   parseSha256Digest,
   parseTagFromLocation,
+  postUpgradeNotice,
+  postUpgradeState,
   pruneOldUpdateDirs,
   readJsonSafe,
   resolveAppBundlePath,

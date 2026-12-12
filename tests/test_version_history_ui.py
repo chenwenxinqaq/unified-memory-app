@@ -14,6 +14,7 @@ sys.path.insert(0, str(CODE / "scripts"))
 sys.path.insert(0, str(CODE / "mcp"))
 
 import server as mcp_server  # noqa: E402
+import unimem_engine as engine  # noqa: E402
 from manager import Entry, InvalidEntry, Library, render_topic_versions_html  # noqa: E402
 from test_write_safety import FrozenClock  # noqa: E402
 
@@ -103,7 +104,7 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertEqual(user_versions[0]["reason"], "update")
 
     def test_desktop_edits_invalidate_stale_agent_versions(self):
-        with patch.object(mcp_server, "datetime", FrozenClock):
+        with patch.object(engine, "datetime", FrozenClock):
             first = self._write("第一版结论。")
             current = self.library.read_topic(first["path"])
             self.library.save_topic(current.path, current.revision, "L1", current.title,
@@ -159,7 +160,7 @@ class VersionHistoryUITests(unittest.TestCase):
     def test_nothing_renders_when_there_is_no_history(self):
         self.assertEqual(render_topic_versions_html("tok", "primary", "docker-cache", [], False), "")
 
-    def test_verify_topic_sets_today_and_clears_expired_valid_until(self):
+    def test_verify_topic_requires_explicit_expiry_resolution(self):
         self.store.upsert_entry(
             "L3",
             "release-window",
@@ -169,12 +170,11 @@ class VersionHistoryUITests(unittest.TestCase):
             verified_at="2020-01-01",
             valid_until="2020-02-01",
         )
-        rel = self.library.verify_topic("projects/release-window.md")
-        self.assertEqual(rel, "projects/release-window.md")
-        updated = self.library.read_topic(rel)
-        self.assertRegex(updated.verified_at, r"^\d{4}-\d{2}-\d{2}$")
-        self.assertNotEqual(updated.verified_at, "2020-01-01")
-        self.assertEqual(updated.valid_until, "")
+        rel = "projects/release-window.md"
+        original = self.library.read_topic(rel)
+        with self.assertRaisesRegex(InvalidEntry, "已过期"):
+            self.library.verify_topic(rel, original.revision)
+        self.assertEqual(self.library.read_topic(rel), original)
 
         # A future valid_until must stay intact when verifying today.
         self.store.upsert_entry(
@@ -226,7 +226,12 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn("library=team-mymem&amp;topic=projects%2Frollout-plan.md#detail-title", shared_links_html)
         self.assertNotIn("topic=team-mymem%3A", shared_links_html)
 
-        writable_lint = manager_mod._lint_section("primary", self.root, token="tok", readonly=False, return_view="activity")
+        writable_lint = manager_mod._lint_section("primary", self.root, token="tok", readonly=False,
+                                                 return_view="activity", library=self.library)
+        self.assertNotIn('name="topic" value="projects/rollout-plan.md"', writable_lint)
+        self.assertIn('name="revision"', writable_lint)
+        self.assertIn('name="mount_revision"', writable_lint)
+        self.assertIn('name="environment_id"', writable_lint)
         self.assertIn('action="/verify_topic#feedback"', writable_lint)
         self.assertIn("今日核实", writable_lint)
         self.assertIn("去编辑", writable_lint)
@@ -303,9 +308,9 @@ class VersionHistoryUITests(unittest.TestCase):
                 "ms": 38,
                 "ref": "projects/expired-alert.md",
                 "client": "Codex",
-            },
+            }, home=self.root,
         )
-        audit_log.record({"source": "hook", "event": "checkpoint", "client": "Codex"})
+        audit_log.record({"source": "hook", "event": "checkpoint", "client": "Codex"}, home=self.root)
         panel = manager_mod.render_activity_panel(
             "primary",
             agent_home=self.root,
@@ -491,10 +496,95 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertNotIn("workbuddy", detected_ids)
         self.assertIn("发现 1 份未归集的 Claude Code 散落记忆", html)
         self.assertIn("一键导入散落记忆", html)
-        self.assertIn("检测到本机已安装但尚未接入的客户端", html)
-        self.assertIn('name="target" value="detected"', html)
-        self.assertIn("一键接管已安装客户端", html)
+        self.assertIn("已安装，尚未接入", html)
+        self.assertIn('name="target" value="selected"', html)
+        self.assertEqual(html.count("<strong>Cursor</strong>"), 1)
+        self.assertEqual(html.count('id="connect-selected"'), 1)
+        self.assertIn('form="connect-selected" name="include_cursor" value="1" checked', html)
+        self.assertIn('form="connect-selected" name="include_claude" value="1" checked', html)
+        self.assertNotIn('name="include_workbuddy"', html)
+        self.assertNotIn('一键同步全部', html)
+        self.assertIn("接入所选客户端", html)
+        self.assertIn("尚未配置客户端", html)
         self.assertIn("本机已安装", html)
+
+    def test_one_detected_client_has_one_card_and_one_direct_connect_action(self):
+        import manager as manager_mod
+        import memoryctl
+
+        home = self.base / "single-client-home"
+        home.mkdir()
+        spec = memoryctl.agent_specs(home=home)["claude-desktop"]
+        spec["detect_paths"] = [home]
+        with patch.object(memoryctl, "agent_specs", return_value={"claude-desktop": spec}):
+            html = manager_mod.render_agent_panel("token", "primary", agent_home=home, library=self.library, flat=True)
+        self.assertEqual(html.count("Claude Desktop"), 1)
+        self.assertIn("本机已安装 · 未接入", html)
+        self.assertIn('name="target" value="claude-desktop"', html)
+        self.assertIn(">接入</button>", html)
+        self.assertNotIn("connect-selected", html)
+
+    def test_snippet_highlight_preserves_html_entities_and_ref_link_scopes_titles(self):
+        from ui.editor import format_card_snippet
+        from ui.activity import _ref_link
+
+        rendered = format_card_snippet('use `npm ci` & "fast" <tag>', ("amp", "quot", "lt", "gt", "npm"))
+        self.assertIn("&amp;", rendered)
+        self.assertIn("&quot;", rendered)
+        self.assertIn("&lt;tag&gt;", rendered)
+        self.assertNotIn("&<mark", rendered)
+        self.assertIn('<code class="snippet-code"><mark class="search-mark">npm</mark> ci</code>', rendered)
+
+        titles = {"methods/guide.md": "个人库同名标题"}
+        personal_link = _ref_link("methods/guide.md", "primary", titles=titles)
+        shared_link = _ref_link("team-kb:methods/guide.md", "primary", titles=titles)
+        self.assertIn("个人库同名标题", personal_link)
+        self.assertNotIn("个人库同名标题", shared_link)
+        self.assertIn("team-kb:methods/guide.md", shared_link)
+
+    def test_expired_window_filter_and_simplified_desktop_sidebar(self):
+        import manager as manager_mod
+        import urllib.request
+        import urllib.error
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        self.store.upsert_entry(
+            "L3",
+            "expired-release",
+            "已过期的发布安排",
+            "旧的发布时间表",
+            "测试正文。",
+            valid_until="2020-01-01",
+        )
+        nav = manager_mod.desktop_navigation("primary", "library")
+        self.assertIn("记忆库", nav["desktop_nav"])
+        self.assertIn("读写动态", nav["desktop_nav"])
+        self.assertIn("技能", nav["desktop_nav"])
+        self.assertIn("客户端接入", nav["desktop_nav"])
+        self.assertIn("共享与同步", nav["desktop_nav"])
+        self.assertNotIn("会话交接", nav["desktop_nav"])
+        self.assertNotIn("整理日报", nav["desktop_nav"])
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), manager_mod.Handler)
+        server.libraries = {"primary": self.library}
+        server.library = self.library
+        server.token = "tok-test"
+        server.config_signature = ""
+        server.agent_home = self.root.parent
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        with urllib.request.urlopen(f"{base}/?window=expired") as resp:
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode("utf-8")
+            self.assertIn("已过期的发布安排", body)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(f"{base}/?view=handoff")
+        self.assertEqual(ctx.exception.code, 400)
 
 
 if __name__ == "__main__":
