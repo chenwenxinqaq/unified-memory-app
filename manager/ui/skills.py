@@ -66,7 +66,7 @@ def filter_skills(skills_matrix, q, cat, sk_state):
                 body = ""
             score, _ = engine.score_fields(
                 raw_terms, subtokens, sk["folder"].casefold(), sk["name"].casefold(),
-                sk["description"].casefold(), body.casefold(),
+                sk["description"].casefold(), body.casefold(), task_query=False,
             )
             if not score:
                 continue

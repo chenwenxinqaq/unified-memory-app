@@ -42,7 +42,7 @@ from entry_metadata import (
 from memory_query import (
     DEFAULT_SEARCH_LIBRARY, SEARCH_RANKERS, SearchScorer, RetrievalTerms, supplemental_results, _layer_anchor, _task_results,
     apply_freshness, bm25f_scores, build_query_features, cjk_chunks,
-    literal_query_match, match_strength, plan_query, procedure_phrase_variants, relevance,
+    literal_query_match, literal_query_position, match_strength, plan_query, procedure_phrase_variants, relevance,
     score_fields, search_ranker, search_tokens,
 )
 
@@ -235,6 +235,11 @@ FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 # Progressive disclosure: large entries get a section outline so an agent can read
 # one section instead of the whole file (MemGPT-style paging over Markdown).
 OUTLINE_MIN_CHARS = 1200
+# Explicit outlines are bounded per file, including in a batch. Full reads
+# retain the complete section list for callers that need every heading.
+OUTLINE_PREVIEW_CHARS = 512
+OUTLINE_MAX_SECTIONS = 24
+OUTLINE_TITLE_CHARS = 1024
 # Entries that cite each other turn a flat library into a small graph: reading one
 # conclusion shows the neighbours worth reading next (A-MEM, HippoRAG).
 ENTRY_LINK_RE = re.compile(r"\b(constraints|methods|preferences|projects|archive|user-managed)/([A-Za-z0-9][A-Za-z0-9._-]*)\.md\b")
@@ -395,6 +400,42 @@ def section_outline(sections):
     ]
 
 
+def _bounded_outline(text, body, heading, sections):
+    """Keep section names usable as exact read addresses, even when some don't fit."""
+    if not sections:
+        truncated = len(text) > OUTLINE_PREVIEW_CHARS
+        return {
+            "partial": truncated,
+            "content": body[:OUTLINE_PREVIEW_CHARS] if truncated else text,
+            "sections": [],
+            "section_count": 0,
+            "outline_truncated": truncated,
+            "notice": ("No '## ' sections. Preview only. Call memory_read without outline for the whole entry."
+                       if truncated else "No '## ' sections. The whole short entry is shown."),
+        }
+
+    selected = []
+    remaining = OUTLINE_TITLE_CHARS
+    for section in sections:
+        size = len(section["title"])
+        if size > remaining:
+            continue
+        selected.append(section)
+        remaining -= size
+        if len(selected) == OUTLINE_MAX_SECTIONS or not remaining:
+            break
+    truncated = len(selected) < len(sections) or len(heading) > OUTLINE_PREVIEW_CHARS
+    notice = "Outline truncated." if truncated else "Outline only."
+    return {
+        "partial": True,
+        "content": heading[:OUTLINE_PREVIEW_CHARS],
+        "sections": section_outline(selected),
+        "section_count": len(sections),
+        "outline_truncated": truncated,
+        "notice": notice + ' Call memory_read with section="<title>" for one section, or without outline for the whole entry and all headings.',
+    }
+
+
 def strip_generated_header(body):
     """Drop frontmatter and the H1 that the server writes itself.
 
@@ -432,6 +473,80 @@ def first_summary_snippet(body):
         if s and not s.startswith("#") and not s.startswith("```"):
             return s[:240]
     return ""
+
+
+def _snippet_window(line, folded, matched):
+    """Keep the densest group of distinct matches inside the 240-character budget."""
+    positions = {term: pos for term in matched if (pos := literal_query_position(term, folded)) >= 0}
+    if len(line) <= 240 or not positions:
+        return len(positions), line
+    width = 238  # reserve room for both ellipses
+    count = center = 0
+    while len(positions) > count:
+        start = min(positions.values())
+        ends = [pos + min(len(term), width) for term, pos in positions.items()]
+        visible = [end for end in ends if end <= start + width]
+        if len(visible) > count:
+            count, center = len(visible), (start + max(visible)) // 2
+        if count == len(positions):
+            break
+        # Jump to the next window that can add a distinct term. Earlier
+        # terms may recur alongside it, even far beyond their first mention.
+        lower = min(end for end in ends if end > start + width) - width
+        for term, pos in list(positions.items()):
+            if pos < lower:
+                pos = literal_query_position(term, folded, lower)
+                if pos < 0:
+                    del positions[term]
+                else:
+                    positions[term] = pos
+    # Some characters (e.g. ß) expand under casefold. Slice the original text.
+    if len(folded) != len(line):
+        offset = 0
+        for center_in_line, char in enumerate(line):
+            offset += len(char.casefold())
+            if offset > center:
+                center = center_in_line
+                break
+    start = max(0, min(center - width // 2, len(line) - width))
+    end = start + width
+    return count, ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+
+
+def _search_snippet(item, matched):
+    """Show body evidence, never an arbitrary paragraph for a metadata-only hit."""
+    if not matched:
+        return ""
+    best, snippet = (0, False), ""
+    repeated = {item["title"].casefold(), (item.get("description") or "").strip().casefold()}
+    for line in item["body"].splitlines():
+        line = line.strip()
+        if not line or FENCE_RE.match(line):
+            continue
+        heading = SECTION_HEADING_RE.match(line)
+        folded = line.casefold()
+        if (heading.group(2).casefold() if heading else folded) in repeated:
+            continue
+        count, candidate = _snippet_window(line, folded, matched)
+        if not count:
+            continue
+        rank = (count, not heading)
+        if rank <= best or secret_guard.find_secrets(line):
+            continue
+        best, snippet = rank, candidate
+        if best == (len(matched), True):
+            break
+    return snippet
+
+
+def _render_search_snippets(hits, snapshots):
+    """Resolve only selected hits, using their original visible library snapshots."""
+    for hit in hits:
+        source = hit.pop("_snippet_source", None)
+        if source is not None:
+            position, matched = source
+            _, items = snapshots[hit["library"]]
+            hit["snippet"] = _search_snippet(items[position], matched)
 
 
 def atomic_write(path, content):
@@ -1096,6 +1211,7 @@ class MemoryStore:
         )
         selected = _task_results(supplemental_results(ranked), capped_limit, query)
         if items:
+            _render_search_snippets(selected, {self.library_id: (self, items)})
             self._attach_see_also(selected, items)
         return selected
 
@@ -1114,6 +1230,8 @@ class MemoryStore:
         all_items = self._retrieval_entries(
             layer=layer, include_archived=include_archived, include_expired=include_expired,
         )
+        if diversify and plan.updated_window:
+            all_items = [item for item in all_items if plan.includes_update(item["updated_epoch"])]
 
         # Pure temporal query (e.g. "刚刚做了什么", "最近工作", "最近进展"): return most recently updated active work
         if plan.pure_temporal:
@@ -1144,6 +1262,7 @@ class MemoryStore:
 
         raw_terms = plan.terms
         # Internal similarity checks pass diversify=False and cannot use recall hints.
+        task_query = diversify
         terms = RetrievalTerms(self.root, plan) if diversify and layer != "L4" else None
         diversify = diversify and not (layer or include_archived or include_expired or has_temporal_cue)
         now_ep = datetime.now().astimezone().timestamp()
@@ -1151,7 +1270,7 @@ class MemoryStore:
         def fields(item):
             return item["name"], item["title"], item["description"], item["body"]
 
-        scorer = SearchScorer(plan, (fields(item) for item in all_items), ranker)
+        scorer = SearchScorer(plan, (fields(item) for item in all_items), ranker, task_query=task_query)
         results = []
         for pos, item in enumerate(all_items):
             score, matched, matched_phrase, legacy_score = scorer.score(
@@ -1164,13 +1283,6 @@ class MemoryStore:
                 via = terms.match(item.get("aliases"), item.get("keywords"), item["title"], item["description"])
             if score == 0 and not via:
                 continue
-            snippet = ""
-            for line in item["body"].splitlines():
-                line_cf = line.casefold()
-                if any(literal_query_match(tok, line_cf) for tok in matched):
-                    snippet = line.strip()[:240]
-                    break
-
             strength = "fuzzy" if scorer.suggestions_only else match_strength(raw_terms, matched)
             anchor = (
                 diversify and strength == "full" and not item.get("stale")
@@ -1204,7 +1316,7 @@ class MemoryStore:
                     **({"stale": True} if item.get("stale") else {}),
                     "_updated_epoch": item["updated_epoch"],
                     "_legacy_score": legacy_score,
-                    "snippet": snippet or first_summary_snippet(item["body"]),
+                    "_snippet_source": (pos, matched),
                 }
             )
 
@@ -1365,15 +1477,8 @@ class MemoryStore:
                 "content": "\n\n".join(parts) + "\n",
             }
         if outline:
-            if not sections:
-                return {**base, "partial": False, "content": text}
-            return {
-                **base,
-                "partial": True,
-                "content": (preamble or f"# {rel_posix}") + "\n",
-                "sections": section_outline(sections),
-                "notice": "Outline only. Call memory_read again with section=\"<title>\" for one section, or without outline for the whole entry.",
-            }
+            heading = (preamble or f"# {rel_posix}") + "\n"
+            return {**base, **_bounded_outline(text, body, heading, sections)}
         annotate_expiry()
         result = {**base, "partial": False, "content": text}
         if len(sections) >= 2 and len(text) >= OUTLINE_MIN_CHARS:
@@ -2959,6 +3064,7 @@ class WorkspaceStore:
                 merged.insert(capped_limit - 1, merged.pop(personal))
         hits = _task_results(supplemental_results([pair[0] for pair in merged]), capped_limit, query)
         if hits:
+            _render_search_snippets(hits, snapshots)
             owner, items = snapshots[hits[0]["library"]]
             if items:
                 owner._attach_see_also(hits, items)
@@ -3104,7 +3210,13 @@ def compact_search_hit(hit):
     fields = ("ref", "trust", "read_only", "layer", "status", "updated_at",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "match",
               "matched_phrase", "suggestion", "matched_via", "promoted", "title", "description", "snippet", "see_also")
-    return {key: hit[key] for key in fields if key in hit}
+    result = {key: hit[key] for key in fields if key in hit}
+    # An imported description can be an entire document. Keep the full
+    # record available via its qualified ref, and signal the partial view.
+    description = result.get("description") or ""
+    if len(description) > 480:
+        result.update(description=description[:479] + "…", description_truncated=True)
+    return result
 
 
 def compact_list_entry(item):

@@ -12,6 +12,7 @@ sys.path.insert(0, str(CODE / "scripts"))
 sys.path.insert(0, str(CODE / "mcp"))
 sys.path.insert(0, str(CODE / "tests"))
 
+import memory_query  # noqa: E402
 import search_eval  # noqa: E402
 import server as mcp_server  # noqa: E402
 from test_search_resilience import _store  # noqa: E402
@@ -22,6 +23,14 @@ def _write(store, layer, name, title, description, body):
 
 
 class SearchTokensTests(unittest.TestCase):
+    def test_position_skips_embedded_occurrences_and_handles_spaced_card_labels(self):
+        self.assertEqual(memory_query.literal_query_position("elm", "helmsman/elm"), 9)
+        self.assertEqual(memory_query.literal_query_position("42", "1423,42ms"), 5)
+        self.assertEqual(memory_query.literal_query_position("b卡", "ab卡 b 卡"), 4)
+        self.assertEqual(memory_query.literal_query_position("elm", "helmsman"), -1)
+        self.assertEqual(memory_query.literal_query_position("elm", "elm/helm/elm", 5), 9)
+        self.assertEqual(memory_query.literal_query_position("b卡", "b卡 ab卡 b 卡", 4), 7)
+
     def test_compound_parts_and_cjk_bigrams(self):
         self.assertEqual(
             mcp_server.search_tokens("docker-build-cache-fix 构建缓存"),
@@ -169,6 +178,31 @@ class MatchStrengthTests(unittest.TestCase):
         _write(self.store, "L3", "counter", "Token 计数", "Token 字段", "Token 样本。")
         self.assertEqual([hit["ref"] for hit in self.store.search("P2 问题 没修")], ["projects/review.md"])
         self.assertEqual(self.store.search("token 开销测量")[0]["ref"], "projects/calculation.md")
+
+    def test_embedded_identifiers_do_not_reappear_via_subtoken_fallback(self):
+        _write(self.store, "L1", "telescope", "GridPlane 导航", "GitHub 缓存",
+               "批次 20310527、M721、v8.120。")
+        for ranker in mcp_server.SEARCH_RANKERS:
+            for query in ("scope", "idPl", "Git", "3105", "M72", "8.12", "Git缓存"):
+                with self.subTest(query=query, ranker=ranker):
+                    self.assertEqual(self.store.search(query, ranker=ranker), [])
+
+    def test_compounds_prefixes_versions_and_mixed_text_keep_matching(self):
+        _write(self.store, "L1", "grid-plane", "测量Cloudlet时延", "缓存_FUSE.Mode",
+               "预算 64ms，升级至v8.12.3。GitHub 地址与 Git 仓库分开。")
+        for query in ("plane", "Cloud", "Cloudlet时延", "FUSE", "FUSE.Mode", "64",
+                      "v8.12", "8.12", "Git"):
+            with self.subTest(query=query):
+                self.assertEqual([(h["ref"], h["match"]) for h in self.store.search(query)],
+                                 [("methods/grid-plane.md", "full")])
+
+    def test_decimal_prefix_is_distinct_from_a_version_component(self):
+        _write(self.store, "L3", "samples", "样品测量", "测量日志", "长43.286mm，宽17.924mm。")
+        _write(self.store, "L3", "packages", "软件版本", "依赖记录", "v43.286 和 17.924.1。")
+        for ranker in mcp_server.SEARCH_RANKERS:
+            hits = self.store.search("43.28 17.9", ranker=ranker)
+            self.assertEqual([(h["ref"], h["match"]) for h in hits], [("projects/samples.md", "full")])
+            self.assertEqual(self.store.search("v43.28", ranker=ranker), [])
 
     def test_unsegmented_questions_need_independent_evidence_in_summary_and_title(self):
         _write(self.store, "L1", "restore", "快照管理", "保留最近三次，恢复前检查版本", "示例")

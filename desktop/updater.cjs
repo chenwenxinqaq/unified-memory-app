@@ -62,6 +62,7 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.40': '减少搜索误匹配，围绕命中内容展示片段，限制长文大纲返回量。',
   '0.1.38': '新增分层工作台，可在「待我关注」中审批和合并记忆。',
   '0.1.39': '恢复旧版读写趋势，改进记忆预览、手机操作栏和整理日报。',
 };

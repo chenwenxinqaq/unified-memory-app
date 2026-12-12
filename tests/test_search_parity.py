@@ -1,7 +1,9 @@
 """The Web manager search box and MCP memory_search must agree on matches and scores."""
 
+from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -49,6 +51,62 @@ class SearchParityTests(unittest.TestCase):
             with self.subTest(q=q):
                 self.assertEqual(self.manager_hits(q), self.mcp_hits(q))
 
+    def set_updated(self, path, instant):
+        # Store UTC timestamps so that the local day can differ from the ISO date.
+        file = self.store.root / path
+        stamp = instant.astimezone(timezone.utc).isoformat()
+        text = re.sub(r"(?m)^updated_at: .*$", f'updated_at: "{stamp}"', file.read_text(encoding="utf-8"))
+        file.write_text(text, encoding="utf-8")
+
+    def assert_temporal_results(self, query, paths):
+        _, hits = mcp_server._handle_tool_call(self.store, "memory_search", {"query": query})
+        self.assertEqual([hit["path"] for hit in hits], paths, query)
+        _, rows = self.manager_rows(query)
+        self.assertEqual([(item.path, score) for score, _, item in rows],
+                         [(hit["path"], hit["score"]) for hit in hits], query)
+
+    def test_local_day_filters_updates_before_scoring_and_citations(self):
+        midnight = datetime.combine(date.today(), datetime.min.time())
+        self.set_updated("methods/recipe.md", midnight - timedelta(microseconds=1))
+        self.set_updated("projects/handbook.md", midnight)
+        self.set_updated("projects/deploy-notes.md", midnight - timedelta(days=1))
+        self.set_updated("preferences/tone.md", midnight + timedelta(days=1))
+        for q in ("今天", "今日工作？", "TODAY!", "今天的版本手册。"):
+            self.assert_temporal_results(q, ["projects/handbook.md"])
+        self.assert_temporal_results("昨天", ["methods/recipe.md", "projects/deploy-notes.md"])
+        self.assert_temporal_results("昨天 docker", ["projects/deploy-notes.md"])
+        self.assert_temporal_results("今天 docker", [])
+        self.assert_temporal_results("昨天 版本手册", [])
+        q = "今天 版本手册"
+        topics, rows = self.manager_rows(q)
+        self.assertFalse(top_hit_citations(self.library, topics, rows, q))
+        self.assertNotIn("see_also", self.store.search(q)[0])
+
+    def test_calendar_week_starts_monday_and_is_not_a_rolling_seven_days(self):
+        today = date.today()
+        monday = datetime.combine(today - timedelta(days=today.weekday()), datetime.min.time())
+        self.set_updated("methods/recipe.md", monday - timedelta(microseconds=1))
+        self.set_updated("projects/handbook.md", monday)
+        self.set_updated("projects/deploy-notes.md", monday + timedelta(days=7, microseconds=-1))
+        self.set_updated("preferences/tone.md", monday + timedelta(days=7))
+        for q in ("本周", "这周做了什么？"):
+            self.assert_temporal_results(q, ["projects/deploy-notes.md", "projects/handbook.md"])
+        self.assert_temporal_results("本周 构建", ["projects/deploy-notes.md"])
+
+    def test_recent_queries_keep_recency_order_and_compound_words_are_literal(self):
+        self.set_updated("methods/recipe.md", datetime(2000, 1, 1))
+        paths = [hit["path"] for hit in self.store.search("最近")]
+        self.assertEqual(paths[-1], "methods/recipe.md")
+        for q in ("最近进展？", "最新。", "recent work?", "latest!"):
+            self.assert_temporal_results(q, paths)
+        for q in ("TodaySync", "today_impl", "build-today", "today.md", "recently", "2026-12-04",
+                  "今天 昨天", "今天和本周的构建"):
+            plan = engine.plan_query(q)
+            self.assertFalse(plan.temporal, q)
+            self.assertEqual(plan.text, q)
+        self.assertEqual(engine.plan_query("today framework").text, "framework")
+        self.assertEqual(engine.plan_query("今天 记忆库").text, "记忆库")
+
     def test_experimental_rankers_agree_for_the_same_corpus(self):
         for ranker in ("bm25f", "hybrid"):
             with self.subTest(ranker=ranker), mock.patch.dict(os.environ, UNIFIED_MEMORY_SEARCH_RANKER=ranker):
@@ -94,6 +152,35 @@ class SearchParityTests(unittest.TestCase):
         rows = filter_and_score(self.library, topics, [], q, "L1", "active", "all")
         self.assertEqual([item.path for _, _, item in rows], ["methods/train.md"])
         self.assertEqual(rows[0][0], self.store.search(q, layer="L1")[0]["score"])
+
+    def test_missing_named_target_not_inferred_from_protocol_or_day_number(self):
+        self.store.upsert_entry("L1", "relay", "Quartz SSH 入口", "API", "2025-04-17 迁移")
+        for query in ("Marble SSH", "Marble API", "Marble 17", "17 Marble"):
+            self.assertEqual(self.manager_hits(query), [], query)
+            self.assertEqual(self.mcp_hits(query), [], query)
+        for query in ("Quartz SSH", "SSH", "17", "SSH API", "Quartz 17"):
+            self.assertTrue(self.mcp_hits(query), query)
+            self.assertEqual(self.manager_hits(query), self.mcp_hits(query))
+
+    def test_unrelated_app_update_cannot_stand_in_for_a_missing_app(self):
+        self.store.upsert_entry("L1", "update", "Quartz 桌面更新", "安装说明", "本机客户端更新")
+        for query in ("Marble 更新", "Marble 桌面更新", "Marble 安装"):
+            self.assertEqual(self.mcp_hits(query), [], query)
+            self.assertEqual(self.manager_hits(query), [], query)
+        self.assertTrue(self.mcp_hits("Quartz 更新"))
+
+    def test_partial_discount_does_not_hide_write_side_duplicates(self):
+        self.store.upsert_entry("L1", "guide", "Guide K7", "K7", "流程")
+        self.assertIn("methods/guide.md", [h["path"] for h in self.store.similar_entries("K7 notes")])
+
+    def test_partial_title_is_weaker_than_a_complete_body_match(self):
+        self.store.upsert_entry("L3", "category", "K7 分类", "项目管理", "默认规则")
+        self.store.upsert_entry("L1", "buffers", "缓冲区", "容量", "K7 pool 默认容量")
+        for query in ("K7 pool 默认", "K7 pool"):
+            hits = self.store.search(query, ranker="legacy")
+            self.assertEqual([h["ref"] for h in hits], ["methods/buffers.md", "projects/category.md"])
+            self.assertEqual([h["match"] for h in hits], ["full", "partial"])
+            self.assertEqual(self.manager_hits(query), self.mcp_hits(query))
 
     def test_frontmatter_keys_are_not_searched_as_body(self):
         self.assertEqual(self.manager_hits("active"), [])

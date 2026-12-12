@@ -48,11 +48,11 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search keywords, phrase, or temporal cue."},
+                "query": {"type": "string", "description": "Start with a name and 1–3 topic terms. 今天 / today, 昨天 and 本周 filter by the local modification date (week starts Monday). 最近 and 最新 favor recent updates."},
                 "layer": {"type": "string", "enum": ["L0", "L1", "L2", "L3", "L4"]},
                 "include_archived": {"type": "boolean", "default": False, "description": "Default false (excludes L4 archive/ and archived user notes). Set true to search historical archives."},
                 "include_expired": {"type": "boolean", "default": False, "description": "Default false (excludes expired entries to prevent stale context). Set true only when explicitly querying historical/expired records."},
-                "compact": {"type": "boolean", "default": False, "description": "For initial lookup, omit duplicate routing and bookkeeping fields. Keeps qualified refs, trust, read-only flag, match evidence, updated_at and citation hints."},
+                "compact": {"type": "boolean", "default": False, "description": "For initial lookup, omit duplicate routing and bookkeeping fields. Descriptions over 480 characters are shortened and flagged description_truncated. Keeps qualified refs, trust, read-only flag, match evidence, updated_at and citation hints."},
                 "limit": {"type": "integer", "default": 10},
                 "library": {"type": "string", "default": DEFAULT_SEARCH_LIBRARY, "description": "Use '*' or 'all' for all available libraries, 'personal' for only the personal library, or a shared mount id."},
             },
@@ -77,7 +77,7 @@ TOOLS = [
     },
     {
         "name": "memory_read",
-        "description": "Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), or batch-read up to 10 files in one round-trip via 'paths'. Full reads of large entries also return a section outline; pass outline=true to get only that outline, or section='<title>' to read a single section instead of the whole file.",
+        "description": "Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), or batch-read up to 10 files via 'paths'. Use outline=true for a bounded outline or preview, section='<title>' for one section, or omit both for the whole file.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -89,7 +89,7 @@ TOOLS = [
                 },
                 "library": {"type": "string", "default": "", "description": "Optional library id (defaults to 'personal' unless path has '<library>:' prefix)."},
                 "section": {"type": "string", "default": "", "description": "Read only this '## ' section (exact title, or a substring of it)."},
-                "outline": {"type": "boolean", "default": False, "description": "Return the section outline and the intro only, so you can pick one section to read."},
+                "outline": {"type": "boolean", "default": False, "description": "Return section names and sizes within a per-file budget. Without '## ' headings, return a preview or the whole short file. Check partial, outline_truncated and section_count. Omit outline to read all omitted content."},
             },
         },
     },

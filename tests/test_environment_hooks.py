@@ -151,11 +151,13 @@ class EnvironmentHookTests(unittest.TestCase):
             {"ref": "user-managed/tone.md", "match": "partial", "layer": "L2", "trust": "personal",
              "description": "private preference"},
             {"ref": "projects/legacy.md", "match": "full", "layer": "invalid"},
+            {"ref": "projects/old.md", "match": "partial", "layer": "L3", "stale": True},
             {"ref": "methods/retired.md", "match": "full", "layer": "L1", "expired": True},
         ]
         refs = antigravity_hook._recall_refs(hits)
         self.assertEqual([r.get("layer") for r in refs], ["L0", "L2", None])
         self.assertEqual(refs[0]["scope"], "local")
+        self.assertEqual([r["match"] for r in refs], ["full", "partial", "full"])
         self.assertNotIn("private", str(refs))
         self.assertNotIn("invalid", str(refs))
 

@@ -47,6 +47,62 @@ class ReadSectionTests(unittest.TestCase):
         self.assertLess(len(outline["content"]), len(full["content"]) / 4)
         self.assertEqual(outline["chars"], full["chars"])
         self.assertIn("section=", outline["notice"])
+        self.assertFalse(outline["outline_truncated"])
+        self.assertEqual(outline["section_count"], len(full["sections"]))
+        self.assertEqual(outline["sections"], full["sections"])
+
+    def test_long_unsectioned_outline_returns_only_a_body_preview(self):
+        self.store.upsert_entry("L1", "plain", "无分节长文", "只存在于文件头的描述",
+                                f"引言。\n```md\n## 示例\n```\n{LONG}\n末尾证据。")
+        path = "methods/plain.md"
+        full = self.store.read_entry(path)
+        outline = self.store.read_entry(path, outline=True)
+        self.assertTrue(outline["partial"])
+        self.assertTrue(outline["outline_truncated"])
+        self.assertEqual(outline["sections"], [])
+        self.assertEqual(outline["section_count"], 0)
+        self.assertLessEqual(len(outline["content"]), mcp_server.OUTLINE_PREVIEW_CHARS)
+        self.assertIn("无分节长文", outline["content"])
+        self.assertIn("引言", outline["content"])
+        self.assertNotIn("只存在于文件头", outline["content"])
+        self.assertNotIn("末尾证据", outline["content"])
+        self.assertIn("末尾证据", full["content"])
+        self.assertIn("without outline", outline["notice"])
+        for key in ("ref", "layer", "chars", "updated_at", "trust", "read_only"):
+            self.assertEqual(outline[key], full[key])
+        with self.assertRaisesRegex(ValueError, "has no"):
+            self.store.read_entry(path, section="示例", outline=True)
+
+    def test_large_outline_omits_whole_headings_only_and_preserves_section_reads(self):
+        path = "methods/many.md"
+        count = mcp_server.OUTLINE_MAX_SECTIONS + 100
+        body = "# 清单\n" + "".join(f"## 标题{i}\n内容{i}。\n" for i in range(count))
+        (self.store.root / path).write_text(body, encoding="utf-8")
+        outline = self.store.read_entry(path, outline=True)
+        self.assertTrue(outline["partial"])
+        self.assertTrue(outline["outline_truncated"])
+        self.assertEqual(outline["section_count"], count)
+        self.assertEqual(len(outline["sections"]), mcp_server.OUTLINE_MAX_SECTIONS)
+        self.assertIn("without outline", outline["notice"])
+        full = self.store.read_entry(path)
+        self.assertEqual(full["content"], body)
+        self.assertEqual(len(full["sections"]), count)
+        self.assertEqual(outline["sections"], full["sections"][:mcp_server.OUTLINE_MAX_SECTIONS])
+        last_title = full["sections"][-1]["section"]
+        last = self.store.read_entry(path, section=last_title, outline=True)
+        self.assertEqual(last["section"], last_title)
+        self.assertIn(f"内容{count - 1}。", last["content"])
+
+    def test_oversized_heading_does_not_hide_later_short_titles(self):
+        path = "methods/wide.md"
+        body = f"# {LONG}\n## {LONG}\n正文。\n## 验证\n可读。\n"
+        (self.store.root / path).write_text(body, encoding="utf-8")
+        outline = self.store.read_entry(path, outline=True)
+        self.assertTrue(outline["outline_truncated"])
+        self.assertLessEqual(len(outline["content"]), mcp_server.OUTLINE_PREVIEW_CHARS)
+        self.assertEqual(outline["section_count"], 2)
+        self.assertEqual([s["section"] for s in outline["sections"]], ["验证"])
+        self.assertIn("可读", self.store.read_entry(path, section="验证")["content"])
 
     def test_section_read_returns_only_that_section(self):
         res = self.store.read_entry("methods/guide.md", section="验证")
@@ -83,6 +139,10 @@ class ReadSectionTests(unittest.TestCase):
         self.assertFalse(res["partial"])
         outline = self.store.read_entry("preferences/style.md", outline=True)
         self.assertIn("回复要短", outline["content"])
+        self.assertEqual(outline["content"], res["content"])
+        self.assertFalse(outline["partial"])
+        self.assertFalse(outline["outline_truncated"])
+        self.assertEqual(outline["sections"], [])
 
 
 if __name__ == "__main__":
@@ -160,6 +220,21 @@ class BatchReadTests(unittest.TestCase):
         self.assertEqual([e["path"] for e in res["entries"]], ["methods/one.md", "preferences/two.md"])
         self.assertEqual(len(res["errors"]), 1)
         self.assertEqual(res["errors"][0]["path"], "methods/missing.md")
+
+    def test_batch_outline_uses_the_same_per_entry_limits_as_single_reads(self):
+        paths = [f"methods/doc{i}.md" for i in range(mcp_server.MAX_BATCH_READ)]
+        for index, path in enumerate(paths):
+            body = LONG * 5 if index % 2 else "".join(f"## {i} {'节' * 95}\n内容。\n" for i in range(100))
+            (self.store.root / path).write_text(body, encoding="utf-8")
+        _, batch = mcp_server._handle_tool_call(self.store, "memory_read", {"paths": paths, "outline": True})
+        self.assertEqual(batch["count"], len(paths))
+        for path, entry in zip(paths, batch["entries"]):
+            self.assertEqual(entry, self.store.read_entry(path, outline=True))
+            self.assertTrue(entry["partial"])
+            self.assertTrue(entry["outline_truncated"])
+            self.assertLessEqual(len(entry["content"]), mcp_server.OUTLINE_PREVIEW_CHARS)
+            self.assertLessEqual(len(entry["sections"]), mcp_server.OUTLINE_MAX_SECTIONS)
+            self.assertLessEqual(sum(len(s["section"]) for s in entry["sections"]), mcp_server.OUTLINE_TITLE_CHARS)
 
     def test_batch_read_tool_dispatch_and_validation(self):
         out, data = mcp_server._handle_tool_call(

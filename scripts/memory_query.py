@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 import math
 import os
@@ -44,12 +45,13 @@ BM25_B = 0.75
 SEARCH_RANKERS = ("legacy", "hybrid", "bm25f")
 DEFAULT_SEARCH_LIBRARY = "*"
 TEMPORAL_CUE_RE = re.compile(
-    r"(刚刚|刚才|最近|最新|近期|今天|今日|昨天|本周|这周|近期工作|最近工作|最近进展|recent|latest|today)",
+    r"(?P<today>今天|今日|(?<![\w.-])today(?![\w-]|\.\w))|(?P<yesterday>昨天|昨日)|(?P<week>本周|这周)|"
+    r"刚刚|刚才|最近|最新|近期|(?<![\w.-])(?:recent|latest)(?![\w-]|\.\w)",
     re.IGNORECASE,
 )
 TEMPORAL_STOP_RE = re.compile(
-    r"(刚刚|刚才|最近|最新|近期|今天|今日|昨天|本周|这周|做了什么|干了什么|改了什么|写了什么|"
-    r"有什么|有哪些|进展|动态|工作|项目|记忆|记录|更新|写入|recent|latest|work|today|what)",
+    r"做了什么|干了什么|改了什么|写了什么|有什么|有哪些|"
+    r"的?(?:进展|动态|工作|项目|记忆|记录|更新|写入)+(?=\s|$)|(?<![\w.-])(?:work|what)(?![\w-]|\.\w)",
     re.IGNORECASE,
 )
 
@@ -167,13 +169,72 @@ def bm25f_scores(docs, query_terms):
     return scores
 
 
+_ASCII_DIGITS = "0123456789"
+_ASCII_ALNUM = "abcdefghijklmnopqrstuvwxyz" + _ASCII_DIGITS
+_DECIMAL_VALUE = re.compile(r"(?<![a-z0-9.])[0-9]+\.[0-9]+(?![0-9]|\.[0-9])")
+
+
+def literal_query_position(term, field, start=0):
+    """Return the first valid offset at or after start in a casefolded field, or -1."""
+    if not term:
+        return -1
+    if len(term) == 2 and term[1] == "卡" and CARD_TERM_RE.fullmatch(term):
+        match = re.compile(rf"(?<![a-z0-9]){term[0]}\s*卡").search(field, start)
+        return match.start() if match else -1
+    pos = field.find(term, start)
+    if pos < 0 or (term[0] not in _ASCII_ALNUM and term[-1] not in _ASCII_ALNUM):
+        return pos
+
+    # Numeric components can touch units or version markers (64ms, v8.12.3),
+    # but a query must not select digits inside a longer number.
+    numeric = term[0] in _ASCII_DIGITS and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", term)
+    if numeric:
+        left = right = _ASCII_DIGITS
+    else:
+        # Separators and CJK characters mark boundaries. Retain word-start
+        # completion for longer English words, but keep short acronyms whole.
+        left = _ASCII_ALNUM if term[0] in _ASCII_ALNUM else ""
+        right = _ASCII_ALNUM if term[-1] in _ASCII_ALNUM else ""
+        if len(term) >= 4 and term.isascii() and term.isalpha():
+            right = ""
+    while pos >= 0:
+        end = pos + len(term)
+        if pos == 0 or field[pos - 1] not in left:
+            if end == len(field) or field[end] not in right:
+                return pos
+            # A shortened measurement can omit fractional digits. Do not
+            # extend version components such as v8.120 or 8.120.3.
+            if numeric and term.count(".") == 1 and _DECIMAL_VALUE.match(field, pos):
+                return pos
+        pos = field.find(term, pos + 1)
+    return -1
+
+
 def literal_query_match(term, field):
-    if CARD_TERM_RE.fullmatch(term):
-        return bool(re.search(rf"(?<![a-z0-9]){term[0]}\s*卡", field))
-    return term in field
+    return literal_query_position(term, field) >= 0
 
 
-def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf):
+# A transport or interface alone cannot identify a named service. Keep
+# single-term lookups and explicit protocol pairs searchable.
+_INTERFACE_TERMS = frozenset(("ssh", "http", "https", "mcp", "api", "sdk", "cli"))
+
+
+_GENERIC_OPERATIONS = frozenset(("更新", "安装", "配置", "日志", "桌面", "桌面更新"))
+
+
+def _missing_target(terms, matched):
+    """A transport, short number or generic operation cannot identify a named target."""
+    if len(terms) != 2 or not matched:
+        return False
+    if len(matched) == 1 and matched[0].isdigit() and len(matched[0]) <= 2:
+        return not all(t.isdigit() for t in terms)
+    if not all(t in _INTERFACE_TERMS or t in _GENERIC_OPERATIONS for t in matched):
+        return False
+    return any(t not in matched and t not in _INTERFACE_TERMS and t.isascii() and any(ch.isalpha() for ch in t)
+               for t in terms)
+
+
+def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf, *, task_query=True):
     """Score an entry against exact query terms and fallback CJK bigrams."""
     score = 0
     matched_terms = []
@@ -201,47 +262,57 @@ def score_fields(raw_terms, subtokens, name_cf, title_cf, desc_cf, body_cf):
         for term in matched_terms
     )
     if len(matched_terms) >= min_terms or anchored_identifier:
-        if len(raw_terms) == 2 and len(matched_terms) == 1 and not anchored_identifier:
-            # Preserve short partials, but prefer entries that also cover a
-            # fragment of the second term over incidental one-term matches.
-            if not any(CJK_RUN_RE.fullmatch(tok) and tok not in matched_terms[0]
-                       and any(tok in field for field in (name_cf, title_cf, desc_cf, body_cf))
-                       for tok in subtokens):
+        if len(matched_terms) < len(raw_terms):
+            if task_query and _missing_target(raw_terms, matched_terms):
+                return 0, []
+            # Retain a partial that covers part of the other Chinese concept.
+            if (len(raw_terms) == 2 and any(
+                    CJK_RUN_RE.fullmatch(tok) and tok not in matched_terms[0]
+                    and any(tok in field for field in (name_cf, title_cf, desc_cf, body_cf))
+                    for tok in subtokens)):
+                return score, matched_terms
+            if task_query:
+                # Discount weak title hits by coverage, retaining leads for follow-ups.
+                score = max(1, score * len(matched_terms) ** 2 // len(raw_terms) ** 2)
+            elif len(raw_terms) == 2 and not anchored_identifier:
+                # Keep the existing scale for the write-side similarity threshold.
                 score = max(1, score * 3 // 5)
         return score, matched_terms
-    if not subtokens:
+    if not subtokens or subtokens == raw_terms:
         return 0, []
 
     sub_hits = []
     sub_score = 0
     for tok in subtokens:
-        hit = False
-        if tok in name_cf or tok in title_cf:
-            sub_score += 3
-            hit = True
-        if tok in desc_cf:
-            sub_score += 2
-            hit = True
-        if tok in body_cf:
-            sub_score += 1
-            hit = True
-        if hit:
+        # Keep the cheap substring path for CJK bigrams only. ASCII subtokens
+        # must not reintroduce an embedded identifier rejected above.
+        if tok.isascii():
+            heading = literal_query_match(tok, name_cf) or literal_query_match(tok, title_cf)
+            description = literal_query_match(tok, desc_cf)
+            body = literal_query_match(tok, body_cf)
+        else:
+            heading = tok in name_cf or tok in title_cf
+            description = tok in desc_cf
+            body = tok in body_cf
+        if heading or description or body:
+            sub_score += 3 * heading + 2 * description + body
             sub_hits.append(tok)
 
     min_required = min_terms if len(subtokens) == 1 else max(min_terms, 2, (len(subtokens) + 1) // 2)
-    if len(sub_hits) >= min_required:
+    if len(sub_hits) >= min_required and not (task_query and _missing_target(raw_terms, sub_hits)):
         return sub_score, sub_hits
     return 0, []
 
 
-def relevance(raw_terms, subtokens, procedure_variants, name, title, description, body):
+def relevance(raw_terms, subtokens, procedure_variants, name, title, description, body, *, task_query=True):
     """Score one entry for a query; MCP search and the Web manager both use this.
 
     Returns ``(score, matched, matched_phrase)``. A score of 0 means no match.
     """
     title_cf = title.casefold()
     desc_cf = description.casefold()
-    score, matched = score_fields(raw_terms, subtokens, name.casefold(), title_cf, desc_cf, body.casefold())
+    score, matched = score_fields(raw_terms, subtokens, name.casefold(), title_cf, desc_cf, body.casefold(),
+                                  task_query=task_query)
     if score:
         return score, matched, ""
     # A complete variant in a title provides better evidence than
@@ -385,23 +456,48 @@ class QueryPlan:
     terms: list
     subtokens: list
     variants: tuple
+    updated_window: tuple = ()
+
+    def includes_update(self, epoch):
+        return not self.updated_window or self.updated_window[0] <= epoch < self.updated_window[1]
 
 
-def plan_query(query):
+def _updated_window(period, today):
+    """Half-open local calendar interval for modification time, independent of body dates."""
+    if period == "week":
+        start = today - timedelta(days=today.weekday())
+        end = start + timedelta(days=7)
+    else:
+        start = today - timedelta(days=1) if period == "yesterday" else today
+        end = start + timedelta(days=1)
+    # Resolve each midnight separately. Local days can be 23 or 25 hours.
+    return tuple(datetime.combine(day, datetime.min.time()).timestamp() for day in (start, end))
+
+
+def plan_query(query, *, today=None):
     """Strip recency cues once so the console and agent use identical term boundaries."""
     text = query.strip()
-    temporal = bool(TEMPORAL_CUE_RE.search(text))
+    cues = list(TEMPORAL_CUE_RE.finditer(text))
+    periods = {cue.lastgroup for cue in cues if cue.lastgroup}
+    # A comparison such as "昨天 今天 发布" is not a single calendar filter.
+    # Preserve its search terms instead of silently picking a date or listing everything.
+    temporal = bool(cues) and len(periods) <= 1
+    window = ()
     if temporal:
+        if periods:
+            window = _updated_window(next(iter(periods)), today or date.today())
+        text = TEMPORAL_CUE_RE.sub(" ", text).strip(" \t\n\r。！？?!.,，;；:：…").removeprefix("的")
         text = TEMPORAL_STOP_RE.sub(" ", text).strip()
     terms, subtokens = build_query_features(text)
-    return QueryPlan(temporal, temporal and not text, text, terms, subtokens, procedure_phrase_variants(text))
+    return QueryPlan(temporal, temporal and not text, text, terms, subtokens, procedure_phrase_variants(text), window)
 
 
 class SearchScorer:
     """One scoring policy for a visible corpus. Compute BM25F statistics only when requested."""
 
-    def __init__(self, plan, documents, ranker=None, *, selected=None):
+    def __init__(self, plan, documents, ranker=None, *, selected=None, task_query=True):
         self.plan = plan
+        self.task_query = task_query
         self.ranker = search_ranker(ranker)
         self.bm25 = []
         self.matches = None
@@ -417,7 +513,7 @@ class SearchScorer:
             visible = iter(selected) if selected is not None else None
             found = False
             for fields in documents:
-                match = relevance(plan.terms, plan.subtokens, plan.variants, *fields)
+                match = relevance(plan.terms, plan.subtokens, plan.variants, *fields, task_query=self.task_query)
                 self.matches.append(match)
                 if (visible is None or next(visible)) and match[0]:
                     found = True
@@ -440,7 +536,7 @@ class SearchScorer:
         """Return adjusted score, matched terms, phrase and unadjusted field score."""
         plan = self.plan
         base, matched, phrase = (self.matches[position] if self.matches is not None else
-                                 relevance(plan.terms, plan.subtokens, plan.variants, *fields))
+                                 relevance(plan.terms, plan.subtokens, plan.variants, *fields, task_query=self.task_query))
         if not base:
             return 0, matched, phrase, 0
         score = base

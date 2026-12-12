@@ -122,14 +122,16 @@ def _citations(body, topics, rows):
 
 def top_hit_citations(library, topics, rows, q):
     """Compatibility helper for callers that already have a list of ranked rows."""
-    _, _, raw_terms, subtokens, variants = query_plan(q)
-    if not raw_terms or not rows or rows[0][1] != "index":
+    plan = engine.plan_query(q)
+    if not plan.terms or not rows or rows[0][1] != "index":
         return []
     top = rows[0][2]
     name, description, body = topic_search_fields(library, top)
-    _, matched, _ = engine.relevance(raw_terms, subtokens, variants, name, top.title, description, body)
-    if engine.match_strength(raw_terms, matched) == "fuzzy":
+    _, matched, _ = engine.relevance(plan.terms, plan.subtokens, plan.variants, name, top.title, description, body)
+    if engine.match_strength(plan.terms, matched) == "fuzzy":
         return []
+    if plan.updated_window:
+        topics = {path: t for path, t in topics.items() if plan.includes_update(t.updated_epoch)}
     return _citations(body, topics, rows)
 
 
@@ -161,7 +163,7 @@ class MemoryResults:
         self.total = self.recent = self.expired = self.notes = self.archived = 0
         now = now or datetime.now().astimezone()
         cutoff = now.timestamp() - 7 * 86400
-        plan = engine.plan_query(filters.q)
+        plan = engine.plan_query(filters.q, today=now.date())
         self.terms = tuple(plan.terms)
         strong_hits = set()
         self.matched_via = {}
@@ -190,6 +192,22 @@ class MemoryResults:
                          and filters.source in ("", "all", kind))
             return archived, recent, expired, in_layer, in_window, in_source
 
+        def count(kind, archived, recent, expired):
+            # The summary cards describe the library, including out-of-window rows.
+            self.total += not archived
+            self.notes += kind == "user" and not archived
+            self.archived += archived
+            self.recent += recent
+            self.expired += expired
+
+        if plan.updated_window:
+            # Filter before fallback, corpus scoring and citation expansion, as in the engine.
+            for kind, item in candidates():
+                if not plan.includes_update(item.updated_epoch):
+                    count(kind, *dimensions(kind, item)[:3])
+            topics = {path: t for path, t in topics.items() if plan.includes_update(t.updated_epoch)}
+            entries = [e for e in entries if plan.includes_update(e.updated_epoch)]
+
         scorer = engine.SearchScorer(
             plan, (fields(k, item) for k, item in candidates()),
             selected=(all(dimensions(k, item)[3:]) for k, item in candidates()),
@@ -197,12 +215,7 @@ class MemoryResults:
 
         def add(pos, kind, item):
             archived, recent, expired, in_layer, in_window, in_source = dimensions(kind, item)
-            # The summary cards describe the library, even with a source or layer selected.
-            self.total += not archived
-            self.notes += kind == "user" and not archived
-            self.archived += archived
-            self.recent += recent
-            self.expired += expired
+            count(kind, archived, recent, expired)
 
             if plan.pure_temporal and not filters.layer and item.layer == "L4":
                 return

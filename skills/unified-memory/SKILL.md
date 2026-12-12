@@ -9,7 +9,7 @@ description: 使用或维护统一记忆的 L0–L4 记忆库；是否自动启�
 
 个人新记忆默认 `scope="local"`，本机经验与通用结论分篇。确认跨环境适用时才明确选择 `scope="global"`。团队库写入及修改通用正文（含追加和更新小节）须显式传 global。变更范围须核对整篇并提供版本。遇到其他环境同名条目时另存，不覆盖。
 
-独立的绘图、翻译、改写等请求可直接处理。任务依赖记忆时，检索少量具体主题词。遇到专项流程、部署运维或外部工具接入且本客户端尚未安装对应技能时，用 `memory_skills(action="search", query="<关键词>", only_uninstalled=true)` 查统一记忆技能库；命中后先简要说明用途并询问用户是否安装或仅本次临时加载——仅本次临时加载调用 `memory_skills(action="read", slug="<slug>")`，永久安装则在获同意后调用 `memory_skills(action="install", slug="<slug>", confirm=true)`（切勿未经确认静默安装）。
+独立的绘图、翻译、改写等请求可直接处理。无需历史的一次性查询可跳过记忆搜索。初查优先用 2–4 个主题词（对象、动作、必要版本），精确专名可单独搜。弱命中先核对对象与证据，缺事实就说明缺口。仅在同一任务、库、环境和版本仍有效时复用已读内容，写后核实、规则检查或有变化时重新读取。遇到专项流程、部署运维或外部工具接入且本客户端尚未安装对应技能时，用 `memory_skills(action="search", query="<关键词>", only_uninstalled=true)` 查统一记忆技能库；命中后先简要说明用途并询问用户是否安装或仅本次临时加载——仅本次临时加载调用 `memory_skills(action="read", slug="<slug>")`，永久安装则在获同意后调用 `memory_skills(action="install", slug="<slug>", confirm=true)`（切勿未经确认静默安装）。
 
 先用 `memory_search` 查相关主题；工具支持时，初查用 `compact=true`，按返回的 `ref` 用 `memory_read`（单篇用 `path`，多篇用 `paths` 一次批量读）核对原文；浏览目录用 `memory_list(compact=true, limit=25)` 控制上下文占用。问题涉及多个事实时，`see_also` 只是待读线索；若只找到一部分，用缺失主题的关键词另搜（可先取 3 条），不要拿一条命中回答整题。长条目先 `outline=true` 看小节、再 `section=` 读需要的那节。
 

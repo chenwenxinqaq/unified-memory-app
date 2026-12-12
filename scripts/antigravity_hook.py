@@ -362,7 +362,7 @@ def _recall_refs(hits):
         if not ref or hit.get("suggestion") or hit.get("match") not in {"full", "partial", "recent"}:
             continue
         # Never inject archived or expired references, even if returned by a server.
-        if hit.get("expired") or hit.get("status") == "archived" or hit.get("layer") == "L4":
+        if hit.get("expired") or hit.get("stale") or hit.get("status") == "archived" or hit.get("layer") == "L4":
             continue
         if ref.split(":", 1)[-1].startswith("archive/"):
             continue
@@ -377,6 +377,7 @@ def _recall_refs(hits):
             "ref": ref,
             "title": " ".join(hit.get("title", "").split())[:100],
             "trust": hit.get("trust", "unknown"),
+            "match": hit["match"],
             **({"layer": hit["layer"]} if hit.get("layer") in ("L0", "L1", "L2", "L3") else {}),
             **({"scope": "local"} if "environment_id" in hit else {}),
         })
