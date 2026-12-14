@@ -293,6 +293,18 @@ class GeminiHookTests(unittest.TestCase):
         )
         self.assertEqual(result["decision"], "deny")
 
+    def test_trigger_keyword_suppressed_by_project_install(self):
+        source = self.library / "skills/photos"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\ntrigger_keywords: [bcecmd, 云存储]\n---\n")
+        self.before = self.library_snapshot()
+        payload = {"session_id": "before", "prompt": "使用 bcecmd 上传", "cwd": str(self.home)}
+        self.assertIn("photos", str(self.hook("BeforeAgent", payload)))
+        dest = self.home / ".agents/skills/photos"
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(source)
+        self.assertEqual(self.hook("BeforeAgent", dict(payload, session_id="after")), {})
+
     def test_short_turn_disabled_nudges_and_subagents_stay_quiet(self):
         self.start_turn()
         self.assertEqual(self.hook("AfterAgent", {"session_id": "session"}), {})

@@ -401,7 +401,7 @@ def section_outline(sections):
 
 
 def _bounded_outline(text, body, heading, sections):
-    """Keep section names usable as exact read addresses, even when some don't fit."""
+    """Return a contiguous prefix of whole, directly addressable section titles."""
     if not sections:
         truncated = len(text) > OUTLINE_PREVIEW_CHARS
         return {
@@ -419,13 +419,19 @@ def _bounded_outline(text, body, heading, sections):
     for section in sections:
         size = len(section["title"])
         if size > remaining:
-            continue
+            break
         selected.append(section)
         remaining -= size
         if len(selected) == OUTLINE_MAX_SECTIONS or not remaining:
             break
     truncated = len(selected) < len(sections) or len(heading) > OUTLINE_PREVIEW_CHARS
-    notice = "Outline truncated." if truncated else "Outline only."
+    notice = "Outline only."
+    if len(selected) < len(sections):
+        notice = f"Showing the first {len(selected)} of {len(sections)} sections." if selected else (
+            f"The first title exceeds the outline budget. All {len(sections)} sections are omitted."
+        )
+    elif truncated:
+        notice = "Intro truncated. All sections shown."
     return {
         "partial": True,
         "content": heading[:OUTLINE_PREVIEW_CHARS],

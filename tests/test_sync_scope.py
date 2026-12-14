@@ -82,6 +82,22 @@ class ScopeSyncTests(unittest.TestCase):
         self.assertEqual({file: file.read_bytes() for file in self.a.rglob("*.md")}, files)
         self.assertFalse((self.a / ".git/MERGE_HEAD").exists())
 
+    def test_skill_overrides_remain_local_across_real_clones(self):
+        import skills_hub
+
+        self.write(self.a, "skills/custom/SKILL.md", "local helper")
+        skills_hub.set_enabled(self.a / "skills", ["custom"], False, "codex")
+        self.write(self.a, "methods/new.md", document("new"))
+        self.assertEqual(sync_git.sync(self.a, browser_login=False)["status"], "ok")
+        sync_git.pull(self.b)
+        self.assertTrue((self.b / "methods/new.md").exists())
+        self.assertFalse((self.b / "skills/custom/SKILL.md").exists())
+        self.assertEqual(skills_hub.disabled_skills(self.b / "skills", "codex"), set())
+        self.assertEqual(skills_hub.disabled_skills(self.a / "skills", "claude"), set())
+        self.assertEqual(skills_hub.disabled_skills(self.a / "skills", "codex"), {"custom"})
+        with patch.dict(os.environ, UNIFIED_MEMORY_STATE_DIR=str(self.b.parent / "other-state")):
+            self.assertEqual(skills_hub.disabled_skills(self.a / "skills", "codex"), set())
+
     def test_nonoverlapping_header_and_body_would_merge_cleanly(self):
         self.write(self.a, "methods/topic.md", document("base", "A"))
         self.commit(self.a)

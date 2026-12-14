@@ -93,7 +93,7 @@ class ReadSectionTests(unittest.TestCase):
         self.assertEqual(last["section"], last_title)
         self.assertIn(f"内容{count - 1}。", last["content"])
 
-    def test_oversized_heading_does_not_hide_later_short_titles(self):
+    def test_oversized_first_heading_reports_omission_without_skipping_ahead(self):
         path = "methods/wide.md"
         body = f"# {LONG}\n## {LONG}\n正文。\n## 验证\n可读。\n"
         (self.store.root / path).write_text(body, encoding="utf-8")
@@ -101,8 +101,30 @@ class ReadSectionTests(unittest.TestCase):
         self.assertTrue(outline["outline_truncated"])
         self.assertLessEqual(len(outline["content"]), mcp_server.OUTLINE_PREVIEW_CHARS)
         self.assertEqual(outline["section_count"], 2)
-        self.assertEqual([s["section"] for s in outline["sections"]], ["验证"])
+        self.assertEqual(outline["sections"], [])
+        self.assertIn("All 2 sections are omitted", outline["notice"])
+        self.assertEqual(self.store.read_entry(path)["content"], body)
         self.assertIn("可读", self.store.read_entry(path, section="验证")["content"])
+
+    def test_outline_stops_at_first_title_that_does_not_fit(self):
+        path = "methods/prefix.md"
+        title = "文" * (mcp_server.OUTLINE_TITLE_CHARS - 2)
+        body = f"# 清单\n## {title}\n内容\n## 放不下\n细节\n## 短\n仍可读\n"
+        (self.store.root / path).write_text(body, encoding="utf-8")
+        outline = self.store.read_entry(path, outline=True)
+        self.assertEqual(outline["section_count"], 3)
+        self.assertTrue(outline["outline_truncated"])
+        self.assertEqual([s["section"] for s in outline["sections"]], [title])
+        self.assertIn("first 1 of 3", outline["notice"])
+        self.assertIn("仍可读", self.store.read_entry(path, section="短")["content"])
+
+    def test_exact_title_budget_includes_the_last_section(self):
+        path = "methods/budget.md"
+        title = "文" * (mcp_server.OUTLINE_TITLE_CHARS - 2)
+        (self.store.root / path).write_text(f"# 清单\n## {title}\n内容\n## 验证\n细节\n", encoding="utf-8")
+        outline = self.store.read_entry(path, outline=True)
+        self.assertFalse(outline["outline_truncated"])
+        self.assertEqual([s["section"] for s in outline["sections"]], [title, "验证"])
 
     def test_section_read_returns_only_that_section(self):
         res = self.store.read_entry("methods/guide.md", section="验证")

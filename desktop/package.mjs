@@ -47,7 +47,7 @@ try {
   }
   const icon = path.join(temp,'Memory.icns');
   execFileSync('iconutil',['-c','icns',icons,'-o',icon]);
-  const extraResource = [framework, path.join(here,'umem-python')];
+  const extraResource = [framework, path.join(here,'umem-python'), path.join(here,'sync_cli.py')];
   const runtime = process.env.UMEM_PYTHON_DIST || unpackPython(temp);
   const [build] = await packager({dir:appDir, out, name:productName, appVersion:version,
     platform:'darwin', arch:process.arch, icon, appBundleId:'local.unifiedmemory.desktop',

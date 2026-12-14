@@ -62,25 +62,48 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.41': '桌面更新可同步已安装的独立 CLI。长文目录按原顺序展示。',
   '0.1.40': '减少搜索误匹配，围绕命中内容展示片段，限制长文大纲返回量。',
   '0.1.38': '新增分层工作台，可在「待我关注」中审批和合并记忆。',
   '0.1.39': '恢复旧版读写趋势，改进记忆预览、手机操作栏和整理日报。',
 };
 
-function postUpgradeNotice(current, previous, phase) {
+// Only run the helper shipped beside the verified framework. The CLI does
+// not need a second network request, nor should it chase a newer "latest".
+async function syncStandaloneCli(resources, version, run = execFileAsync) {
+  const { stdout } = await run(path.join(resources, 'umem-python'),
+    ['-I', '-B', path.join(resources, 'sync_cli.py'), version],
+    { cwd: resources, timeout: 30000, maxBuffer: 16384 });
+  const result = JSON.parse(stdout);
+  if (!['absent', 'current', 'newer', 'updated', 'protected'].includes(result?.status) ||
+      (['current', 'updated'].includes(result.status) && result.version !== version) ||
+      (result.status === 'newer' && !isNewerVersion(result.version, version))) {
+    throw new Error('独立 CLI 版本未核实');
+  }
+  return result.status;
+}
+
+function postUpgradeNotice(current, previous, phase, cli = 'absent') {
   const from = normalizeVersion(previous);
   const to = normalizeVersion(current);
   const upgrading = isNewerVersion(to, from);
   const version = from && from !== to ? `v${from} → v${to}` : `v${to}`;
   const label = from && !upgrading ? '当前版本' : '更新完成';
-  const failed = phase === 'error';
+  const issue = cli === 'protected' || cli === 'error';
+  const failed = phase === 'error' || issue;
+  const cliText = {
+    updated: '独立 CLI 已同步。', current: '独立 CLI 已是同版。',
+    newer: '保留了较新的独立 CLI。', protected: '独立 CLI 含本地改动或无法确认来源，已保留。请先核对安装目录。',
+    error: '独立 CLI 未核实，请运行 umem version 检查。',
+  }[cli] || '';
+  const detail = phase === 'checking' ? '正在核对启动器和客户端接入配置…'
+    : phase === 'error' ? '部分接入配置尚未核实。请在「客户端接入」中检查，或运行 umem doctor。'
+    : '已核对启动器和接入配置。请重启 AI 客户端或重连 MCP。';
   return {
     kind: failed ? 'error' : 'success',
-    message: `${label} · ${version}`,
+    message: issue ? `桌面已更新 · ${version} · CLI 待核对` : `${label} · ${version}`,
     highlight: highlights[to] || '',
-    detail: phase === 'checking' ? '正在核对启动器和客户端接入配置…'
-      : failed ? '部分接入配置尚未核实。请在「客户端接入」中检查，或运行 umem doctor。'
-      : '已核对启动器和接入配置。请重启 AI 客户端或重连 MCP。',
+    detail: cliText + detail,
   };
 }
 
@@ -1157,6 +1180,7 @@ module.exports = {
   readJsonSafe,
   resolveAppBundlePath,
   stageMacApp,
+  syncStandaloneCli,
   versionParts,
   writeJsonAtomic,
 };

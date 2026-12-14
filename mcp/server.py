@@ -178,18 +178,18 @@ TOOLS = [
     {
         "name": "memory_skills",
         "description": (
-            "Search, list, preview, or safely install reusable skills stored in Unified Memory's skill hub "
+            "Search, list, preview, install, update managed copies, or uninstall reusable skills stored in Unified Memory's skill hub "
             "(personal and mounted shared libraries). Use action='search' with only_uninstalled=true during specialized "
             "tasks to check if a helpful skill is available but not yet installed in this client. "
             "When a matching uninstalled skill is found, explain its purpose and ask the user before installing; "
-            "only pass confirm=true to action='install' after the user explicitly confirms."
+            "only pass confirm=true after explicit consent. Shared installs/updates and overwrites require separate interactive CLI approval."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["search", "list", "read", "install"],
+                    "enum": ["search", "list", "read", "install", "update", "uninstall"],
                     "default": "search",
                     "description": "Operation to perform on the Unified Memory skill hub.",
                 },
@@ -197,7 +197,7 @@ TOOLS = [
                 "slug": {"type": "string", "default": "", "description": "Skill folder slug (required for action='read' and action='install')."},
                 "library": {"type": "string", "default": "*", "description": "Target library id ('*' for personal + mounted shared libraries, 'personal', or a shared mount id)."},
                 "only_uninstalled": {"type": "boolean", "default": False, "description": "Return only skills not yet installed in the active client/workspace."},
-                "include_disabled": {"type": "boolean", "default": True, "description": "Include skills currently listed in skills/disabled.json."},
+                "include_disabled": {"type": "boolean", "default": True, "description": "Include skills disabled locally for this client."},
                 "limit": {"type": "integer", "default": 5, "description": "Maximum number of skills to return for search/list."},
                 "min_confidence": {
                     "type": "string",
@@ -205,12 +205,12 @@ TOOLS = [
                     "default": "any",
                     "description": "Confidence threshold for action='search' ('high' suppresses weak matches for automatic prompt recommendations).",
                 },
-                "client": {"type": "string", "default": "", "description": "Optional client id override (claude/codex/cursor/antigravity/gemini/deepseek); defaults to current MCP client."},
-                "scope": {"type": "string", "enum": ["client", "workspace"], "default": "client", "description": "Install target scope when action='install'."},
+                "client": {"type": "string", "default": "", "description": "Optional inspection client. Mutations are restricted to this MCP session client."},
+                "scope": {"type": "string", "enum": ["client", "workspace"], "default": "client", "description": "Target for install, update and uninstall."},
                 "workspace": {"type": "string", "default": "", "description": "Optional workspace root path (checked for .agents/skills and required when scope='workspace')."},
-                "mode": {"type": "string", "enum": ["auto", "symlink", "copy"], "default": "auto", "description": "Install method ('auto' uses copy for Antigravity and symlink elsewhere)."},
+                "mode": {"type": "string", "enum": ["auto", "symlink", "copy"], "default": "auto", "description": "Default symlink with copy fallback. Use copy for a frozen snapshot."},
                 "confirm": {"type": "boolean", "default": False, "description": "Must only be set to true after the user explicitly confirms installing this skill; false returns a read-only dry-run plan."},
-                "enable_in_hub": {"type": "boolean", "default": True, "description": "When installing a disabled personal-hub skill with confirm=true, also remove it from skills/disabled.json."},
+                "enable_in_hub": {"type": "boolean", "default": True, "description": "When installing a disabled personal-hub skill with confirm=true, enable it locally for this client."},
                 "overwrite": {"type": "boolean", "default": False, "description": "Replace an existing standalone skill directory at the destination (default false refuses to clobber)."},
             },
         },
@@ -424,7 +424,8 @@ def _handle_tool_call(store, name, args):
             else [{"id": "personal", "path": str(store.root), "trust": "personal", "available": True}]
         )
         action = str(args.get("action") or "search").strip().lower()
-        target_client = str(args.get("client") or "").strip() or CLIENT_NAME
+        session_client = getattr(store, "_connection_client", CLIENT_NAME)
+        target_client = str(args.get("client") or "").strip() or session_client
         workspace = str(args.get("workspace") or "").strip()
         if action == "search":
             data = skills_hub.search_skills(
@@ -459,19 +460,23 @@ def _handle_tool_call(store, name, args):
                 home=AUDIT_HOME,
                 workspace=workspace,
             )
-        elif action == "install":
-            data = skills_hub.install_skill(
+        elif action in {"install", "update", "uninstall"}:
+            active = skills_hub.normalize_client_id(session_client)
+            if not active or skills_hub.normalize_client_id(target_client) != active:
+                raise ValueError("Skill writes require the current MCP client. Use the local CLI for other clients.")
+            data = skills_hub.change_skill(
                 libs,
                 args.get("slug", ""),
                 library=args.get("library", ""),
                 client=target_client,
+                action=action,
                 scope=args.get("scope", "client"),
                 home=AUDIT_HOME,
                 workspace=workspace,
                 mode=args.get("mode", "auto"),
-                confirm=bool(args.get("confirm", False)),
+                confirm=args.get("confirm") is True,
                 enable_in_hub=bool(args.get("enable_in_hub", True)),
-                overwrite=bool(args.get("overwrite", False)),
+                overwrite=args.get("overwrite") is True,
             )
         else:
             raise ValueError(f"Unsupported skills action: {action}")
@@ -495,7 +500,12 @@ def process_one_message(store, msg):
     try:
         if method == "initialize":
             global CLIENT_NAME
-            CLIENT_NAME = audit_log.normalize_client(CONFIGURED_CLIENT or (params.get("clientInfo") or {}).get("name", ""))
+            # Pin the client just like the environment. A second initialize
+            # on the same connection must not redirect an install.
+            if not hasattr(store, "_connection_client"):
+                reported = (params.get("clientInfo") or {}).get("name", "")
+                store._connection_client = audit_log.normalize_client(CONFIGURED_CLIENT or reported)
+            CLIENT_NAME = store._connection_client
             if isinstance(store, WorkspaceStore):
                 store.set_audit_client(CLIENT_NAME)
             elif isinstance(store, MemoryStore):

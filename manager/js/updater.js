@@ -274,7 +274,7 @@
         mountBanner({
           variant: "is-success",
           title: `Unified Memory ${state.latestVersion} 已校验就绪`,
-          detail: "重启后将自动替换当前应用并刷新客户端启动器；异常时自动回滚，记忆库不受影响。",
+          detail: "重启后更新桌面应用、已安装的官方独立 CLI 和客户端启动器。记忆库不受影响。",
           actions: [
             makeBtn("立即重启并安装", "btn btn-primary btn-compact", () => {
               desktopApi.installUpdate().then(renderUpdateUi).catch(() => {});

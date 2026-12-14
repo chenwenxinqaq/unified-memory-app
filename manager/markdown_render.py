@@ -85,9 +85,9 @@ def _resolve_internal_md_url(ref_text, base_rel_dir, root, topics, link_params):
                 sub_doc = "/".join(parts[1:])
                 owner = link_params.get("skill", "")
                 if owner:
-                    import memoryctl
+                    import skills_hub
 
-                    resources = memoryctl.resource_catalog(root / "skills").get(owner, [])
+                    resources = skills_hub.resource_catalog(root / "skills").get(owner, [])
                     if sk_folder in resources:
                         sub_doc = "../" + "/".join(parts)
                         sk_folder = owner

@@ -584,3 +584,79 @@ test('the running app version takes precedence over stale installer receipts', (
   assert.match(rollback.notice.message, /回滚/);
   assert.equal(startup('0.1.38', '', undefined).notice, undefined);
 });
+
+test('post-update CLI uses only the installed helper and validates its receipt', async () => {
+  const run = async (program, argv, options) => {
+    assert.equal(program, '/bundle/umem-python');
+    assert.deepEqual(argv, ['-I', '-B', '/bundle/sync_cli.py', '0.1.41']);
+    assert.equal(options.cwd, '/bundle');
+    return { stdout: JSON.stringify({status: 'updated', version: '0.1.41'}) };
+  };
+  assert.equal(await updater.syncStandaloneCli('/bundle', '0.1.41', run), 'updated');
+  for (const payload of [{status:'updated'}, {status:'current', version:'0.1.40'},
+                         {status:'newer', version:'0.1.39'}, {status:'unknown'}]) {
+    await assert.rejects(updater.syncStandaloneCli('/bundle', '0.1.41',
+      async () => ({stdout:JSON.stringify(payload)})), /版本未核实/);
+  }
+  const notice = (cli, phase='verified') => updater.postUpgradeNotice('0.1.41', '0.1.40', phase, cli);
+  assert.match(notice('updated').detail, /CLI 已同步/);
+  assert.match(notice('newer').detail, /较新/);
+  assert.doesNotMatch(notice('absent').detail, /CLI/);
+  assert.equal(notice('protected').kind, 'error');
+  assert.match(notice('protected').detail, /保留/);
+  assert.match(notice('error').message, /CLI 待核对/);
+  assert.equal(notice('error', 'checking').kind, 'error');
+  assert.equal(notice('updated', 'error').kind, 'error');
+});
+
+test('startup syncs once on upgrade, retains the receipt until done and never follows a rollback', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'unimem-cli-sync-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const current = '0.1.41';
+  const prefs = path.join(base, 'prefs.json');
+  const receipt = path.join(base, 'update-result.json');
+  const app = { isPackaged:true, getVersion:()=>current, getPath:()=>base, setName(){},
+    requestSingleInstanceLock:()=>false, quit(){} };
+  const notices = [];
+  let calls = 0;
+  let fail = false;
+  const desktop = vm.createContext({
+    __dirname, process:{ platform:'darwin', resourcesPath:'/installed/resources' },
+    ctrl:{ setNotice:n=>notices.push(n) },
+    require(name) {
+      if (name === 'electron') return {app};
+      if (name === './updater.cjs') return {...updater, syncStandaloneCli:async (root, target) => {
+        calls++;
+        assert.equal(root, '/installed/resources');
+        assert.equal(target, current);
+        if (fail) throw new Error('failed probe');
+        assert.equal(fs.existsSync(receipt), true);
+        return 'updated';
+      }};
+      return require(name);
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
+  vm.runInContext('updater = ctrl', desktop);
+  await desktop.handlePostUpdateStartup();
+  assert.equal(calls, 0, 'first launch is not an upgrade');
+  fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.40'}));
+  fs.writeFileSync(receipt, JSON.stringify({status:'updated',from:'0.1.40',to:current}));
+  await desktop.handlePostUpdateStartup();
+  assert.equal(calls, 1);
+  assert.match(notices.at(-1).detail, /CLI 已同步/);
+  assert.equal(fs.existsSync(receipt), false);
+  await desktop.handlePostUpdateStartup();
+  assert.equal(calls, 1);
+  fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.42'}));
+  await desktop.handlePostUpdateStartup();
+  fs.writeFileSync(receipt, JSON.stringify({status:'rolled_back',from:current}));
+  await desktop.handlePostUpdateStartup();
+  assert.equal(calls, 1);
+  fail = true;
+  fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.39'}));
+  assert.equal(typeof await desktop.handlePostUpdateStartup(), 'function');
+  assert.equal(calls, 2, 'manual app replacement also syncs the CLI');
+  assert.equal(notices.at(-1).kind, 'error');
+  assert.match(notices.at(-1).detail, /umem version/);
+});

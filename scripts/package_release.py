@@ -1,6 +1,7 @@
 """Build a source distribution using an explicit list of public framework files."""
 
 import argparse
+from io import BytesIO
 from hashlib import sha256
 import tarfile
 from pathlib import Path
@@ -26,6 +27,7 @@ PUBLIC_FILES = (
     "desktop/package.json",
     "desktop/package-lock.json",
     "desktop/package.mjs",
+    "desktop/sync_cli.py",
     "desktop/runtime.mjs",
     "desktop/umem-python",
     "manager/desktop.html",
@@ -115,6 +117,7 @@ PUBLIC_FILES = (
     "templates/library.md",
     "templates/project.md",
     "tests/test_public_framework.py",
+    "tests/test_desktop_cli.py",
 )
 
 # Development tools travel with the source archive, outside the installed runtime.
@@ -147,6 +150,11 @@ BENCHMARK_FILES = (
     "tests/test_layer_retrieval.py",
     "tests/test_environment_navigation.py",
     "tests/test_environment_hooks.py",
+    "tests/test_skills_hub.py",
+    "tests/test_skill_navigation.py",
+    "tests/test_gemini_hooks.py",
+    "tests/test_sync_scope.py",
+    "tests/test_sync_security.py",
     "tests/test_workbench.py",
     "tests/test_workspace_signals.py",
     "tests/test_memory_column.py",
@@ -169,6 +177,24 @@ BENCHMARK_FILES = (
 )
 
 
+# Both delivery paths use this exact subset of the desktop framework.
+CLI_FILES = tuple(name for name in PUBLIC_FILES
+                  if not name.startswith(("desktop/", "tests/"))
+                  and name not in {".gitignore", "scripts/package_release.py"})
+CLI_STAMP = ".unimem-cli.sha256"
+
+
+def cli_fingerprint(root, names=CLI_FILES):
+    """Fingerprint contents and relative names, independent of tar timestamps."""
+    digest = sha256()
+    for name in sorted(names):
+        file = root / name
+        if file.resolve() != file or not file.is_file():
+            raise ValueError(f"Expected a regular source file: {name}")
+        digest.update(name.encode("utf-8") + b"\0" + sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", action="store_true", help="Build a CLI distribution without Electron.")
@@ -181,13 +207,12 @@ def main():
             staged = Path(temp.name)
         try:
             with tarfile.open(staged, "w:gz") as archive:
-                for name in PUBLIC_FILES:
-                    if name.startswith(("desktop/", "tests/")) or name in {".gitignore", "scripts/package_release.py"}:
-                        continue
-                    source = FRAMEWORK_ROOT / name
-                    if source.resolve() != source or not source.is_file():
-                        raise ValueError(f"Expected a regular source file: {name}")
-                    archive.add(source, arcname="unified-memory-cli/" + name, recursive=False)
+                stamp = (cli_fingerprint(FRAMEWORK_ROOT) + "\n").encode("ascii")
+                for name in CLI_FILES:
+                    archive.add(FRAMEWORK_ROOT / name, arcname="unified-memory-cli/" + name, recursive=False)
+                info = tarfile.TarInfo("unified-memory-cli/" + CLI_STAMP)
+                info.size = len(stamp)
+                archive.addfile(info, BytesIO(stamp))
             staged.replace(output)
             output.chmod(0o644)
             digest = sha256(output.read_bytes()).hexdigest()

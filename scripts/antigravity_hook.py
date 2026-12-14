@@ -428,32 +428,22 @@ def call_mcp_tool(launcher, memory_root, tool_name, arguments, *, default=None):
     return default if default is not None else []
 
 
-def has_hub_skills(memory_root):
-    """Fast local check so casual turns incur zero subprocess cost when no hub skills exist."""
-    roots = [Path(memory_root).expanduser()]
-    configured = os.environ.get("UNIFIED_MEMORY_CONFIG_DIR")
-    cfg_dir = Path(configured).expanduser() if configured else Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")).expanduser() / "unified-memory"
-    mounts_file = cfg_dir / "mounts.json"
-    if mounts_file.is_file():
-        try:
-            data = json.loads(mounts_file.read_text(encoding="utf-8"))
-            for item in data.get("libraries") or []:
-                if isinstance(item, dict) and item.get("enabled", True) and item.get("path"):
-                    roots.append(Path(item["path"]).expanduser())
-        except (OSError, ValueError, TypeError):
-            pass
-    for root in roots:
-        skills_dir = root / "skills"
-        if not skills_dir.is_dir():
-            continue
-        try:
-            for entry in skills_dir.iterdir():
-                if not entry.name.startswith(".") and entry.name != "unified-memory" and entry.is_dir():
-                    if (entry / "SKILL.md").is_file():
-                        return True
-        except OSError:
-            continue
-    return False
+def has_hub_skills(memory_root, workspace=""):
+    """Avoid a cold MCP process when all enabled skills are already present."""
+    try:
+        import skills_hub
+        return skills_hub.has_uninstalled_skills(memory_root, "antigravity", workspace)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return False
+
+
+def _workspace(payload):
+    for key in ("workspace", "workspaceRoot", "workspacePath", "cwd", "workspaceRoots", "workspace_roots"):
+        raw = payload.get(key)
+        for path in raw if isinstance(raw, list) else [raw]:
+            if isinstance(path, str) and Path(path).is_absolute():
+                return path
+    return ""
 
 
 def claim_suggested_skills(payload, slugs):
@@ -545,11 +535,14 @@ def handle(payload, launcher, memory_root):
                     + json.dumps(refs, ensure_ascii=False)
                 )
 
-    if len(user_query) >= 6 and has_hub_skills(effective_root) and claim_turn(payload, prompt, "skill-recall", step=step):
+    workspace = _workspace(payload)
+    if len(user_query) >= 6 and has_hub_skills(effective_root, workspace) and claim_turn(payload, prompt, "skill-recall", step=step):
         skill_hits = call_mcp_tool(launcher, effective_root, "memory_skills", {
             "action": "search",
             "query": user_query[:400],
             "library": "*",
+            "workspace": workspace,
+            "include_disabled": False,
             "only_uninstalled": True,
             "min_confidence": "high",
             "limit": 2,

@@ -205,6 +205,23 @@ class SyncSecurityTests(unittest.TestCase):
             self.assertNotIn("credential.txt", tracked)
             self.assertNotIn("methods/link.md", tracked)
 
+    def test_staged_skill_and_local_manifest_stay_out_of_auto_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sync_git.ensure_repo(root)
+            excluded = ["skills/external/SKILL.md", "skills/external/run.sh", "skills/disabled.json",
+                        "skills/resources.json", ".state/skill-installs.json"]
+            for name in [*excluded, "skills/unified-memory/SKILL.md"]:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("test")
+            subprocess.run(["git", "add", "-f", "--", *excluded], cwd=root, check=True)
+            sync_git.auto_commit(root, "only seed")
+            tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True).splitlines()
+            self.assertIn("skills/unified-memory/SKILL.md", tracked)
+            self.assertTrue(set(excluded).isdisjoint(tracked))
+            self.assertTrue(all((root / name).is_file() for name in excluded))
+
     def test_ensure_repo_serializes_repository_metadata_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

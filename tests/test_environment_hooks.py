@@ -161,6 +161,35 @@ class EnvironmentHookTests(unittest.TestCase):
         self.assertNotIn("private", str(refs))
         self.assertNotIn("invalid", str(refs))
 
+    def test_antigravity_prunes_installed_paths_and_passes_workspace(self):
+        source = self.root / "skills/sample"
+        source.mkdir(parents=True)
+        (source / "SKILL.md").write_text("demo")
+        project = self.home / "work"
+        dest = project / ".agents/skills/sample"
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(source)
+        payload = dict(hookEventName="PreInvocation", lastUserInput="sample report", invocationNum=0,
+                       conversationId="test", workspaceRoots=[str(project)])
+        with mock.patch.object(antigravity_hook.subprocess, "run") as run:
+            self.assertEqual(antigravity_hook.handle(payload, "launcher", self.root), {})
+            run.assert_not_called()
+        dest.unlink()
+        with mock.patch.object(antigravity_hook, "call_mcp_tool", return_value=[]) as call:
+            antigravity_hook.handle(payload, "launcher", self.root)
+            self.assertEqual(call.call_args.args[3]["workspace"], str(project))
+        dest = self.home / ".gemini/config/plugins/unified-memory/skills/sample"
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(source)
+        self.assertFalse(antigravity_hook.has_hub_skills(self.root))
+        team = self.home / "team"
+        (team / "skills/sample").mkdir(parents=True)
+        (team / "skills/sample/SKILL.md").write_text("team")
+        cfg = self.home / "config/mounts.json"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text(json.dumps({"version": 2, "mounts": [{"id": "team", "path": str(team)}]}))
+        self.assertTrue(antigravity_hook.has_hub_skills(self.root))
+
     def test_standalone_plugin_reads_the_same_local_id_without_generating_it(self):
         os.environ.pop("UNIFIED_MEMORY_ENV_ID")
         os.environ["XDG_STATE_HOME"] = str(self.home / "xdg")

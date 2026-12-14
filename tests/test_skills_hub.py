@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 FRAMEWORK_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FRAMEWORK_ROOT / "scripts"))
@@ -187,7 +188,7 @@ class SkillsHubTests(unittest.TestCase):
         self.assertTrue(plan["will_enable_in_hub"])
         self.assertFalse((self.home / ".codex/skills/host-ssh-ops").exists())
 
-        # Confirmed install for Codex creates symlink, links resource, and re-enables in disabled.json.
+        # Confirmed install for Codex creates symlink, links resource, and re-enables locally for Codex.
         installed = skills_hub.install_skill(
             self.memory_root, "host-ssh-ops", client="codex", home=self.home, confirm=True
         )
@@ -198,7 +199,9 @@ class SkillsHubTests(unittest.TestCase):
         dest = self.home / ".codex/skills/host-ssh-ops"
         self.assertTrue(dest.is_symlink())
         self.assertTrue((self.home / ".codex/skills/host-guides").is_symlink())
-        self.assertEqual(json.loads((skills_dir / "disabled.json").read_text(encoding="utf-8"))["disabled"], [])
+        self.assertEqual(skills_hub.disabled_skills(skills_dir, "codex"), set())
+        self.assertEqual(skills_hub.disabled_skills(skills_dir, "claude"), {"host-ssh-ops"})
+        self.assertEqual(json.loads((skills_dir / "disabled.json").read_text())["disabled"], ["host-ssh-ops"])
 
         # Subsequent only_uninstalled search excludes the installed skill.
         remaining = skills_hub.search_skills(
@@ -206,14 +209,14 @@ class SkillsHubTests(unittest.TestCase):
         )
         self.assertEqual(remaining, [])
 
-        # Antigravity installs via copy by default into ~/.gemini/config/skills/.
+        # Antigravity uses only the plugin directory.
         agy_res = skills_hub.install_skill(
             self.memory_root, "host-ssh-ops", client="antigravity", home=self.home, confirm=True
         )
         self.assertEqual(agy_res["status"], "installed")
-        self.assertEqual(agy_res["mode"], "copy")
-        agy_dest = self.home / ".gemini/config/skills/host-ssh-ops"
-        self.assertTrue(agy_dest.is_dir() and not agy_dest.is_symlink())
+        self.assertEqual(agy_res["mode"], "symlink")
+        agy_dest = self.home / ".gemini/config/plugins/unified-memory/skills/host-ssh-ops"
+        self.assertTrue(agy_dest.is_dir() and agy_dest.is_symlink())
         self.assertTrue((agy_dest / "SKILL.md").is_file())
 
         # Conflict protection refuses to overwrite an existing standalone directory unless overwrite=True.
@@ -227,12 +230,192 @@ class SkillsHubTests(unittest.TestCase):
         self.assertEqual((conflict_dir / "SKILL.md").read_text(encoding="utf-8"), "custom")
 
         # Workspace scope installs into <workspace>/.agents/skills/<slug>.
-        ws_res = skills_hub.install_skill(
-            self.memory_root, "feishu-bot-setup", library="team",
-            scope="workspace", workspace=str(self.workspace), confirm=True,
-        )
+        with mock.patch.dict(os.environ, UNIFIED_MEMORY_WORKSPACES=str(self.workspace)):
+            ws_res = skills_hub.install_skill(
+                self.memory_root, "feishu-bot-setup", library="team",
+                scope="workspace", workspace=str(self.workspace), confirm=True, approve=lambda plan: True,
+            )
         self.assertEqual(ws_res["status"], "installed")
         self.assertTrue((self.workspace / ".agents/skills/feishu-bot-setup/SKILL.md").is_file())
+
+    def test_triggers_and_source_specific_states(self):
+        slug = "baidu-cloud-bos"
+        src = _make_skill(self.memory_root, slug, slug, "personal")
+        team = _make_skill(self.shared_root, slug, slug, "team")
+        for path, keywords in [(src, "上传到 BOS、云存储、bcecmd。"),
+                               (team, "\n  - 云存储\n  - bcecmd")]:
+            (path / "SKILL.md").write_text(f"---\ntrigger_keywords: {keywords}\n---\n# Guide\n")
+        def remaining():
+            return {r["library"]: r["install_state"] for r in skills_hub.search_skills(
+                self.memory_root, "请用 bcecmd", client="codex", only_uninstalled=True, min_confidence="high")}
+        self.assertEqual(remaining(), {"personal": "absent", "team": "absent"})
+        self.assertFalse(skills_hub.search_skills(self.memory_root, "bcecmdother"))
+        dest = self.home / ".codex/skills" / slug
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(src)
+        self.assertEqual(remaining(), {"team": "linked_other"})
+        dest.unlink()
+        dest.symlink_to(self.home / "missing")
+        self.assertEqual(remaining()["personal"], "broken_link")
+        dest.unlink()
+        dest.mkdir()
+        (dest / "SKILL.md").write_text("handwritten")
+        self.assertEqual(remaining()["team"], "standalone")
+        self.assertEqual(skills_hub.uninstall_skill(self.memory_root, slug, client="codex",
+                                                    confirm=True)["status"], "conflict")
+        self.assertEqual((dest / "SKILL.md").read_text(), "handwritten")
+
+    def test_managed_copy_does_not_hide_same_slug_or_authorize_other_library(self):
+        slug = "excel-live-control"
+        _make_skill(self.shared_root, slug, "shared", "another version")
+        args = dict(client="codex", confirm=True)
+        result = skills_hub.install_skill(self.memory_root, slug, mode="copy", **args)
+        found = skills_hub.read_skill(self.memory_root, slug, library="team", client="codex")
+        self.assertEqual(found["install_state"], "managed_copy")
+        self.assertEqual(found["installed_source_library"], "personal")
+        self.assertFalse(found["installed"])
+        for op in (skills_hub.update_skill, skills_hub.uninstall_skill):
+            self.assertEqual(op(self.memory_root, slug, library="team", **args)["status"], "conflict")
+        self.assertTrue(Path(result["destination"]).is_dir())
+
+    def test_install_approval_bound_to_content_and_target(self):
+        def change_source(plan):
+            (Path(plan["source"]) / "script.py").write_text("changed")
+            return True
+        with self.assertRaisesRegex(ValueError, "plan changed"):
+            skills_hub.install_skill(self.memory_root, "feishu-bot-setup", client="codex", library="team",
+                                     confirm=True, approve=change_source)
+        self.assertFalse((self.home / ".codex/skills/feishu-bot-setup").exists())
+
+    def test_antigravity_skips_legacy_copies_and_disconnect_preserves_them(self):
+        slug = "host-ssh-ops"
+        loose = self.home / ".gemini/config/skills" / slug
+        loose.mkdir(parents=True)
+        (loose / "SKILL.md").write_text("custom")
+        self.cli("connect", "antigravity")
+        self.assertFalse((self.home / ".gemini/config/plugins/unified-memory/skills" / slug).exists())
+        result = skills_hub.install_skill(self.memory_root, slug, client="antigravity", confirm=True)
+        self.assertEqual(result["status"], "conflict")
+        plugin = self.home / ".gemini/config/plugins/unified-memory"
+        (plugin / "scripts/user-note").write_text("mine")
+        self.cli("disconnect", "antigravity")
+        self.assertEqual((plugin / "scripts/user-note").read_text(), "mine")
+        self.assertFalse((plugin / "plugin.json").exists())
+        self.assertEqual((loose / "SKILL.md").read_text(), "custom")
+
+    def test_copy_lifecycle_resources_and_local_edits(self):
+        hub = self.memory_root / "skills"
+        slug, other = "host-ssh-ops", "excel-live-control"
+        (hub / "guides").mkdir()
+        (hub / "guides/file").write_text("one")
+        (hub / "resources.json").write_text(json.dumps({slug: ["guides"], other: ["guides"]}))
+        args = dict(client="deepseek", confirm=True)
+        (hub / slug / ".git").mkdir()
+        (hub / slug / ".git/config").write_text("private")
+        with mock.patch.object(Path, "symlink_to", side_effect=OSError):
+            result = skills_hub.install_skill(self.memory_root, slug, **args)
+        self.assertEqual(result["mode"], "copy")
+        dest = Path(result["destination"])
+        self.assertEqual(dest, self.home / ".dsh/skills" / slug)
+        self.assertFalse((dest / ".git").exists())
+        self.assertEqual(skills_hub.read_skill(self.memory_root, slug, client="deepseek")["install_state"], "managed_copy")
+        self.assertEqual(skills_hub.update_skill(self.memory_root, slug, **args)["status"], "up_to_date")
+        (hub / "guides/file").write_text("two")
+        self.assertTrue(skills_hub.update_skill(self.memory_root, slug, client="deepseek")["source_changed"])
+        self.assertEqual((dest.parent / "guides/file").read_text(), "one")
+        self.assertEqual(skills_hub.update_skill(self.memory_root, slug, **args)["status"], "updated")
+        self.assertEqual((dest.parent / "guides/file").read_text(), "two")
+        skills_hub.install_skill(self.memory_root, other, mode="copy", **args)
+        (dest / "local").write_text("local")
+        for op in (skills_hub.update_skill, skills_hub.uninstall_skill):
+            self.assertEqual(op(self.memory_root, slug, **args)["status"], "conflict")
+        (dest / "local").unlink()
+        self.assertEqual(skills_hub.uninstall_skill(self.memory_root, slug, **args)["status"], "uninstalled")
+        self.assertTrue((dest.parent / "guides").exists())
+        skills_hub.uninstall_skill(self.memory_root, other, **args)
+        self.assertFalse((dest.parent / "guides").exists())
+        self.assertEqual(skills_hub.load_manifest(), {})
+
+    def test_reinitialize_cannot_redirect_skill_writes(self):
+        store = mcp_server.WorkspaceStore(self.memory_root)
+        self.addCleanup(store.shutdown)
+        with mock.patch.object(mcp_server, "CONFIGURED_CLIENT", None):
+            for client in ("Codex", "Claude Code"):
+                response = mcp_server.process_one_message(store, {
+                    "id": 1, "method": "initialize", "params": {"clientInfo": {"name": client}}
+                })
+                self.assertIn("result", response)
+        with self.assertRaises(ValueError):
+            mcp_server.handle_tool_call(store, "memory_skills", {
+                "action": "install", "slug": "excel-live-control", "client": "claude", "confirm": True
+            })
+        self.assertFalse((self.home / ".claude/skills/excel-live-control").exists())
+
+    def test_shared_approval_and_mcp_client_boundary(self):
+        mcp_server.CLIENT_NAME = "Codex"
+        store = mcp_server.WorkspaceStore(self.memory_root)
+        self.addCleanup(store.shutdown)
+        def call(**args):
+            res = mcp_server.handle_tool_call(store, "memory_skills", args)
+            return json.loads(res["content"][0]["text"])
+        request = dict(action="install", slug="feishu-bot-setup", library="team", confirm=True, mode="copy")
+        denied = call(**request, approve=True)
+        self.assertEqual(denied["status"], "approval_required")
+        self.assertFalse(Path(denied["destination"]).exists())
+        self.assertEqual(self.cli(*denied["cli_argv"][1:])["status"], "approval_required")
+        with self.assertRaises(ValueError):
+            call(**request, client="claude")
+        request["client"] = "codex"
+        skills_hub.change_skill(self.memory_root, **request, approve=lambda plan: True)
+        (self.shared_root / "skills/feishu-bot-setup/script").write_text("new")
+        request["action"] = "update"
+        self.assertEqual(call(**request)["status"], "approval_required")
+        self.assertFalse((Path(denied["destination"]) / "script").exists())
+        request["action"] = "uninstall"
+        self.assertEqual(call(**request)["status"], "uninstalled")
+        self.assertFalse(Path(denied["destination"]).exists())
+
+    def test_workspace_and_resource_escape_and_rollback(self):
+        slug = "excel-live-control"
+        def install():
+            return skills_hub.install_skill(self.memory_root, slug, scope="workspace",
+                                            workspace=str(self.workspace), confirm=True)
+        with self.assertRaises(ValueError):
+            install()
+        with mock.patch.dict(os.environ, UNIFIED_MEMORY_WORKSPACES=str(self.workspace)):
+            (self.workspace / ".agents").symlink_to(self.home)
+            with self.assertRaises(ValueError):
+                install()
+            (self.workspace / ".agents").unlink()
+            hub = self.memory_root / "skills"
+            (hub / "guides").symlink_to(self.home)
+            (hub / "resources.json").write_text(json.dumps({slug: ["guides"]}))
+            with self.assertRaises(ValueError):
+                install()
+            (hub / "guides").unlink()
+            (hub / "guides").mkdir()
+            with mock.patch.object(skills_hub, "_atomic_write_json", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    install()
+            self.assertEqual(list((self.workspace / ".agents/skills").iterdir()), [])
+
+    def test_client_toggle_connect_disconnect_and_cli_copy(self):
+        slug = "excel-live-control"
+        for client in ["deepseek", "codex"]:
+            self.cli("connect", client)
+        self.cli("skill", "disable", slug, "--client", "deepseek")
+        self.assertFalse((self.home / ".dsh/skills" / slug).exists())
+        self.assertTrue((self.home / ".codex/skills" / slug).is_symlink())
+        self.cli("skill", "enable", slug, "--client", "deepseek")
+        self.assertTrue((self.home / ".dsh/skills" / slug).is_symlink())
+        self.cli("disconnect", "deepseek")
+        self.assertFalse((self.home / ".dsh/skills" / slug).exists())
+        args = [slug, "--client", "cursor", "--yes"]
+        res = self.cli("skill", "install", *args, "--mode", "copy")
+        (self.memory_root / "skills" / slug / "script").write_text("changed")
+        self.assertEqual(self.cli("skill", "update", *args)["status"], "updated")
+        self.assertEqual((Path(res["destination"]) / "script").read_text(), "changed")
+        self.assertEqual(self.cli("skill", "uninstall", *args)["status"], "uninstalled")
 
     def test_mcp_memory_skills_roundtrip_and_audit(self):
         mcp_server.CLIENT_NAME = "Codex"

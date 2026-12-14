@@ -164,6 +164,7 @@ GEMINI_HOOK_EVENTS = ("SessionStart", "BeforeAgent", "AfterTool", "AfterAgent")
 AGY_RECALL_HOOK = "unified-memory-recall"
 AGY_REVIEW_HOOK = "unified-memory-review"
 AGY_HOOK_SCRIPT = "scripts/antigravity_hook.py"
+AGY_HOOK_FILES = (AGY_HOOK_SCRIPT, "scripts/skills_hub.py", "scripts/library_paths.py", "scripts/runtime_scope.json")
 AGY_MCP_KEY = "unified-memory"
 AGY_REVIEW_TOOLS = ("memory_libraries", "memory_search", "memory_read", "memory_upsert")
 SKILLS_DIR = MEMORY_ROOT / "skills"
@@ -353,61 +354,6 @@ def integration_lock():
             unlock_file(lock_fh.fileno())
 
 
-def parse_skill_frontmatter(skill_md_path):
-    """Parse name and single-line description summary from SKILL.md frontmatter."""
-    text = skill_md_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-    if not text.startswith("---\n"):
-        return skill_md_path.parent.name, ""
-    header, sep, _ = text[4:].partition("\n---\n")
-    if not sep:
-        return skill_md_path.parent.name, ""
-
-    name = skill_md_path.parent.name
-    desc_lines = []
-    in_desc = False
-    for line in header.splitlines():
-        if in_desc:
-            if line.startswith((" ", "\t")):
-                desc_lines.append(line.strip())
-                continue
-            in_desc = False
-        key, colon, val = line.partition(":")
-        if not colon:
-            continue
-        k = key.strip()
-        v = val.strip()
-        if k == "name" and v:
-            name = v.strip("'\"")
-        elif k == "description":
-            if v in {"|", ">", "|-", ">-"} or not v:
-                in_desc = True
-            else:
-                desc_lines.append(v.strip("'\""))
-    desc = " ".join(desc_lines).strip()
-    return name, desc
-
-
-def load_disabled_skills(skills_dir=None):
-    """Return set of disabled skill folder names."""
-    sdir = skills_dir or SKILLS_DIR
-    cfg = sdir / "disabled.json"
-    if not cfg.is_file():
-        return set()
-    try:
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-        return {str(x) for x in data.get("disabled", [])}
-    except (json.JSONDecodeError, OSError):
-        return set()
-
-
-def save_disabled_skills(disabled_set, skills_dir=None):
-    """Persist sorted disabled skill folder names."""
-    sdir = skills_dir or SKILLS_DIR
-    cfg = sdir / "disabled.json"
-    payload = {"disabled": sorted(disabled_set)}
-    atomic_write(cfg, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-
-
 def skill_category(folder_name):
     """Classify a skill folder into a clean UI group."""
     if folder_name == "unified-memory":
@@ -415,31 +361,11 @@ def skill_category(folder_name):
     return "general"
 
 
-def discover_hub_skills(skills_dir=None):
-    """Discover all skills with SKILL.md inside MEMORY/skills/."""
-    sdir = skills_dir or SKILLS_DIR
-    disabled = load_disabled_skills(sdir)
-    items = []
-    if not sdir.is_dir():
-        return items
-    for entry in sorted(sdir.iterdir()):
-        if entry.name.startswith(".") or not entry.is_dir():
-            continue
-        skill_md = entry / "SKILL.md"
-        if not skill_md.is_file():
-            continue
-        name, desc = parse_skill_frontmatter(skill_md)
-        items.append(
-            {
-                "folder": entry.name,
-                "name": name,
-                "category": skill_category(entry.name),
-                "enabled": entry.name not in disabled,
-                "description": desc,
-                "path": str(entry),
-            }
-        )
-    return items
+def discover_hub_skills(skills_dir=None, client=""):
+    return [
+        {**item, "folder": item["slug"], "path": item["source_path"], "category": skill_category(item["slug"])}
+        for item in skills_hub.discover_library_skills((skills_dir or SKILLS_DIR).parent, client=client)
+    ]
 
 
 def _read_json_object(path, label, *, allow_empty=True):
@@ -462,28 +388,13 @@ def _read_json_object(path, label, *, allow_empty=True):
     return data
 
 
-def resource_catalog(skills_dir):
-    """Read optional, locally configured resource folders for each skill."""
-    path = skills_dir / "resources.json"
-    if not path.is_file():
-        return {}
-    catalog = _read_json_object(path, "技能资源配置（skills/resources.json）")
-    for owner, folders in catalog.items():
-        if not isinstance(folders, list) or not all(
-            isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
-            for name in [owner, *folders]
-        ):
-            raise ValueError("Invalid skill or resource folder in skills/resources.json.")
-    return catalog
-
-
-def desired_skill_entries(skills_dir=None):
+def desired_skill_entries(skills_dir=None, client=""):
     """Return (enabled_folders, disabled_folders)."""
     sdir = skills_dir or SKILLS_DIR
-    hub = discover_hub_skills(sdir)
+    hub = discover_hub_skills(sdir, client)
     enabled = [item["folder"] for item in hub if item["enabled"]]
     disabled = [item["folder"] for item in hub if not item["enabled"]]
-    catalog = resource_catalog(sdir)
+    catalog = skills_hub.resource_catalog(sdir)
     skill_names = set(enabled + disabled)
     all_resources = {name for folders in catalog.values() for name in folders}
     active_resources = {name for owner in enabled for name in catalog.get(owner, [])}
@@ -828,8 +739,10 @@ def gemini_instructions_path(settings_path, data=None):
 def agent_specs(home=None):
     """Return per-agent paths and detection rules."""
     use_env = home is None
+    skill_dirs = {cid: skills_hub.client_skill_dirs(cid, home=home)[0]
+                  for cid in ("codex", "claude", "gemini", "cursor", "antigravity", "deepseek")}
     home = home or Path.home()
-    dsh_home = Path(os.environ.get("DSH_HOME") or home / ".dsh").expanduser()
+    dsh_home = skill_dirs["deepseek"].parent
     gemini_settings = home / ".gemini" / "settings.json"
     try:
         gemini_instructions = gemini_instructions_path(gemini_settings)
@@ -854,7 +767,7 @@ def agent_specs(home=None):
             "mcp_type": "json",
             "mcp_path": home / ".claude.json",
             "mcp_key": "unified-memory",
-            "skills_dir": home / ".claude" / "skills",
+            "skills_dir": skill_dirs["claude"],
             "hooks_path": home / ".claude" / "settings.json",
             "hooks_style": "nested",
         },
@@ -876,7 +789,7 @@ def agent_specs(home=None):
             "mcp_type": "toml",
             "mcp_path": home / ".codex" / "config.toml",
             "mcp_key": "unified_memory",
-            "skills_dir": home / ".codex" / "skills",
+            "skills_dir": skill_dirs["codex"],
             "hooks_path": home / ".codex" / "hooks.json",
             "hooks_style": "nested",
         },
@@ -887,7 +800,7 @@ def agent_specs(home=None):
             "mcp_type": "json",
             "mcp_path": home / ".cursor" / "mcp.json",
             "mcp_key": "unified_memory",
-            "skills_dir": home / ".cursor" / "skills",
+            "skills_dir": skill_dirs["cursor"],
             "hooks_path": home / ".cursor" / "hooks.json",
             "hooks_style": "cursor",
         },
@@ -913,7 +826,7 @@ def agent_specs(home=None):
             "mcp_path": gemini_settings,
             "mcp_env": {"UNIFIED_MEMORY_CLIENT": "Gemini CLI"},
             "mcp_key": "unified-memory",
-            "skills_dir": home / ".gemini" / "skills",
+            "skills_dir": skill_dirs["gemini"],
             "hooks_path": gemini_settings,
             "hooks_style": "nested",
         },
@@ -922,7 +835,7 @@ def agent_specs(home=None):
             "mode": "agy_plugin",
             "detect_paths": [home / ".gemini" / "antigravity", home / ".gemini" / "config"],
             "plugin_dir": home / ".gemini" / "config" / "plugins" / "unified-memory",
-            "skills_dir": home / ".gemini" / "config" / "plugins" / "unified-memory" / "skills",
+            "skills_dir": skill_dirs["antigravity"],
             "legacy_gemini_md": home / ".gemini" / "GEMINI.md",
             "mcp_path": home / ".gemini" / "config" / "mcp_config.json",
             "legacy_skill_link": home / ".gemini" / "config" / "skills" / "unified-memory",
@@ -932,6 +845,7 @@ def agent_specs(home=None):
             "mode": "dsh_patch",
             "detect_paths": [dsh_home],
             "mcp_path": dsh_home / "cordis.patch.yml",
+            "skills_dir": skill_dirs["deepseek"],
         },
     }
 
@@ -1122,6 +1036,13 @@ def desired_toml_block(command=None, args=None, *, configure_env=True):
     return "\n".join(lines)
 
 
+def _check_agy_plugin_dirs(spec):
+    plugin = spec["plugin_dir"]
+    for directory in (plugin.parent, plugin, plugin / "scripts", plugin / "rules", plugin / "skills"):
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ValueError(f"Unsafe Antigravity plugin directory: {directory}")
+
+
 def desired_agy_plugin_files(spec=None):
     """Return expected core files inside ~/.gemini/config/plugins/unified-memory/."""
     plugin_json = json.dumps(
@@ -1258,11 +1179,12 @@ def install_agy_hooks(plugin_dir, restore=None):
     expected = desired_agy_hooks(hooks)
 
     written = []
-    script = plugin_dir / AGY_HOOK_SCRIPT
-    source = (FRAMEWORK_ROOT / AGY_HOOK_SCRIPT).read_text(encoding="utf-8")
-    if not script.is_file() or script.read_text(encoding="utf-8") != source:
-        atomic_write(script, source)
-        written.append(script)
+    for relative in AGY_HOOK_FILES:
+        script = plugin_dir / relative
+        source = (FRAMEWORK_ROOT / relative).read_text(encoding="utf-8")
+        if not script.is_file() or script.read_text(encoding="utf-8") != source:
+            atomic_write(script, source)
+            written.append(script)
     if activation_policy.skill_only():
         existing = {name: hooks[name] for name in expected if name in hooks}
         if existing:
@@ -1285,29 +1207,24 @@ def install_agy_hooks(plugin_dir, restore=None):
     return written
 
 
-def is_linked_to_hub(target_path, hub_source):
-    """Check whether target_path is a symlink pointing to hub_source."""
-    if not target_path.is_symlink():
-        return False
-    try:
-        return os.path.realpath(target_path) == os.path.realpath(hub_source)
-    except OSError:
-        return False
+is_linked_to_hub = skills_hub._is_linked_to
 
 
-def inspect_skills_dir(target_skills_dir):
+def inspect_skills_dir(target_skills_dir, agent_id):
     """Inspect how well target_skills_dir matches enabled/disabled hub skills."""
-    enabled_folders, disabled_folders = desired_skill_entries()
+    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id)
     if not target_skills_dir.exists():
         return "unmanaged", 0, len(enabled_folders), []
 
+    manifest = skills_hub.load_manifest()
     linked_ok = 0
     unlinked = []
     stale_disabled = []
     for slug in enabled_folders:
         src = SKILLS_DIR / slug
         dest = target_skills_dir / slug
-        if is_linked_to_hub(dest, src):
+        state = skills_hub.inspect_entry(dest, src, manifest)
+        if state == "linked" or (state == "managed_copy" and manifest[str(dest)]["source"] == str(src)):
             linked_ok += 1
         else:
             unlinked.append(slug)
@@ -1315,7 +1232,7 @@ def inspect_skills_dir(target_skills_dir):
     for slug in disabled_folders:
         src = SKILLS_DIR / slug
         dest = target_skills_dir / slug
-        if is_linked_to_hub(dest, src):
+        if is_linked_to_hub(dest, src) or (dest.is_dir() and manifest.get(str(dest), {}).get("source") == str(src)):
             stale_disabled.append(slug)
 
     issues = []
@@ -1332,17 +1249,33 @@ def inspect_skills_dir(target_skills_dir):
 
 
 def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
-    """Symlink all enabled hub skills into target_skills_dir, backing up standalone copies."""
-    enabled_folders, disabled_folders = desired_skill_entries()
+    with skills_hub.skill_lock():
+        _sync_skills_into_dir(agent_id, target_skills_dir, restore, changes)
+
+
+def _sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
+    if target_skills_dir.is_symlink() or target_skills_dir.resolve().is_relative_to(SKILLS_DIR.resolve()):
+        raise ValueError(f"Unsafe client skill directory: {target_skills_dir}")
+    manifest = skills_hub.load_manifest()
+    if (SKILLS_DIR / "disabled.json").exists() and not skills_hub.disabled_path(SKILLS_DIR).exists():
+        skills_hub.set_enabled(SKILLS_DIR, [], True)
+    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id)
     target_skills_dir.mkdir(parents=True, exist_ok=True)
     backed_up = set(restore.get("backed_up_skills", []))
+    if agent_id == "antigravity":
+        loose = target_skills_dir.parents[2] / "skills"
+        for name in list(enabled_folders):
+            legacy = loose / name
+            if legacy.exists() and not (name == "unified-memory" and is_linked_to_hub(legacy, SKILLS_DIR / name)):
+                changes.append(f"skipped duplicate Antigravity skill; check {legacy}")
+                enabled_folders.remove(name)
     managed = set(restore.get("managed_skills", [])) | set(enabled_folders)
     backup_root = SKILL_BACKUP_DIR / agent_id
 
     for slug in enabled_folders:
         src = SKILLS_DIR / slug
         dest = target_skills_dir / slug
-        if is_linked_to_hub(dest, src):
+        if is_linked_to_hub(dest, src) or (dest.exists() and str(dest) in manifest):
             continue
         if dest.is_symlink():
             # Repoint existing symlink
@@ -1359,15 +1292,10 @@ def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
             shutil.move(str(dest), str(backup_dest))
             backed_up.add(slug)
             changes.append(f"backed up standalone skill {dest} -> {backup_dest}")
-        dest.symlink_to(src)
-        changes.append(f"linked skill {dest} -> {src}")
-
-    for slug in disabled_folders:
-        src = SKILLS_DIR / slug
-        dest = target_skills_dir / slug
-        if is_linked_to_hub(dest, src):
-            dest.unlink()
-            changes.append(f"unlinked disabled skill {dest}")
+    applied = skills_hub.sync_client_entries(SKILLS_DIR, target_skills_dir, agent_id,
+                                             enabled_folders, disabled_folders)
+    for slug, record in applied.items():
+        changes.append(f"{record['mode'] if record else 'unlinked disabled'} skill {target_skills_dir / slug}")
 
     restore["backed_up_skills"] = sorted(backed_up)
     restore["managed_skills"] = sorted(managed)
@@ -1375,7 +1303,7 @@ def sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
 
 def restore_skills_dir(agent_id, target_skills_dir, restore, changes):
     """Remove hub symlinks and restore any backed-up standalone skills."""
-    enabled, disabled = desired_skill_entries()
+    enabled, disabled = desired_skill_entries(client=agent_id)
     # A skill can be removed from the hub while a client is connected. Its
     # broken managed symlink must still be removed before restoring an original.
     all_hub_names = sorted(
@@ -1384,13 +1312,12 @@ def restore_skills_dir(agent_id, target_skills_dir, restore, changes):
         | set(restore.get("backed_up_skills", []))
         | set(restore.get("previous_skill_symlinks", {}))
     )
-    if target_skills_dir.is_dir():
-        for slug in all_hub_names:
-            src = SKILLS_DIR / slug
-            dest = target_skills_dir / slug
-            if is_linked_to_hub(dest, src):
-                dest.unlink()
-                changes.append(f"unlinked skill {dest}")
+    if target_skills_dir.is_symlink():
+        raise ValueError(f"Unsafe client skill directory: {target_skills_dir}")
+    with skills_hub.skill_lock():
+        applied = skills_hub.sync_client_entries(SKILLS_DIR, target_skills_dir, agent_id,
+                                                 [], all_hub_names, disconnect=True)
+        changes.extend(f"unlinked skill {target_skills_dir / slug}" for slug in applied)
 
     # Restore previous symlinks if any
     for slug, old_target in (restore.get("previous_skill_symlinks") or {}).items():
@@ -1431,7 +1358,6 @@ def inspect_agy_plugin(agent_id, spec):
     hooks_path = pdir / "hooks.json"
 
     if not pdir.exists():
-        _, total = desired_skill_entries()
         return {
             "id": agent_id,
             "name": spec["name"],
@@ -1441,7 +1367,7 @@ def inspect_agy_plugin(agent_id, spec):
                 "instructions": {"path": str(rule_path), "state": "unmanaged"},
                 "mcp": {"path": str(mcp_path), "state": "unmanaged"},
                 "hooks": {"path": str(hooks_path), "state": "unmanaged"},
-                "skill": {"path": str(spec["skills_dir"]), "state": "unmanaged", "linked": 0, "total": len(desired_skill_entries()[0])},
+                "skill": {"path": str(spec["skills_dir"]), "state": "unmanaged", "linked": 0, "total": len(desired_skill_entries(client=agent_id)[0])},
             },
             "issues": issues,
         }
@@ -1492,7 +1418,7 @@ def inspect_agy_plugin(agent_id, spec):
         mcp_state = "modified"
         issues.append(str(exc))
 
-    skill_state, linked_cnt, total_cnt, skill_issues = inspect_skills_dir(spec["skills_dir"])
+    skill_state, linked_cnt, total_cnt, skill_issues = inspect_skills_dir(spec["skills_dir"], agent_id)
     issues.extend(skill_issues)
 
     hook_script = pdir / AGY_HOOK_SCRIPT
@@ -1503,7 +1429,8 @@ def inspect_agy_plugin(agent_id, spec):
             desired = desired_agy_hooks(actual)
             hook_state = "managed" if (
                 all(actual.get(name) == hook for name, hook in desired.items())
-                and hook_script.read_bytes() == (FRAMEWORK_ROOT / AGY_HOOK_SCRIPT).read_bytes()
+                and all((pdir / rel).is_file() and (pdir / rel).read_bytes() == (FRAMEWORK_ROOT / rel).read_bytes()
+                        for rel in AGY_HOOK_FILES)
             ) else "drifted"
         except (OSError, ValueError) as exc:
             hook_state = "modified"
@@ -1941,7 +1868,7 @@ def inspect_agent(agent_id, spec):
     if inst_path is not None:
         components["instructions"] = {"path": str(inst_path), "state": inst_state}
     if "skills_dir" in spec:
-        skill_state, linked, total, skill_issues = inspect_skills_dir(spec["skills_dir"])
+        skill_state, linked, total, skill_issues = inspect_skills_dir(spec["skills_dir"], agent_id)
         if agent_id == "gemini" and mcp_path.is_file():
             try:
                 settings = read_json_mcp(mcp_path)
@@ -1999,7 +1926,7 @@ def _cleanup_legacy_agy_loose_files(spec, changes):
             changes.append(f"cleaned legacy block from {gem_md}")
 
     slink = spec["legacy_skill_link"]
-    if slink.is_symlink():
+    if is_linked_to_hub(slink, SKILLS_DIR / "unified-memory"):
         slink.unlink()
         changes.append(f"removed loose skill symlink {slink}")
 
@@ -2133,12 +2060,13 @@ def _gemini_skill_preflight(spec, restore, connecting):
     if resolved == SKILLS_DIR.resolve() or SKILLS_DIR.resolve() in resolved.parents:
         raise RuntimeError(f"Gemini CLI skills 不能与权威技能库重合：{directory}")
     if connecting:
-        enabled, _ = desired_skill_entries()
+        enabled, _ = desired_skill_entries(client="gemini")
         restore["managed_skills"] = sorted(set(restore.get("managed_skills", [])) | set(enabled))
         pending_moves = []
+        manifest = skills_hub.load_manifest()
         for slug in enabled:
             dest = directory / slug
-            if is_linked_to_hub(dest, SKILLS_DIR / slug):
+            if is_linked_to_hub(dest, SKILLS_DIR / slug) or (dest.exists() and str(dest) in manifest):
                 continue
             if dest.is_symlink():
                 restore.setdefault("previous_skill_symlinks", {}).setdefault(slug, os.readlink(dest))
@@ -2411,8 +2339,11 @@ def connect_agent(agent_id, spec, dry_run=False):
             save_restore(agent_id, restore)
             if edit_dsh_patch(path, connect=True):
                 changes.append(f"configured DeepSeek Harness MCP in {path}")
+            sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
+            save_restore(agent_id, restore)
             return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
         if spec.get("mode") == "agy_plugin":
+            _check_agy_plugin_dirs(spec)
             pdir = spec["plugin_dir"]
             expected = desired_agy_plugin_files(spec)
             rule = pdir / "rules/unified-memory.md"
@@ -2435,10 +2366,6 @@ def connect_agent(agent_id, spec, dry_run=False):
             restore["agy_rule_hash"] = sha256_text(expected["rules/unified-memory.md"])
             save_restore(agent_id, restore)
             changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir, restore))
-            # Remove old copied unified-memory directory inside plugin/skills if non-symlink
-            old_copied_um = spec["skills_dir"] / "unified-memory"
-            if old_copied_um.is_dir() and not old_copied_um.is_symlink():
-                shutil.rmtree(old_copied_um)
             sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
             _cleanup_legacy_agy_loose_files(spec, changes)
             restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
@@ -2597,9 +2524,11 @@ def disconnect_agent(agent_id, spec, force=False):
             path = spec["mcp_path"]
             if edit_dsh_patch(path, connect=False, force=force, created=restore.get("dsh_patch_created", False)):
                 changes.append(f"removed Unified Memory MCP from {path}")
+            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
             forget_restore(agent_id)
             return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
         if spec.get("mode") == "agy_plugin":
+            _check_agy_plugin_dirs(spec)
             pdir = spec["plugin_dir"]
             rule_path = pdir / "rules" / "unified-memory.md"
             if rule_path.is_file():
@@ -2610,8 +2539,15 @@ def disconnect_agent(agent_id, spec, force=False):
                         f"Managed rule in {rule_path} was edited manually; reconcile or re-run with --force."
                     )
             configure_agy_mcp(spec, changes, connect=False)
+            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
             if pdir.exists():
-                shutil.rmtree(pdir)
+                # Only remove known plugin files. Restored skills and other user
+                # files must survive even when they are inside the plugin tree.
+                for relative in (*desired_agy_plugin_files(spec), *AGY_HOOK_FILES, "hooks.json"):
+                    (pdir / relative).unlink(missing_ok=True)
+                for directory in (pdir / "scripts", pdir / "rules", spec["skills_dir"], pdir):
+                    if directory.is_dir() and not any(directory.iterdir()):
+                        directory.rmdir()
                 changes.append(f"removed Antigravity plugin {pdir}")
             _cleanup_legacy_agy_loose_files(spec, changes)
             forget_restore(agent_id)
@@ -2705,34 +2641,32 @@ def disconnect_agent(agent_id, spec, force=False):
     return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
 
 
-def set_skill_enabled(target_folder, enabled, home=None):
+def set_skill_enabled(target_folder, enabled, home=None, client=""):
     """Enable or disable a skill (or 'all') and automatically re-sync connected agents."""
     hub = discover_hub_skills()
     known = {item["folder"] for item in hub}
     if target_folder != "all" and target_folder not in known:
         raise ValueError(f"Unknown skill '{target_folder}'.")
 
-    disabled = load_disabled_skills()
-    if target_folder == "all":
-        if enabled:
-            disabled.clear()
-        else:
-            disabled = set(known) - {"unified-memory"}
-    else:
-        if enabled:
-            disabled.discard(target_folder)
-        else:
-            disabled.add(target_folder)
-    save_disabled_skills(disabled)
+    cid = skills_hub.normalize_client_id(client)
+    if client and not cid:
+        raise ValueError(f"Unknown skill client: {client}")
+    slugs = known if target_folder == "all" else {target_folder}
+    if target_folder == "all" and not enabled:
+        slugs.discard("unified-memory")
+    with skills_hub.skill_lock():
+        skills_hub.set_enabled(SKILLS_DIR, slugs, enabled, cid, reset=target_folder == "all")
 
-    # Re-sync any agent that is already connected (managed/drifted/partial)
+    # A single on-demand skill alone does not enroll the client in MCP or hooks.
     synced_agents = []
     specs = agent_specs(home=home)
     for aid, spec in specs.items():
-        if "skills_dir" not in spec:
+        if "skills_dir" not in spec or (cid and aid != cid):
             continue
-        st = inspect_agent(aid, spec)["state"]
-        if st != "unmanaged":
+        components = inspect_agent(aid, spec)["components"]
+        if any(path.is_file() for path in restore_record_paths(aid)) or any(
+            components.get(name, {}).get("state") == "managed" for name in ("mcp", "instructions")
+        ):
             connect_agent(aid, spec)
             synced_agents.append(aid)
     return {"skill": target_folder, "enabled": enabled, "synced_agents": synced_agents}
@@ -2743,6 +2677,8 @@ def inspect_skills_matrix(home=None):
     hub = discover_hub_skills()
     specs = agent_specs(home=home)
     out = []
+    manifest = skills_hub.load_manifest()
+    disabled = {aid: skills_hub.disabled_skills(SKILLS_DIR, aid) for aid in specs}
     for item in hub:
         slug = item["folder"]
         src = SKILLS_DIR / slug
@@ -2751,13 +2687,9 @@ def inspect_skills_matrix(home=None):
             if "skills_dir" not in spec:
                 continue
             dest = spec["skills_dir"] / slug
-            if is_linked_to_hub(dest, src):
-                per_agent[aid] = "linked"
-            elif dest.exists() or dest.is_symlink():
-                per_agent[aid] = "standalone"
-            else:
-                per_agent[aid] = "absent"
-        out.append({**item, "agents": per_agent})
+            per_agent[aid] = skills_hub.inspect_entry(dest, src, manifest)
+        out.append({**item, "agents": per_agent,
+                    "enabled_by_client": {aid: slug not in disabled[aid] for aid in per_agent}})
     return out
 
 
@@ -3453,6 +3385,16 @@ def launch_web(args, parser):
         parser.exit(1, f"无法启动网页管理器：{exc}\n")
 
 
+def approve_skill_plan(plan):
+    """A terminal decision is deliberately separate from the MCP confirm argument."""
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        return False
+    print(json.dumps(plan, ensure_ascii=True, indent=2), file=sys.stderr)
+    print("共享脚本可能执行代码，软链会随源库变化。请核对上方来源、目标及文件摘要。"
+          "输入 approve 确认，其他输入取消：", file=sys.stderr, end="", flush=True)
+    return sys.stdin.readline().strip() == "approve"
+
+
 def main():
     parser = argparse.ArgumentParser(prog="umem", description=__doc__,
                                      epilog="Run 'umem web' to open the local memory library in your browser.")
@@ -3600,7 +3542,7 @@ def main():
     agent_sub = p_agent.add_subparsers(dest="agent_cmd", required=True)
     agent_sub.add_parser("list", help="Inspect detected agents and integration states.")
 
-    p_skill = sub.add_parser("skill", help="Inspect, search, install, enable, or disable unified skills.")
+    p_skill = sub.add_parser("skill", help="Inspect, search, install, update, uninstall, enable, or disable skills.")
     skill_sub = p_skill.add_subparsers(dest="skill_cmd", required=True)
     skill_sub.add_parser("list", help="List all skills in the unified hub and per-agent link status.")
     p_ssearch = skill_sub.add_parser("search", help="Search hub skills across personal and mounted libraries.")
@@ -3610,19 +3552,22 @@ def main():
     p_ssearch.add_argument("--library", default="*", help="Target library id ('*' for all available libraries).")
     p_ssearch.add_argument("--uninstalled", action="store_true", help="Return only skills not yet installed in the target client.")
     p_ssearch.add_argument("--limit", type=int, default=5, help="Max results to return.")
-    p_sinst = skill_sub.add_parser("install", help="Preview or install a skill from the unified hub into a client or workspace.")
-    p_sinst.add_argument("slug", help="Skill folder slug.")
-    p_sinst.add_argument("--client", default="", help="Target client (claude/codex/cursor/antigravity/gemini/deepseek).")
-    p_sinst.add_argument("--scope", choices=("client", "workspace"), default="client", help="Install into client global skills or workspace .agents/skills.")
-    p_sinst.add_argument("--workspace", default="", help="Workspace path (required when --scope workspace).")
-    p_sinst.add_argument("--library", default="", help="Source library id (defaults to personal or unique match).")
-    p_sinst.add_argument("--mode", choices=("auto", "symlink", "copy"), default="auto", help="Install mode.")
-    p_sinst.add_argument("--overwrite", action="store_true", help="Replace an existing standalone skill directory.")
-    p_sinst.add_argument("--yes", action="store_true", help="Confirm installation (omit for dry-run plan).")
+    for action in ("install", "update", "uninstall"):
+        p_sinst = skill_sub.add_parser(action, help=f"Preview or {action} a skill in a client or workspace.")
+        p_sinst.add_argument("slug", help="Skill folder slug.")
+        p_sinst.add_argument("--client", default="", help="Target client (claude/codex/cursor/antigravity/gemini/deepseek).")
+        p_sinst.add_argument("--scope", choices=("client", "workspace"), default="client", help="Install into client global skills or workspace .agents/skills.")
+        p_sinst.add_argument("--workspace", default="", help="Workspace path (required when --scope workspace).")
+        p_sinst.add_argument("--library", default="", help="Source library id (defaults to personal or unique match).")
+        p_sinst.add_argument("--mode", choices=("auto", "symlink", "copy"), default="auto", help="Install mode.")
+        p_sinst.add_argument("--overwrite", action="store_true", help="Replace an existing standalone skill directory.")
+        p_sinst.add_argument("--yes", action="store_true", help="Confirm operation (omit for dry-run plan).")
     p_sen = skill_sub.add_parser("enable", help="Enable a skill (folder name or 'all') and sync connected agents.")
     p_sen.add_argument("folder")
     p_sdis = skill_sub.add_parser("disable", help="Disable a skill (folder name) and unlink from connected agents.")
     p_sdis.add_argument("folder")
+    for toggle in (p_sen, p_sdis):
+        toggle.add_argument("--client", default="", help="Only change this client's local setting.")
 
     p_conn = sub.add_parser("connect", help=f"Connect an agent ({', '.join(agent_specs())}, detected, or all).")
     p_conn.add_argument("target", nargs="?", default="all")
@@ -3930,10 +3875,12 @@ def main():
                 limit=args.limit,
             )
             print(json.dumps({"skills": hits}, ensure_ascii=False, indent=2))
-        elif args.skill_cmd == "install":
-            res = skills_hub.install_skill(
+        elif args.skill_cmd in {"install", "update", "uninstall"}:
+            res = skills_hub.change_skill(
                 MEMORY_ROOT,
                 args.slug,
+                action=args.skill_cmd,
+                approve=approve_skill_plan,
                 library=args.library,
                 client=args.client or os.environ.get("UNIFIED_MEMORY_CLIENT", ""),
                 scope=args.scope,
@@ -3944,9 +3891,9 @@ def main():
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
         elif args.skill_cmd == "enable":
-            print(json.dumps(set_skill_enabled(args.folder, True), ensure_ascii=False, indent=2))
+            print(json.dumps(set_skill_enabled(args.folder, True, client=args.client), ensure_ascii=False, indent=2))
         elif args.skill_cmd == "disable":
-            print(json.dumps(set_skill_enabled(args.folder, False), ensure_ascii=False, indent=2))
+            print(json.dumps(set_skill_enabled(args.folder, False, client=args.client), ensure_ascii=False, indent=2))
     elif args.command == "activation":
         result = set_activation_mode(args.mode) if args.mode else {"mode": activation_policy.activation_mode()}
         print(json.dumps(result, ensure_ascii=False, indent=2))

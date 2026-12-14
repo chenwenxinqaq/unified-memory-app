@@ -114,6 +114,16 @@ class SkillNavigationTests(unittest.TestCase):
         self.assert_link(empty, library="primary", tab="skills")
         self.assertNotIn("全部启用", empty)
 
+    def test_local_state_notice_and_document_boundary(self):
+        self.assertIn("自行用 Git", self.render())
+        outside = self.home / "external"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("private text")
+        (self.root / "skills/escaped").symlink_to(outside)
+        self.assertNotIn("escaped", [item["folder"] for item in memoryctl.discover_hub_skills()])
+        self.assertIn("无法读取技能文档", self.render(skill_slug="debug", sub_doc="../../methods/doc.md"))
+        self.assertIn("Shared resource", self.render(skill_slug="debug", sub_doc="../guides/demo.md"))
+
     def test_web_overview_respects_search_and_enabled_state(self):
         with patch.object(skills, "render_agent_panel", return_value=""):
             page = self.render(desktop=False, **self.filters)

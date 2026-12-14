@@ -10,6 +10,8 @@ const {
   REPO_URL,
   consumeUpdateResult,
   createUpdateController,
+  isNewerVersion,
+  syncStandaloneCli,
   postUpgradeNotice,
   postUpgradeState,
   pruneOldUpdateDirs,
@@ -229,7 +231,7 @@ async function checkForUpdates(manual) {
       defaultId: 0,
       cancelId: 3,
       message: `Unified Memory ${state.latestVersion} 已发布`,
-      detail: `当前版本 ${state.currentVersion}。应用将在后台下载并校验 SHA-256 与签名，记忆库不受影响。${notes ? '\n\n' + notes : ''}`,
+      detail: `当前版本 ${state.currentVersion}。应用将校验下载包及签名，重启时同步已安装的官方独立 CLI。${notes ? '\n\n' + notes : ''}`,
     });
     if (response === 0) {
       await showWindow();
@@ -241,7 +243,7 @@ async function checkForUpdates(manual) {
           defaultId: 0,
           cancelId: 1,
           message: `Unified Memory ${done.latestVersion} 已校验完成`,
-          detail: '是否立即重启应用完成替换？记忆库不受影响。',
+          detail: '重启后将同步已安装的官方独立 CLI，记忆库不受影响。',
         });
         if (prompt.response === 0) await triggerInstallFromUi();
       }
@@ -277,9 +279,9 @@ function scheduleUpdateChecks() {
   setInterval(run, UPDATE_CHECK_POLL_MS);
 }
 
-function runPostUpgradeSync(current, previous) {
+function runPostUpgradeSync(current, previous, cli) {
   const ctrl = ensureUpdater();
-  const warn = () => ctrl.setNotice(postUpgradeNotice(current, previous, 'error'));
+  const warn = () => ctrl.setNotice(postUpgradeNotice(current, previous, 'error', cli));
   try {
     const { framework, python } = backendSettings();
     const script = path.join(framework, 'scripts', 'memoryctl.py');
@@ -300,7 +302,7 @@ function runPostUpgradeSync(current, previous) {
           return warn();
         }
         // Respect dismissal during verification, but always report a failure.
-        if (ctrl.getState().notice) ctrl.setNotice(postUpgradeNotice(current, previous, 'verified'));
+        if (ctrl.getState().notice) ctrl.setNotice(postUpgradeNotice(current, previous, 'verified', cli));
       } catch {
         warn();
       }
@@ -310,20 +312,34 @@ function runPostUpgradeSync(current, previous) {
   }
 }
 
-function handlePostUpdateStartup() {
+async function handlePostUpdateStartup() {
   const ctrl = ensureUpdater();
   const current = app.getVersion();
   const prefs = readPrefs();
   const previous = typeof prefs.lastInstalledVersion === 'string' ? prefs.lastInstalledVersion : '';
-  const result = consumeUpdateResult(updateResultFile());
+  const result = readJsonSafe(updateResultFile(), null);
   const { check, from, notice } = postUpgradeState(current, app.isPackaged ? previous : '', result);
-  if (notice) ctrl.setNotice(notice);
+  let cli = 'absent';
+  if (check && app.isPackaged && process.platform === 'darwin' && isNewerVersion(current, from)) {
+    // Keep the receipt and old version until the swap finishes. An interrupted
+    // startup can resume on relaunch without reinstalling a completed upgrade.
+    try {
+      cli = await syncStandaloneCli(process.resourcesPath, current);
+    } catch {
+      cli = 'error';
+    }
+    try {
+      fs.appendFileSync(updateLogFile(), `[updater] standalone CLI ${current} ${cli}\n`);
+    } catch { /* An unwritable log must not block application startup. */ }
+  }
+  if (notice) ctrl.setNotice(check ? postUpgradeNotice(current, from, 'checking', cli) : notice);
   if (app.isPackaged && previous !== current) {
     writePrefs({ lastInstalledVersion: current });
   }
+  consumeUpdateResult(updateResultFile());
   if (check) {
     pruneOldUpdateDirs(updateCacheRoot(), '');
-    runPostUpgradeSync(current, from);
+    return () => runPostUpgradeSync(current, from, cli);
   }
 }
 
@@ -571,13 +587,14 @@ async function launch() {
   isolated.setPermissionCheckHandler((_wc, permission, requestingOrigin) => (
     allowClipboardWrite(permission, requestingOrigin)
   ));
+  // A custom backend can point at the standalone installation.
+  const verifyClients = await handlePostUpdateStartup();
   origin = await startBackend();
   // The renderer only needs resources from this instance's loopback port.
   isolated.webRequest.onBeforeRequest({ urls: ['http://*/*','https://*/*'] }, (details, callback) => {
     callback({ cancel: new URL(details.url).origin !== origin });
   });
-  ensureUpdater();
-  handlePostUpdateStartup();
+  verifyClients?.();
   registerUpdateIpc();
   installMenu();
   installTray();

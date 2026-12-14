@@ -20,8 +20,7 @@ def discover_skills(library, key):
     """Only the personal library is linked to local client configurations."""
     import memoryctl
 
-    if key == "primary":
-        return memoryctl.discover_hub_skills()
+    personal = key == "primary"
     return [
         {
             **item,
@@ -29,7 +28,7 @@ def discover_skills(library, key):
             "path": item["source_path"],
             "category": memoryctl.skill_category(item["slug"]),
         }
-        for item in skills_hub.discover_library_skills(library.root, key, trust="shared")
+        for item in skills_hub.discover_library_skills(library.root, "personal" if personal else key, trust="personal" if personal else "shared")
     ]
 
 
@@ -147,24 +146,31 @@ def _skill_badges(skill, specs):
         state = skill["agents"].get(aid, "absent")
         if state == "linked":
             text = f"✓ {name} 已挂载"
+        elif state == "managed_copy":
+            text = f"✓ {name} 托管副本"
+        elif state == "linked_other":
+            text = f"! {name} 已链接其他来源"
+        elif state == "broken_link":
+            text = f"! {name} 链接失效"
         elif state == "standalone":
-            text = f"! {name} 独立副本待合入"
+            text = f"! {name} 独立副本"
         else:
             text = f"○ {name} 未挂载"
+        if not skill.get("enabled_by_client", {}).get(aid, True):
+            text += " · 已停用"
         chips.append(f'<span class="meta-chip">{text}</span>')
     return f'<div class="detail-badges">{"".join(chips)}</div>'
 
 
 def _skill_document(library, topics, params, slug, sub_doc, raw_mode):
-    import memoryctl
-
     doc = sub_doc or "SKILL.md"
     hub = library.root / "skills"
-    roots = []
-    if params["library"] == "primary":
-        resources = memoryctl.resource_catalog(hub).get(slug, [])
-        roots = [(hub / name).resolve() for name in resources]
-    content = library.read_markdown(hub / slug / doc, roots)
+    resources = skills_hub.resource_catalog(hub).get(slug, [])
+    roots = [(hub / name).resolve() for name in resources]
+    path = skills_hub._safe_resolve_within(hub / slug / doc, library.root)
+    if not path or not any(path.is_relative_to(base) for base in [(hub / slug).resolve(), *roots]):
+        raise ValueError("Invalid skill document")
+    content = library.read_markdown(path)
     if raw_mode:
         return f'<pre class="markdown-raw">{escape(content)}</pre>'
     return render_markdown_html(
@@ -251,6 +257,7 @@ def render_skills_tab(
         else:
             reader = render_skills_overview(in_state, key, q=q, sk_state=sk_state)
 
+    detail_submeta += '<p class="detail-path">启用状态仅保存在本机。自定义技能不自动提交，请自行用 Git 管理源码和资源。</p>'
     feedback = ""
     if error:
         feedback = f'<p class="message error" id="feedback" role="alert" tabindex="-1">{escape(error)}</p>'

@@ -78,6 +78,14 @@ cd unified-memory-cli
 
 桌面版会常驻 macOS 菜单栏：关闭窗口不会退出，菜单栏图标可打开读写动态、共享与同步，并提供「开机自动启动」开关（首次打开会询问一次）。
 
+### 桌面和独立 CLI 一起升级
+
+从 0.1.41 起，macOS 桌面版升级后首次启动时，会把已安装的官方独立 CLI 同步到桌面当前版本。它使用已校验应用包内的同一套文件，无需再次联网。桌面启动器仍指向桌面运行时。没有独立 CLI 时不会额外安装，已有更高版本时不会降级。
+
+应用优先检查 `~/.local/bin/umem` 或 `~/bin/umem` 指向个人主目录内的 `bin/umem` 链接，否则检查 `~/.local/opt/unified-memory-cli`。支持原版 0.1.37 至 0.1.40 以及之后带文件校验记录的独立包。源码仓库、有本地改动的目录或无法确认来源的包保持原样。其他自定义位置请自行运行 `umem upgrade`。
+
+CLI 通过环境握手和管理端自检后才会交换目录。若桌面提示「CLI 待核对」，用 `umem version` 检查版本和实际路径，先备份本地修改。已打开的 AI 客户端仍需重连 MCP 或重启，独立启动的 Web 服务也需重启。
+
 ### 稳定入口
 
 客户端的 MCP 与 Hook 配置不会直接指向源码目录或 `.app` 包内部，而是指向固定启动器 `~/Library/Application Support/Unified Memory/bin/`（Linux 为 `~/.local/share/unified-memory/bin/`）下的 `umem-mcp`、`umem-hook`、`umem`。启动器由 `memoryctl connect`、桌面版每次启动或 `memoryctl install-shims` 自动刷新；应用被移动或升级后，若记录的运行时已消失，启动器会回退到 `~/Applications`、`/Applications` 里的应用包，仍找不到则明确报错而不是静默失效。旧版直接写入 python 与 `server.py` 路径的配置会被识别为「待同步」，点「同步」即可迁移。
@@ -192,7 +200,26 @@ python3 scripts/memoryctl.py connect codex
 
 技能使用的共享文档也可以留在私有库。例如在 `skills/resources.json` 写入 `{"report-helper": ["shared-guides"]}`，并在 `skills/shared-guides/` 放置文档。启用 report-helper 时，客户端会同步挂载该资源目录。多个技能可以引用同一资源。
 
-当客户端未全量挂载技能库或技能来自共享库/其他设备时，可通过 MCP 工具 `memory_skills`（`search` / `list` / `read` / `install`）或 CLI `umem skill search` / `umem skill install` 按需发现并加载/安装合适技能。在自动激活模式下，客户端 Hook 会在用户提问高置信命中未安装技能时主动提示模型先向用户说明用途并询问是否安装或仅本次临时加载：仅本次临时加载通过 `read` 读入上下文；永久安装默认先返回只读安装计划，必须在用户明确同意后传 `confirm=true`（CLI 传 `--yes`）才会落盘，且不会覆盖已有独立技能目录。
+### 按需安装、更新和卸载技能
+
+用 MCP 工具 `memory_skills` 的 `list`、`search`、`read` 浏览技能。自动模式下，Hook 只推荐高置信匹配的未安装技能。仅本次使用可选择 `read`。同名技能可以用 `library` 或 CLI 的 `--library` 指定来源。使用 `trigger_keywords` 可以在 SKILL.md 的 frontmatter 中声明触发词，支持列表和以顿号或逗号分隔的短语。
+
+```sh
+umem skill search report-helper --client codex --uninstalled
+umem skill install report-helper --client codex
+umem skill install report-helper --client codex --yes
+umem skill disable report-helper --client codex
+umem skill enable report-helper --client codex
+umem skill install report-helper --scope workspace --workspace "$PWD" --mode copy --yes
+umem skill update report-helper --scope workspace --workspace "$PWD"
+umem skill uninstall report-helper --scope workspace --workspace "$PWD" --yes
+```
+
+- `install`、`update` 和 `uninstall` 默认只预览，用户同意后用 `confirm=true` 或 CLI 的 `--yes` 执行。MCP 只允许操作当前会话客户端。安装或更新共享技能、覆盖已有目标还需要独立确认。收到 `approval_required` 时由用户在本机终端运行 `cli_argv` 中的命令，核对来源、路径与 SHA-256 后输入 `approve`。非交互调用不能批准。
+- 各客户端默认软链，创建链接失败自动降级为复制。Antigravity 只挂载到 `~/.gemini/config/plugins/unified-memory/skills/`，同名旧副本需手动核对。DeepSeek 使用 `$DSH_HOME/skills`，默认 `~/.dsh/skills/`。软链会直接使用源库后续改动。冻结团队快照或需要提交到项目时使用 `--mode copy`。更新会检查源与本机内容，保留本机改动，卸载仅移除可确认归属的安装。
+- 项目安装写入 `.agents/skills/`。工作区必须是进程当前目录，或由启动进程通过 `UNIFIED_MEMORY_WORKSPACES` 列出的绝对目录（macOS/Linux 用冒号分隔）。拒绝通过目录软链转移写入。
+- 本机状态根目录默认是 `~/.local/state/unified-memory/`，可用 `UNIFIED_MEMORY_STATE_DIR` 指定。安装清单在 `global/.state/skill-installs.json`，开关在 `libraries/<库路径摘要>/.state/disabled.json`。首次接入或修改时沿用旧 `skills/disabled.json`，不回写旧文件。省略 `--client` 可统一设置本机各客户端。
+- 自动 Git 提交只包含内置技能的 SKILL.md。自定义技能源码和资源请自行用 Git 管理。已经手动提交到记忆库分支的文件仍会随该分支推送和拉取。
 
 ## 多设备与团队共享（Git 同步与多库挂载）
 
