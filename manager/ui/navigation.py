@@ -4,22 +4,24 @@ from html import escape
 
 from ui.constants import CUR_ATTR, NAV_ICONS
 from ui.sync_views import render_library_sync_bar
+import agent_quota
 import l0_guard
 from markdown_render import query
 
 
-def _desktop_sidebar_badges(key, library):
+def _desktop_sidebar_badges(key, library, agent_home=None):
     """Collect lightweight live counts for persistent sidebar badges."""
     badges = {}
-    if library is None:
-        return badges
-    if library.role == "personal":
+    if library is not None and library.role == "personal":
         try:
             l0_cnt = l0_guard.count_proposals(library.root)
             if l0_cnt:
                 badges["l0_review"] = (l0_cnt, "warn")
         except Exception:
             pass
+    q_badge = agent_quota.sidebar_alert_badge(home=agent_home)
+    if q_badge:
+        badges["quotas"] = q_badge
     return badges
 
 
@@ -28,6 +30,7 @@ def desktop_navigation(key, selected, *, back_href="", back_label="", current_la
     routes = [
         ("工作区", "library", "记忆库", {}),
         ("", "activity", "读写动态", {"view": "activity"}),
+        ("", "quotas", "Agent 用量", {"view": "quotas"}),
         ("", "skills", "技能", {"tab": "skills"}),
     ]
     if key == "primary" and (badges.get("l0_review") or selected == "l0_review"):
@@ -85,6 +88,7 @@ def desktop_results(listing, layers, sources, sort_controls="", label="条目", 
 def web_navigation(key, active=""):
     links = [
         ("读写动态", "activity"),
+        ("Agent 用量", "quotas"),
         ("客户端接入", "clients"),
         ("共享与同步", "sync_hub"),
         ("记忆规则与索引", "index"),

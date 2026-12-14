@@ -42,6 +42,7 @@ from library_paths import (  # noqa: E402
     resolve_libraries,
     unavailable_issue,
 )
+import agent_quota  # noqa: E402
 import audit_log  # noqa: E402
 import cli_updater  # noqa: E402
 import entry_fields  # noqa: E402
@@ -456,6 +457,14 @@ class Handler(BaseHTTPRequestHandler):
     _return_filters = MemoryFilters()
     _draft_memory_scope = ""
 
+    def _quota_service(self):
+        agent_home = getattr(self.server, "agent_home", None)
+        svc = getattr(self.server, "quota_service", None)
+        if svc is None or svc.home != agent_home:
+            svc = agent_quota.QuotaService(home=agent_home)
+            self.server.quota_service = svc
+        return svc
+
     def page(self, code=HTTPStatus.OK, entry=Entry(), key="primary", **kwargs):
         if self.wants_editor_reply() and code >= 400:
             return self.respond_json(code, {"error": kwargs.get("error") or "保存失败，请检查输入。"})
@@ -470,6 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.token,
                 entry=entry,
                 agent_home=agent_home,
+                quota_service=self._quota_service(),
                 **kwargs,
             ),
         )
@@ -505,6 +515,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/sync_jobs":
             self.show_inline_sync_jobs()
+            return
+        if url.path == "/api/quotas":
+            self.respond_json(HTTPStatus.OK, self._quota_service().status_payload())
             return
         self._run_for_environment(self._get, url)
 
@@ -557,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
                 or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
-                                "clients", "memory_import", "l0_review", "upkeep", "activity"}
+                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas"}
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or import_client not in memory_import.CLIENTS))
                 or (view == "l0_review" and (key != "primary" or tab != "memory"))
             ):
@@ -618,6 +631,9 @@ class Handler(BaseHTTPRequestHandler):
             "upkeep_applied": "整理建议已应用（原内容已在本机回收站保留历史版本备份）。",
             "upkeep_dismissed": "已忽略该条整理建议（条目内容变化后会重新评估）。",
             "upkeep_reset": "已恢复所有被忽略的整理建议。",
+            "quotas_saved": "Agent 用量设置已保存。",
+            "quotas_cleared": "本地 Agent 用量扫描缓存已清除。",
+            "quotas_refreshed": "已重新扫描本机各 Agent 日志。",
         }
         notice = notices.get(params.get("notice", [""])[0], "")
         self.page(
@@ -671,6 +687,10 @@ class Handler(BaseHTTPRequestHandler):
             "/l0_review",
             "/upkeep",
             "/cli_update",
+            "/api/quotas/refresh",
+            "/api/quotas/agy",
+            "/api/quotas/config",
+            "/api/quotas/clear",
         }
         if self.path not in allowed_routes:
             self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
@@ -738,6 +758,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/cli_update":
             self.handle_cli_update(fields)
+            return
+        if self.path == "/api/quotas/agy":
+            # A dedicated request thread keeps file polling and navigation responsive.
+            result = agent_quota.refresh_agy(home=getattr(self.server, "agent_home", None),
+                                             manual=fields.get("manual") == "1")
+            self.respond_json(HTTPStatus.OK, {"refresh": result,
+                                             "state": self._quota_service().status_payload(scan=False)})
+            return
+        if self.path == "/api/quotas/refresh":
+            self.handle_quota_refresh(fields)
+            return
+        if self.path == "/api/quotas/config":
+            self.handle_quota_config(fields)
+            return
+        if self.path == "/api/quotas/clear":
+            self.handle_quota_clear(fields)
             return
         if self.path == "/l0_review":
             self.handle_l0_review(fields)
@@ -936,6 +972,75 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond_json(self, status, data):
         self.respond(status, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8")
+
+    def _wants_json(self):
+        return "application/json" in (self.headers.get("Accept") or "")
+
+    def handle_quota_refresh(self, fields):
+        svc = self._quota_service()
+        result = svc.trigger_refresh(manual=fields.get("auto", "") != "1")
+        state = svc.status_payload(scan=False)
+        if self._wants_json():
+            self.respond_json(HTTPStatus.OK, {"ok": True, "refresh": result, "state": state})
+            return
+        key = fields.get("library", "primary")
+        self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_refreshed") + "#feedback")
+
+    def handle_quota_config(self, fields):
+        svc = self._quota_service()
+        agent_home = getattr(self.server, "agent_home", None)
+        enabled_raw = fields.get("enabled")
+        enabled = None if enabled_raw is None else (enabled_raw in {"1", "true", "on"})
+        poll_sec = None
+        if "poll_interval_sec" in fields and fields["poll_interval_sec"] != "":
+            try:
+                poll_sec = int(fields["poll_interval_sec"])
+            except ValueError:
+                poll_sec = agent_quota.DEFAULT_POLL_INTERVAL_SEC
+        lookback_days = None
+        if "lookback_days" in fields and fields["lookback_days"] != "":
+            try:
+                lookback_days = int(fields["lookback_days"])
+            except ValueError:
+                lookback_days = agent_quota.DEFAULT_LOOKBACK_DAYS
+        warn_pct = None
+        if "warn_used_percent" in fields and fields["warn_used_percent"] != "":
+            try:
+                warn_pct = int(fields["warn_used_percent"])
+            except ValueError:
+                warn_pct = agent_quota.DEFAULT_WARN_USED_PERCENT
+        metric = fields.get("display_metric") or None
+        providers = None
+        if fields.get("providers_present") == "1":
+            providers = {
+                pid: (fields.get(f"provider_{pid}") in {"1", "true", "on"})
+                for pid in agent_quota.PROVIDER_ORDER
+            }
+        cfg = agent_quota.update_config(
+            enabled=enabled,
+            agy_usage_enabled=(fields.get("agy_usage_enabled") == "1" if providers is not None else None),
+            poll_interval_sec=poll_sec,
+            lookback_days=lookback_days,
+            warn_used_percent=warn_pct,
+            display_metric=metric,
+            providers=providers,
+            home=agent_home,
+        )
+        state = svc.status_payload(scan=bool(cfg["enabled"]))
+        if self._wants_json():
+            self.respond_json(HTTPStatus.OK, {"ok": True, "config": cfg, "state": state})
+            return
+        key = fields.get("library", "primary")
+        self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_saved") + "#feedback")
+
+    def handle_quota_clear(self, fields):
+        agent_home = getattr(self.server, "agent_home", None)
+        cleared = agent_quota.clear_cache(home=agent_home)
+        if self._wants_json():
+            self.respond_json(HTTPStatus.OK, {"ok": True, "cleared": cleared, "state": self._quota_service().status_payload(scan=False)})
+            return
+        key = fields.get("library", "primary")
+        self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_cleared") + "#feedback")
 
     def handle_cli_update(self, fields):
         action = fields.get("action")

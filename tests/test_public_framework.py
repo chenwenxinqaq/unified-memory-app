@@ -564,6 +564,9 @@ class PublicFrameworkTests(unittest.TestCase):
         patch = dsh_home / "cordis.patch.yml"
         original = b"\xef\xbb\xbf---\r\n# keep this comment\r\n  - id: other-plugin\r\n    disabled: !!js false\r\n...\r\n"
         patch.write_bytes(original)
+        instructions = dsh_home / "AGENTS.md"
+        user_text = b"Keep this.\r\nNo final newline"
+        instructions.write_bytes(user_text)
         command = [sys.executable, str(CODE / "manager/manager.py"), "--port", "0"]
         env = {**self.environment(), "DSH_HOME": str(dsh_home)}
         with subprocess.Popen(command, stdout=subprocess.PIPE, text=True, env=env) as manager:
@@ -582,6 +585,8 @@ class PublicFrameworkTests(unittest.TestCase):
 
                 self.assertIn("DeepSeek Harness 配置已保存", click("connect"))
                 configured = patch.read_bytes()
+                self.assertTrue(instructions.read_bytes().startswith(user_text))
+                self.assertIn('memory_list(sort="updated", compact=true, limit=5)', instructions.read_text())
                 self.assertIn(b"\r\n  - insert:\r\n", configured)
                 self.assertIn(b"serverName: unified_memory", configured)
                 self.assertIn(b"    disabled: !!js false\r\n", configured)
@@ -589,11 +594,14 @@ class PublicFrameworkTests(unittest.TestCase):
                 self.assertEqual(patch.read_bytes(), configured)
                 click("disconnect")
                 self.assertEqual(patch.read_bytes(), original)
+                self.assertEqual(instructions.read_bytes(), user_text)
+                instructions.unlink()
                 patch.write_text("[] # empty\n")
                 click("connect")
                 self.assertNotIn("\n[]", patch.read_text())
                 click("disconnect")
                 self.assertEqual(patch.read_text(), "[] # empty\n")
+                self.assertFalse(instructions.exists())
             finally:
                 manager.terminate()
 

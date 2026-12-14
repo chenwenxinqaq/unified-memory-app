@@ -1416,6 +1416,7 @@ def _extract_theirs_conflict_copy(root, rel_path, stamp, text=None):
 # A policy-only fingerprint would silently discard user additions on first pull.
 _LEGACY_SEED_HASHES = {
     "MEMORY.md": {
+        "f776ae3a3779d579a69c9294d8c87460e312e5ce1cf067fedabdbc0313545b01",  # v0.1.42
         "e087da62155347894def0546e13c3d455467e6eba8b1e65c69cf3e229d99b004",
         "aebb74c3cf7b1147fc0b03e39f11741bc58cdb3fc03f473f74ca9f7d9f701915",
         "f05d5afcde3fa75df03809856b72f4e1e226cd4a5d2a6c25cadc8117b307a035",
@@ -1428,6 +1429,7 @@ _LEGACY_SEED_HASHES = {
         "2b6d38ec2345e8232b195086db04f7865d0a356c53a5622874417c7534fbf313",
     },
     "skills/unified-memory/SKILL.md": {
+        "473e456d1a44e5130b6a48ca6f6f50bd4675fdd17f9f1fc9d8a560115baa2da5",  # v0.1.42
         "2d4bc217313aa7cf5734031c9f5685041dead658bc1d99d83015f1598682bb80",
         "ff651cba7be8580cef76fa493f47567ab68f2799b9631c0f210f60afbfe46bc2",
         "64d09af2c09a75960d129734077e9ea3b4957ba9ed9fa5b9680e7621e80eb064",

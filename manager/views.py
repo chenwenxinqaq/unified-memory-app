@@ -79,6 +79,7 @@ from ui.activity import (
     render_activity_panel,
     render_overview,
 )
+from ui.quotas import render_quotas_panel
 
 from ui.skills import filter_skills, render_skills_overview, render_skills_tab
 from ui.navigation import (
@@ -148,6 +149,7 @@ def render(
     agent_home=None,
     import_draft=None,
     import_client="codex",
+    quota_service=None,
 ):
     if entry is None:
         entry = _EMPTY_ENTRY
@@ -486,6 +488,9 @@ def render(
             key, agent_home=agent_home, root=library.root, token=token, readonly=library.is_readonly, return_view="activity",
             store=library.store, filters=filters.params(), libraries=libraries,
         )
+    elif view == "quotas":
+        heading = "Agent 用量"
+        reader = render_quotas_panel(key, token, service=quota_service, agent_home=agent_home)
     elif view == "clients":
         heading = "客户端接入"
         reader = render_agent_panel(token, key, agent_home=agent_home, library=library, flat=True)
@@ -669,7 +674,7 @@ def render(
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)
-    settings = section in {"clients", "sync_hub", "l0_review", "activity"}
+    settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas"}
     reading = not (home or settings or editor_html)
     memory_tab = not settings and section != "index"
     mode_tabs = (
@@ -694,7 +699,7 @@ def render(
             platform="desk" if DESKTOP else "web", mode="wb-browse" if home else "wb-reading",
             key=escape(key), heading=escape(heading), list_url=escape(query(**link_params)),
             skip_target="filter-q" if home else "detail-title", back_label="搜索结果" if q else ("待我关注" if lens == "attention" else "记忆库"),
-            rail=workbench.rail(libraries, key, current, filters=filters, overview=overview, desktop=DESKTOP, token=token),
+            rail=workbench.rail(libraries, key, current, filters=filters, overview=overview, desktop=DESKTOP, token=token, agent_home=agent_home),
             column=column, placeholder=placeholder,
             list_feedback=(feedback + unreadable_note) if home else "", feedback="" if home else feedback,
             badges=detail_badges, toolbar=detail_toolbar, attributes=attributes, reader=reader,
@@ -736,7 +741,7 @@ def render(
             desk_back_href = query(**link_params)
             desk_back_label = "搜索结果" if q else "记忆库"
             desk_current_label = heading
-        desk_badges = _desktop_sidebar_badges(key, library)
+        desk_badges = _desktop_sidebar_badges(key, library, agent_home=agent_home)
 
     page_class = "library-home" if home else "memory-page"
     if settings:
@@ -762,7 +767,7 @@ def render(
             else {}
         ),
         work_rail=workbench.rail(libraries, key, current, section="library" if memory_tab else section,
-                                 desktop=DESKTOP, token=token),
+                                 desktop=DESKTOP, token=token, agent_home=agent_home),
         web_dialog=workbench.WEB_DIALOG.substitute(),
         active_library=escape(key),
         page_class=page_class,

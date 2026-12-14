@@ -29,6 +29,7 @@ SCRIPT_PARTS = (
     "sync.js",
     "updater.js",
     "review.js",
+    "quota.js",
     "workbench.js",
 )
 
@@ -53,7 +54,7 @@ def load_style(desktop=None):
     parts = list(STYLE_PARTS)
     if is_desktop:
         parts.append(DESKTOP_STYLE)
-    parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css"))
+    parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css", "quotas.css"))
     return b"\n".join((STYLES_DIR / name).read_bytes() for name in parts)
 
 

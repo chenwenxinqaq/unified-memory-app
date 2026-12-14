@@ -183,9 +183,27 @@ Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加�
 
 中文自然问句在没有常规结果时，可通过两个独立的概念线索补充弱匹配。具体数值和属性问题会过滤缺少相应证据的候选。弱匹配需核对原文，不用于自动注入或同名写入判断。
 
+### Agent 用量和套餐快照
+
+「Agent 用量」默认关闭。启用后按设置的间隔读取本地文件。Codex、Claude Code、DeepSeek Harness 和所有客户端的 Token 统计都只读取本机文件。CLI 的 `umem quota status` 仅读取本地日志和缓存。`umem usage` 单独统计记忆工具返回的上下文。
+
+如需联网查询，在「Agent 用量 → 设置」同时勾选 Antigravity 和「联网查询 Antigravity 额度」。用量页可见且窗口有焦点时，首次到期即调用 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)，以后每 15 分钟查询一次。切到后台或离开页面后停止发起新查询，回到前台只补一次到期查询。「刷新」可手动查询，30 秒内复用结果。多个标签和本机管理器共享查询锁和冷却时间。该间隔独立于本地文件轮询。
+
+使用已登录的 Antigravity CLI（1.5.22 或更高）当前账号，可能与桌面账号不同。只保存额度组、窗口读数和刷新状态，失败时标记并保留最近 24 小时的上次成功读数。切换账号后可清除缓存再刷新。关闭联网查询后恢复读取可选本地快照。不改动客户端状态栏，MCP 和后台任务不会触发查询。
+
+Codex 的会话日志包含 `rate_limits`。其余三家的会话文件能统计 Token，无法据此推算套餐百分比。可选快照放在本机配置目录下的 `quota/`（默认 `~/.config/unified-memory/quota/`），可只保留下表字段。应用不会自动生成或同步这些文件。
+
+| 文件 | 读取内容 |
+| --- | --- |
+| `antigravity.json` | [Antigravity 用量导出](https://antigravity.google/docs/cli/commands/usage/)的 `command.name=usage`、`command.data.groups[].name` 和 `buckets[]`，或 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/) 的 `quota` 对象。只显示提供剩余比例的窗口。 |
+| `claude.json` | [Claude Code 状态栏](https://code.claude.com/docs/en/statusline)中的 `rate_limits.five_hour` 和 `rate_limits.seven_day`，各含已用百分比和可选重置时间。 |
+| `deepseek.json` | [DeepSeek API 余额](https://api-docs.deepseek.com/api/get-user-balance/)的 `balance_infos[]` 中的币种与总余额。该数值属于导出的 API 账号，不代表 Harness 套餐百分比。 |
+
+仅保存需要的用量字段，避免保存完整状态栏输入、账号信息或凭据。每家只读取一个快照，切换账号时请更换或移除旧文件。按文件修改时间和可选的 ISO 8601 格式 `observed_at` 中较早的时间计算，超过 24 小时停止展示。已过重置时间的窗口不参与汇总和预警。清除扫描缓存会保留手动放入的快照。
+
 ### DeepSeek Harness
 
-在「客户端接入」的 DeepSeek Harness 卡片点「接入」，或运行 `umem connect deepseek`。应用通过官方 `@deepseek-ai/dsh-mcp-client` 把本地记忆服务加到 `~/.dsh/cordis.patch.yml`，已有插件配置会保留。Harness 使用自定义 `DSH_HOME` 时，请用同一个环境变量运行 `umem connect deepseek` 和 `umem disconnect deepseek`。重启 Harness 后，在新会话输入「用 Unified Memory 搜索我的记忆」，回到「读写动态」核对调用。可从同一卡片断开。 [DeepSeek Harness 官方记忆 MCP 指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/mcp-memory.zh.md)
+在「客户端接入」的 DeepSeek Harness 卡片点「接入」，或运行 `umem connect deepseek`。应用通过官方 `@deepseek-ai/dsh-mcp-client` 把本地记忆服务加到 `~/.dsh/cordis.patch.yml`，已有插件配置会保留。同步时在 `$DSH_HOME/AGENTS.md`（默认 `~/.dsh/AGENTS.md`）维护独立指令块，断开时移除该块。自动模式下，在新会话问「我最近在做什么」会提示模型先核对近期记忆。仅 skill 模式仍需明确启用。Harness 使用自定义 `DSH_HOME` 时，请用同一个环境变量运行 `umem connect deepseek` 和 `umem disconnect deepseek`。重启 Harness 后，在新会话输入「用 Unified Memory 搜索我的记忆」，回到「读写动态」核对调用。可从同一卡片断开。 [DeepSeek Harness 官方记忆 MCP 指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/mcp-memory.zh.md)
 
 ### Claude Desktop
 

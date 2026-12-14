@@ -30,6 +30,26 @@ class ActivationModeTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
 
+    def test_dsh_automatic_recaps_are_scoped_and_reversible(self):
+        folder = self.home / ".dsh"
+        folder.mkdir()
+        rules = folder / "AGENTS.md"
+        self.cli("connect", "deepseek")
+        self.assertEqual(self.agent("deepseek")["components"]["instructions"]["state"], "managed")
+        self.assertIn("我当前在干什么", rules.read_text())
+        self.cli("activation", "skill-only")
+        self.assertIn("仅 skill 模式", rules.read_text())
+        self.assertNotIn("memory_list(", rules.read_text())
+        self.cli("activation", "automatic")
+        self.assertEqual(rules.read_text().count('memory_list(sort="updated"'), 1)
+        patch = folder / "cordis.patch.yml"
+        before = patch.read_bytes()
+        rules.write_text(rules.read_text().replace("我当前在干什么", "手工修改"))
+        for action in ("connect", "disconnect"):
+            self.assertNotEqual(self.run_cli(action, "deepseek").returncode, 0)
+            self.assertEqual(patch.read_bytes(), before)
+            self.assertIn("手工修改", rules.read_text())
+
     def test_default_and_invalid_policy(self):
         self.assertEqual(self.cli("activation"), {"mode": "automatic"})
         self.config.mkdir(parents=True, exist_ok=True)
@@ -113,6 +133,8 @@ read = req("tools/call", {"name":"memory_read", "arguments":{"path":"methods/man
 activation_policy.save_activation_mode("automatic")
 print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
                   "written":written, "read":read, "restored":req("initialize")["instructions"]}))''')
+        self.assertIn("memory_list(sort='updated', compact=true, limit=5)", result["automatic"])
+        self.assertNotIn("memory_list(", result["manual"])
         self.assertIn("use memory_search(compact=true)", result["automatic"])
         self.assertNotIn("Capture verified", result["manual"])
         self.assertIn("skill-only", result["manual"])

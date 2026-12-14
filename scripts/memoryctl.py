@@ -40,6 +40,7 @@ from library_paths import (
     verify_scope_runtime,
 )
 import activation_policy
+import agent_quota
 import audit_log
 import async_sync
 import entry_fields
@@ -189,6 +190,7 @@ if not index_start:
 # policy is reported for review, never overwritten by an upgrade.
 STOCK_LIBRARY_DOCS = {
     "MEMORY.md": {
+        "bb3e6793dbd6bf7ac62049b680360a45816595689ed1793e17eaaf310b82e7c9",  # v0.1.42
         # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
         "e277d9392c4e75022f008fd09373054f7a6f0a2a522168f7c2104a2975d854f5",
         "9ee3fc48625746d32137c6a113dac9f04d3071879f1b10adb81c011fb4d8fd44",
@@ -205,6 +207,7 @@ STOCK_LIBRARY_DOCS = {
         "76018af5c5072e4a198ed5f362b464facc6062501d7f9a46e347e8d0d847a476",
     },
     "skills/unified-memory/SKILL.md": {
+        "22c95e3d4ceb69bc7eb7925157f92caca6db617476d1297e6b3dcf4381597878",  # v0.1.42
         # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
         "2ac3c5c9fdfe297d01a46f8c4700391f7da77b2c60353af0f9070add1fbc3e6a",
         "0d8492b805c7689bbb62ff13c477fe8664d1ef335ecc575d2119d793f7e96aad",
@@ -853,6 +856,7 @@ def agent_specs(home=None):
             "mode": "dsh_patch",
             "detect_paths": [dsh_home],
             "mcp_path": dsh_home / "cordis.patch.yml",
+            "instructions": dsh_home / "AGENTS.md",
             "skills_dir": skill_dirs["deepseek"],
         },
     }
@@ -2344,6 +2348,53 @@ def disconnect_gemini(spec, restore, force=False):
     return {"id": "gemini", "state": "unmanaged", "changes": changes}
 
 
+def prepare_dsh_instructions(spec, restore, *, connect, force=False):
+    """Validate before editing the MCP patch. Keep user bytes outside our block intact."""
+    path = spec["instructions"]
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RuntimeError(f"DeepSeek Harness 指令须为普通文件：{path}")
+    old = path.read_bytes().decode("utf-8") if path.exists() else ""
+    parsed = extract_managed_md(old, path)
+    desired = desired_agent_instructions("deepseek")
+    if parsed and not force and parsed[1] != desired and sha256_text(parsed[1]) != restore.get("instructions_block_hash"):
+        raise RuntimeError(f"DeepSeek Harness 的托管指令已被编辑，请核对 {path}")
+    if connect:
+        if not parsed:
+            restore["instructions_existed"] = path.exists()
+            restore["instructions_separator"] = "" if not old or old.endswith("\n") else "\n"
+            new = old + restore["instructions_separator"] + desired + "\n"
+        else:
+            new = parsed[0] + desired + parsed[2]
+        restore["instructions_block_hash"] = sha256_text(desired)
+    elif parsed:
+        before, _, after = parsed
+        if restore.get("instructions_separator") == "\n" and before.endswith("\n"):
+            before = before[:-1]
+        new = before + after.removeprefix("\n")
+        if not new and not restore.get("instructions_existed", True):
+            return path, None
+    else:
+        return None
+    return (path, new) if old != new else None
+
+
+def configure_dsh(spec, restore, changes, *, connect, force=False):
+    update = prepare_dsh_instructions(spec, restore, connect=connect, force=force)
+    path = spec["mcp_path"]
+    if connect:
+        restore.setdefault("dsh_patch_created", not path.exists() and not path.is_symlink())
+        save_restore("deepseek", restore)
+    if edit_dsh_patch(path, connect=connect, force=force, created=restore.get("dsh_patch_created", False)):
+        changes.append(f"updated DeepSeek Harness MCP in {path}")
+    if update:
+        instructions, text = update
+        if text is None:
+            instructions.unlink()
+        else:
+            atomic_write(instructions, text)
+        changes.append(f"updated DeepSeek Harness instructions in {instructions}")
+
+
 def connect_agent(agent_id, spec, dry_run=False):
     """Connect one agent safely with marker-block, MCP merge, and unified skills sync."""
     if dry_run:
@@ -2360,15 +2411,6 @@ def connect_agent(agent_id, spec, dry_run=False):
             return result
         for changed in ensure_stable_shims():
             changes.append(f"wrote launcher {changed}")
-        if spec.get("mode") == "dsh_patch":
-            path = spec["mcp_path"]
-            restore.setdefault("dsh_patch_created", not path.exists() and not path.is_symlink())
-            save_restore(agent_id, restore)
-            if edit_dsh_patch(path, connect=True):
-                changes.append(f"configured DeepSeek Harness MCP in {path}")
-            sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
-            save_restore(agent_id, restore)
-            return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
         if spec.get("mode") == "agy_plugin":
             _check_agy_plugin_dirs(spec)
             pdir = spec["plugin_dir"]
@@ -2404,7 +2446,9 @@ def connect_agent(agent_id, spec, dry_run=False):
         inst_path = spec.get("instructions")
         mcp_path = _agent_mcp_path(agent_id, spec, restore)
 
-        if inst_path is not None:
+        if spec.get("mode") == "dsh_patch":
+            configure_dsh(spec, restore, changes, connect=True)
+        elif inst_path is not None:
             if inst_path.is_symlink():
                 raise RuntimeError(f"{inst_path} is a symlink; remove or convert it to a regular file first.")
             existed_before = inst_path.is_file()
@@ -2430,7 +2474,7 @@ def connect_agent(agent_id, spec, dry_run=False):
             restore["instructions_block_hash"] = sha256_text(desired_agent_instructions(agent_id))
 
         # 2. MCP config
-        if spec["mcp_type"] == "json":
+        if spec.get("mcp_type") == "json":
             data = read_json_mcp(mcp_path)
             if agent_id in {"workbuddy", "claude-desktop"} and "mcp_had_previous" not in restore:
                 restore["mcp_file_existed"] = mcp_path.exists()
@@ -2450,7 +2494,7 @@ def connect_agent(agent_id, spec, dry_run=False):
                 servers[spec["mcp_key"]] = desired
                 atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
                 changes.append(f"updated mcpServers.{spec['mcp_key']} in {mcp_path}")
-        else:
+        elif spec.get("mcp_type") == "toml":
             toml_text = mcp_path.read_text(encoding="utf-8") if mcp_path.is_file() else ""
             orig_toml = toml_text
             toml_text = restore_legacy_codex_memories(toml_text, restore)
@@ -2547,13 +2591,6 @@ def disconnect_agent(agent_id, spec, force=False):
             result = disconnect_gemini(spec, restore, force=force)
             reconcile_agy_rule_after_gemini(result["changes"])
             return result
-        if spec.get("mode") == "dsh_patch":
-            path = spec["mcp_path"]
-            if edit_dsh_patch(path, connect=False, force=force, created=restore.get("dsh_patch_created", False)):
-                changes.append(f"removed Unified Memory MCP from {path}")
-            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
-            forget_restore(agent_id)
-            return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
         if spec.get("mode") == "agy_plugin":
             _check_agy_plugin_dirs(spec)
             pdir = spec["plugin_dir"]
@@ -2583,7 +2620,9 @@ def disconnect_agent(agent_id, spec, force=False):
         inst_path = spec.get("instructions")
         mcp_path = _agent_mcp_path(agent_id, spec, restore)
 
-        if inst_path is not None and inst_path.is_file() and not inst_path.is_symlink():
+        if spec.get("mode") == "dsh_patch":
+            configure_dsh(spec, restore, changes, connect=False, force=force)
+        elif inst_path is not None and inst_path.is_file() and not inst_path.is_symlink():
             text = inst_path.read_text(encoding="utf-8")
             parsed = extract_managed_md(text, inst_path)
             if parsed is not None:
@@ -2600,7 +2639,7 @@ def disconnect_agent(agent_id, spec, force=False):
                     atomic_write(inst_path, cleaned)
                     changes.append(f"removed managed block from {inst_path}")
 
-        if spec["mcp_type"] == "json" and mcp_path.is_file():
+        if spec.get("mcp_type") == "json" and mcp_path.is_file():
             data = read_json_mcp(mcp_path)
             servers = data.get("mcpServers") or {}
             if spec["mcp_key"] in servers:
@@ -2626,7 +2665,7 @@ def disconnect_agent(agent_id, spec, force=False):
                     mcp_path.resolve().unlink()
                 else:
                     atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        elif spec["mcp_type"] == "toml" and mcp_path.is_file():
+        elif spec.get("mcp_type") == "toml" and mcp_path.is_file():
             orig_toml = mcp_path.read_text(encoding="utf-8")
             text = without_toml_markers(orig_toml)
             loc = locate_toml_mcp(text, mcp_path)
@@ -3610,6 +3649,19 @@ def main():
     p_usage = sub.add_parser("usage", help="Report how much memory context clients received and used.")
     p_usage.add_argument("--days", type=float, default=7, help="Look back this many days (default 7).")
 
+    p_quota = sub.add_parser("quota", help="Inspect local usage and quota snapshots. Foreground AGY queries are configured in the workbench.")
+    quota_sub = p_quota.add_subparsers(dest="quota_cmd", required=True)
+    p_q_status = quota_sub.add_parser("status", help="Show local agent token usage and local quota snapshots.")
+    p_q_status.add_argument("--refresh", action="store_true", help="Rescan modified local agent logs before showing status.")
+    p_q_status.add_argument("--days", type=int, choices=list(agent_quota.ALLOWED_LOOKBACK_DAYS), help="Override lookback window (7, 30, or 0 for all).")
+    p_q_status.add_argument("--provider", choices=list(agent_quota.PROVIDER_ORDER), help="Limit output to one agent.")
+    p_q_status.add_argument("--json", action="store_true", help="Emit JSON output.")
+    p_q_enable = quota_sub.add_parser("enable", help="Enable local agent usage monitoring (globally and optionally for one agent).")
+    p_q_enable.add_argument("provider", nargs="?", choices=list(agent_quota.PROVIDER_ORDER), help="Optional specific agent to enable.")
+    p_q_disable = quota_sub.add_parser("disable", help="Disable local agent usage monitoring (globally or for one agent).")
+    p_q_disable.add_argument("provider", nargs="?", choices=list(agent_quota.PROVIDER_ORDER), help="Optional specific agent to disable.")
+    quota_sub.add_parser("clear", help="Delete local incremental scan cache.")
+
     p_lint = sub.add_parser("lint", help="Report consolidation problems: index drift, stale snapshots, duplicate topics.")
     p_lint.add_argument("--library", default="personal", help="Library id, or '*' for every mounted library.")
     p_lint.add_argument("--stale-days", type=int, default=90, help="Flag L3 snapshots older than this (default 90).")
@@ -3944,6 +3996,51 @@ def main():
         report = audit_log.usage_stats(audit_log.read_events(since=since))
         report["days"] = args.days
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "quota":
+        if args.quota_cmd == "enable":
+            providers = {args.provider: True} if args.provider else None
+            cfg = agent_quota.update_config(enabled=True, providers=providers)
+            print(json.dumps({"ok": True, "config": cfg}, ensure_ascii=False, indent=2))
+        elif args.quota_cmd == "disable":
+            if args.provider:
+                cfg = agent_quota.update_config(providers={args.provider: False})
+            else:
+                cfg = agent_quota.update_config(enabled=False)
+            print(json.dumps({"ok": True, "config": cfg}, ensure_ascii=False, indent=2))
+        elif args.quota_cmd == "clear":
+            cleared = agent_quota.clear_cache()
+            print(json.dumps({"ok": True, "cleared": cleared}, ensure_ascii=False, indent=2))
+        elif args.quota_cmd == "status":
+            if args.days:
+                agent_quota.update_config(lookback_days=args.days)
+            svc = agent_quota.QuotaService()
+            data = svc.status_payload(scan=True)
+            if args.provider:
+                data["providers"] = [p for p in data["providers"] if p["provider"] == args.provider]
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False, indent=2))
+            else:
+                cfg = data["config"]
+                if not cfg["enabled"]:
+                    print("Agent 用量监测当前未启用。运行 `umem quota enable` 开启。此命令只读本地用量和额度缓存。")
+                else:
+                    s = data["summary"]
+                    w_lbl = "全部" if cfg["lookback_days"] == 0 else f"近 {cfg['lookback_days']} 天"
+                    print(f"{w_lbl}合计: {s['period_tokens']:,} tokens ({s['period_turns']} 轮) | 今日: {s['today_tokens']:,} tokens")
+                    for item in data["providers"]:
+                        quota = item.get("quota") or {}
+                        plan = f" · {quota['plan']}" if quota.get("plan") else ""
+                        print(f"\n{item['display_name']}{plan} [{item['status']}]")
+                        print(f"  今日: {item['today']['total_tokens']:,} tokens ({item['today']['turns']} 轮) | {w_lbl}: {item['period']['total_tokens']:,} tokens ({item['sessions_period']} 会话)")
+                        if item["enabled"] and item["quota_status"]:
+                            print("  " + item["quota_status"], item["quota_hint"])
+                        if quota.get("source") == "agy_cli":
+                            print(f"  AGY CLI 账号 · {quota['observed_at']} {item['quota_hint']}")
+                        for grp in quota.get("groups") or []:
+                            for w in grp.get("windows") or []:
+                                reset = w.get("reset_at") or "暂未安排"
+                                extra = " [已过重置时间]" if w.get("passed_reset") else ""
+                                print(f"  {grp['name']} · {w['label']}: 剩余 {w['remaining_percent']:.1f}% (已用 {w['used_percent']:.1f}%) | 重置: {reset}{extra}")
     elif args.command == "l0":
         from unimem_engine import MemoryStore
         scheduler = async_sync.DetachedSyncScheduler() if args.l0_cmd == "approve" else None

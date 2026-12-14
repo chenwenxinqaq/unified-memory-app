@@ -103,7 +103,7 @@ def _layer_table(by_layer):
           </div>"""
 
 
-def _usage_section(today, week):
+def _usage_section(today, week, *, key="primary"):
     """Context-cost block on the activity page: tokens returned to AI clients and how much was read."""
     by_layer = week.get("by_layer")
     if not (week.get("tokens_total") or week.get("searches") or week.get("session_injections")) and not any(
@@ -149,10 +149,11 @@ def _usage_section(today, week):
                  else '<p class="act-meta">近 7 天没有读取过搜索结果。</p>')
     note = ("token 为估算值：中文 1 字约 1 token，其他约 4 字符 1 token。"
             "「被读取」指同一客户端在下一次搜索前、30 分钟内读了这条结果。")
+    quotas_href = escape(query(library=key, view="quotas"))
     return f"""
         <section class="activity-usage" aria-labelledby="usage-heading">
           <div class="usage-head"><h3 id="usage-heading">上下文用量</h3>
-            <span class="usage-hint" title="{escape(note)}">估算 ⓘ</span></div>
+            <span class="usage-hint" title="{escape(note)}">估算 ⓘ · <a href="{quotas_href}">查看 Agent 套餐额度 →</a></span></div>
           <div class="usage-stats">{stat_html}</div>
           {_layer_table(by_layer) if by_layer else ""}
           <div class="usage-cols">
@@ -499,7 +500,7 @@ def render_activity_panel(key, agent_home=None, root=None, token="", readonly=Fa
 
     recent_cols = _recent_activity(summary, key, titles if scoped else {}, libraries, filters, show_empty=False)
     usage_week = summary.get("usage_7d") or {}
-    usage_section = _usage_section(summary.get("usage_today") or {}, usage_week)
+    usage_section = _usage_section(summary.get("usage_today") or {}, usage_week, key=key)
     days = summary.get("daily") or []
     legacy = summary.get("legacy")
     has_activity = any(d["reads"] or d["writes"] for d in days)

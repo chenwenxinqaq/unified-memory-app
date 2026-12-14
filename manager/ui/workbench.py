@@ -4,6 +4,7 @@ from html import escape
 from string import Template
 
 from ui.constants import CUR_ATTR, LAYER_SHORT, NAV_ICONS
+import agent_quota
 import environment_scope
 import upkeep
 from ui import attention
@@ -79,7 +80,7 @@ def through_lens(filters, signals, topics, entries):
     return ({path: item for path, item in topics.items() if keep(item)}, [item for item in entries if keep(item)])
 
 
-def rail(libraries, key, current, *, filters=None, overview=None, section="library", desktop=True, token=""):
+def rail(libraries, key, current, *, filters=None, overview=None, section="library", desktop=True, token="", agent_home=None):
     library = libraries[key]
     switch = library_nav_html(libraries, key, compact=True, tab="skills" if section == "skills" else "")
     if not switch:
@@ -115,12 +116,18 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         layers.append(f'<a class="wb-view" href="{escape(target)}"{CUR_ATTR if selected and layer == code else ""}>'
                       f'<b class="wb-tag layer-badge layer-{code}">{code}</b><span>{text}</span><small data-count="{code}">{count}</small></a>')
     links = []
-    for name, text, fields in (("activity", "读写动态", {"view": "activity"}), ("skills", "技能", {"tab": "skills"}),
+    quota_badge = agent_quota.sidebar_alert_badge(home=agent_home)
+    for name, text, fields in (("activity", "读写动态", {"view": "activity"}), ("quotas", "Agent 用量", {"view": "quotas"}),
+                               ("skills", "技能", {"tab": "skills"}),
                                ("clients", "客户端接入", {"view": "clients"}), ("sync_hub", "共享与同步", {"view": "sync_hub"}),
                                ("index", "记忆规则与索引", {"view": "index"})):
         glyph = "sync" if name == "sync_hub" else name
+        badge_html = ""
+        if name == "quotas" and quota_badge:
+            cnt, tone = quota_badge
+            badge_html = f'<small class="wb-badge wb-badge-{tone}" title="有 {cnt} 个 Agent 额度触发预警">{cnt}</small>'
         links.append(f'<a href="{escape(query(library=key, **fields))}"{CUR_ATTR if section == name else ""}>'
-                     f'{icon(glyph)}<span>{text}</span></a>')
+                     f'{icon(glyph)}<span>{text}</span>{badge_html}</a>')
     if desktop:
         update = '<div class="rail-version" id="rail-version" hidden></div>'
     else:

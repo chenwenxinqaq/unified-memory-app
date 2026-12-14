@@ -62,6 +62,7 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.43': '新增 Agent 用量页，支持按需刷新 Antigravity 额度，修复 DeepSeek Harness 规则接入。',
   '0.1.42': '精简环境核对，标明记忆范围，改善中文检索和网页升级。',
   '0.1.41': '桌面更新可同步已安装的独立 CLI。长文目录按原顺序展示。',
   '0.1.40': '减少搜索误匹配，围绕命中内容展示片段，限制长文大纲返回量。',
