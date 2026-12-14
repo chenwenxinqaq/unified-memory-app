@@ -113,6 +113,11 @@ def scope_info(environment_id):
     return {"environment_id": environment_id} if environment_id else {}
 
 
+def entry_scope(environment_id):
+    """Explicit read/write routing for entries, including legacy unscoped documents."""
+    return {"scope": "local" if environment_id else "global", **scope_info(environment_id)}
+
+
 def has_local_hints(*parts):
     return any(_LOCAL_HINT.search(part or "") for part in parts)
 

@@ -30,6 +30,14 @@ class VersionHistoryUITests(unittest.TestCase):
         os.environ["UNIFIED_MEMORY_STATE_DIR"] = str(self.base / "state")
         self.addCleanup(self._restore_env, previous)
 
+        # Other suites may already have imported memoryctl, pinning both
+        # restore directories to the developer's real Claude Desktop install.
+        import memoryctl
+        isolated = patch.multiple(memoryctl, RESTORE_DIR=self.base / "state/global/restore",
+                                  LEGACY_STATE_DIR=self.base / "lib/.state")
+        isolated.start()
+        self.addCleanup(isolated.stop)
+
         self.root = self.base / "lib"
         self.root.mkdir()
         (self.root / "MEMORY.md").write_text(

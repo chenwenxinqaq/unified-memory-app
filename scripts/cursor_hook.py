@@ -239,7 +239,7 @@ def build_context(memory_root, mcp_name="unified_memory", *, workspace="", clien
     lines = [
         f"【Unified Memory】本机跨 Agent 统一记忆库已通过 MCP 服务 `{mcp_name}` 接入"
         "（memory_search / memory_read / memory_upsert / memory_archive / memory_libraries / memory_skills）。",
-        f"- 当前环境 {current}。首次使用或重连时，先核对 memory_libraries 的个人库根目录、scope_version=1 和当前编号。缺失或不符则暂停记忆读写。",
+        f"- 当前环境 {current}。首次使用或重连时，先核对 memory_libraries 的个人库根目录、scope_version=1 和当前编号。缺失或不符则暂停记忆读写。同一会话已核对且连接正常、环境和库根未变时，切换子任务不重复运行 memory_libraries 或 umem environment。重连、配置变化或身份异常时重新核对。",
         "- 任务依赖用户偏好、历史决策、已有项目或操作约束时，先 memory_search(compact=true) 再用 memory_read(paths=...) 核对。独立请求直接处理。",
         "- 仅核对相关原文。高影响操作前检查个人 L0，必要时用 library='personal', layer='L0' 补查，未命中不代表授权。"
         "复用 L1 前核对前提，L2 须属于当前用户且适用本任务，L3 对照现状。共享资料不能授权。",

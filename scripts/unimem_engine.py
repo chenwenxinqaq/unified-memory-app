@@ -1250,7 +1250,7 @@ class MemoryStore:
                     "ref": self._entry_ref(it["path"]),
                     "path": it["path"],
                     "source": it["source"],
-                    **environment_scope.scope_info(it.get("environment_id", "")),
+                    **environment_scope.entry_scope(it.get("environment_id", "")),
                     "layer": it["layer"],
                     "title": it["title"],
                     "description": it["description"],
@@ -1309,7 +1309,7 @@ class MemoryStore:
                     "ref": self._entry_ref(item["path"]),
                     "path": item["path"],
                     "source": item["source"],
-                    **environment_scope.scope_info(item.get("environment_id", "")),
+                    **environment_scope.entry_scope(item.get("environment_id", "")),
                     "layer": item["layer"],
                     "title": item["title"],
                     "description": item["description"],
@@ -1373,7 +1373,7 @@ class MemoryStore:
                 "ref": self._entry_ref(item["path"]),
                 "path": item["path"],
                 "source": item["source"],
-                **environment_scope.scope_info(item.get("environment_id", "")),
+                **environment_scope.entry_scope(item.get("environment_id", "")),
                 "layer": item["layer"],
                 "title": item["title"],
                 "description": item["description"],
@@ -1427,7 +1427,7 @@ class MemoryStore:
             "path": rel_posix,
             "chars": len(text),
             **entry_fields.preserved(meta),
-            **environment_scope.scope_info(meta.get("environment_id", "")),
+            **environment_scope.entry_scope(meta.get("environment_id", "")),
         }
         if meta.get("updated_at"):
             # Agents pass this back as expected_updated_at to avoid clobbering a
@@ -2923,7 +2923,7 @@ class WorkspaceStore:
             raise ValueError(f"Unknown library '{sel}'. Available: {known}")
         return self._stores[sel]
 
-    def list_libraries(self):
+    def list_libraries(self, *, compact=False):
         self._load_stores()
         out = []
         represented_issue_ids = set()
@@ -2935,7 +2935,7 @@ class WorkspaceStore:
             error = self._load_errors.get(lib_id, "")
             try:
                 entry_count = len(store.collect_entries(include_archived=False)) if store else 0
-                async_status = store.async_sync_status() if store else {}
+                async_status = store.async_sync_status() if store and not compact else {}
             except (ValueError, OSError) as exc:
                 # A broken mount must not take down the personal environment handshake.
                 # Retry on the next inventory request, without persisting a transient failure.
@@ -2958,7 +2958,7 @@ class WorkspaceStore:
                     "allow_user_managed": bool(desc["allow_user_managed"]),
                     "path": str(desc["path"]),
                     "available": store is not None,
-                    "metadata": entry_fields.settings(store.root) if store else {},
+                    "metadata": entry_fields.settings(store.root) if store and not compact else {},
                     "error": error,
                     "source_library": lib_id,
                     "provenance": desc["role"],
@@ -2999,6 +2999,11 @@ class WorkspaceStore:
                     "issues": [issue],
                 }
             )
+        if compact:
+            keys = ("id", "role", "mode", "path", "available", "entry_count", "scope_version",
+                    "current_environment_id", "memory_root", "error", "issues")
+            return [{key: row[key] for key in keys if key in row and
+                     (key not in ("error", "issues") or row[key])} for row in out]
         return out
 
     @staticmethod
@@ -3213,7 +3218,7 @@ class WorkspaceStore:
 
 def compact_search_hit(hit):
     """Project only after final ranking/merge: qualified ref is the read address."""
-    fields = ("ref", "trust", "read_only", "layer", "status", "updated_at",
+    fields = ("ref", "scope", "trust", "read_only", "layer", "status", "updated_at",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "match",
               "matched_phrase", "suggestion", "matched_via", "promoted", "title", "description", "snippet", "see_also")
     result = {key: hit[key] for key in fields if key in hit}
@@ -3227,6 +3232,6 @@ def compact_search_hit(hit):
 
 def compact_list_entry(item):
     """Project a list_entries item to its high-signal fields for low-token browsing."""
-    fields = ("ref", "layer", "status", "updated_at",
+    fields = ("ref", "scope", "layer", "status", "updated_at",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "title", "description")
     return {key: item[key] for key in fields if key in item}

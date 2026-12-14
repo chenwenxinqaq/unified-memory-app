@@ -165,6 +165,8 @@ class Listing:
         if signal.label:
             state = " attention" if signal.attention else ""
             notes.append(f'<span class="memory-signal{state}">{escape(signal.label)}</span>')
+        if signal.needs_review and (not signal.expiration or self.filters.lens == "attention"):
+            notes.append('<small>已生效，写入 7 天后提醒消失</small>')
         meta = f'<div class="memory-notes">{"".join(notes)}</div>' if notes else ""
         return (
             f'<li><a class="entry-link" href="{escape(href)}#detail-title"{CUR_ATTR if selected else ""}>'

@@ -62,8 +62,8 @@ def _scope(item, library, key, token, return_fields, raw_mode):
 def render_inspector(item, signal, *, library, key, token, return_fields, raw_mode=False):
     """Use the same per-entry usage and freshness snapshot as the results list."""
     verified = escape(item.verified_at) if item.verified_at else "尚未核实"
-    if signal.needs_review and item.verified_at:
-        verified += "<small>新内容待核实</small>"
+    if signal.needs_review:
+        verified += "<small>新内容待核实 · 已生效，写入 7 天后提醒消失</small>"
     if item.valid_until:
         status = signal.expiration or "有效至"
         verified += f'<small>{escape(status)} <time>{escape(item.valid_until)}</time></small>'

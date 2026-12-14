@@ -1297,6 +1297,11 @@ class PublicFrameworkTests(unittest.TestCase):
         message = result["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertIn("team:methods/current-guide.md", message)
         self.assertNotIn("frostlane-old", message)
+        events = [json.loads(line) for line in next(self.home.rglob("audit.jsonl")).read_text().splitlines()]
+        turn = next(e for e in events if e.get("event") == "PreInvocation")
+        self.assertEqual(turn["outcome"], "injected")
+        self.assertGreater(turn["tokens"], 0)
+        self.assertNotIn("Frostlane", str(turn))
 
     def test_antigravity_stop_invites_one_memory_review_per_eligible_turn(self):
         self.cli("connect", "antigravity")

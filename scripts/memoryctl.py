@@ -164,7 +164,8 @@ GEMINI_HOOK_EVENTS = ("SessionStart", "BeforeAgent", "AfterTool", "AfterAgent")
 AGY_RECALL_HOOK = "unified-memory-recall"
 AGY_REVIEW_HOOK = "unified-memory-review"
 AGY_HOOK_SCRIPT = "scripts/antigravity_hook.py"
-AGY_HOOK_FILES = (AGY_HOOK_SCRIPT, "scripts/skills_hub.py", "scripts/library_paths.py", "scripts/runtime_scope.json")
+AGY_HOOK_FILES = (AGY_HOOK_SCRIPT, "scripts/skills_hub.py", "scripts/library_paths.py",
+                  "scripts/runtime_scope.json", "scripts/audit_log.py", "scripts/environment_scope.py")
 AGY_MCP_KEY = "unified-memory"
 AGY_REVIEW_TOOLS = ("memory_libraries", "memory_search", "memory_read", "memory_upsert")
 SKILLS_DIR = MEMORY_ROOT / "skills"
@@ -188,6 +189,9 @@ if not index_start:
 # policy is reported for review, never overwritten by an upgrade.
 STOCK_LIBRARY_DOCS = {
     "MEMORY.md": {
+        # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
+        "e277d9392c4e75022f008fd09373054f7a6f0a2a522168f7c2104a2975d854f5",
+        "9ee3fc48625746d32137c6a113dac9f04d3071879f1b10adb81c011fb4d8fd44",
         # Official v0.1.34 / v0.1.35 (identical) and v0.1.36 policies.
         "25bfedb3956771a8acffc8521295a7a152a1fe714ad9c5d514b39e3388d62443",
         "c8c7637b113ab9cc34ba42ee4cfdfe14ca6fc7c86caf3629664021ce26b02957",
@@ -201,6 +205,9 @@ STOCK_LIBRARY_DOCS = {
         "76018af5c5072e4a198ed5f362b464facc6062501d7f9a46e347e8d0d847a476",
     },
     "skills/unified-memory/SKILL.md": {
+        # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
+        "2ac3c5c9fdfe297d01a46f8c4700391f7da77b2c60353af0f9070add1fbc3e6a",
+        "0d8492b805c7689bbb62ff13c477fe8664d1ef335ecc575d2119d793f7e96aad",
         # Official v0.1.34 / v0.1.35 (identical) and v0.1.36 skills.
         "fca169050edd7f9e39e0e029b07ee405b536a2a36f856637b19fe3c10b936ef9",
         "bd66bafa33f5aeaa0efbbbbb3dcc30596552bc8bd1cee7399fb46d04a2312cf0",
@@ -220,7 +227,7 @@ STOCK_LIBRARY_DOCS = {
 }
 
 MEMORY_ACCESS = f"""记忆库根目录由 `UNIFIED_MEMORY_ROOT` 指定，未设置时使用接入时保存的 `{MEMORY_ROOT}`。
-首次使用或重连时，通过当前会话的 `memory_libraries` 核对个人库的 `scope_version=1`、`current_environment_id` 和 `memory_root`。可用 `UNIFIED_MEMORY_ROOT=${{UNIFIED_MEMORY_ROOT:-{shlex.quote(str(MEMORY_ROOT))}}} {shlex.quote(str(shim_path("umem")))} environment` 核对本机编号和根目录。能力缺失或配置不符时暂停读写并重启已升级的客户端。
+首次使用或重连时，通过当前会话的 `memory_libraries` 核对个人库的 `scope_version=1`、`current_environment_id` 和 `memory_root`。同一会话已核对且连接正常、环境和库根未变时，切换子任务不重复运行 memory_libraries 或 umem environment。重连、配置变化或身份异常时重新核对。可用 `UNIFIED_MEMORY_ROOT=${{UNIFIED_MEMORY_ROOT:-{shlex.quote(str(MEMORY_ROOT))}}} {shlex.quote(str(shim_path("umem")))} environment` 核对本机编号和根目录。能力缺失或配置不符时暂停读写并重启已升级的客户端。
 只有调用前 MCP 不可用且核对 CLI 契约、编号、库根均符合预期时，才可用同一 CLI 的 `search`、`list` 和 `read` 只读查询。禁止直接读取原始库或编辑文件、用 CLI 写入绕过审核、在写入报错或结果不明时自动重试。自动复盘仅用 MCP。"""
 
 MANAGED_MD_BODY = f"""{MD_START}
@@ -235,6 +242,7 @@ AGY_REVIEW_RULE = """---
 trigger: always_on
 ---
 
+首次使用 Unified Memory 或重连后，请单独调用 memory_libraries，等核对成功后再调用其他工具。不要把首调与命令、文件或其他 MCP 调用放在同一批。若客户端等待授权，说明所需工具，保留用户的审批选择。
 Antigravity 的自动记忆复盘只使用 Unified Memory MCP。搜索、读取和写入优先调用模型当前可见的直接 MCP 工具；如果工具不可用或调用失败，结束复盘并说明未保存，不手工编辑条目或索引。
 """
 
@@ -1151,9 +1159,28 @@ def configure_agy_mcp(spec, changes, *, connect):
         changes.append(f"removed duplicate Unified Memory MCP from {old_path}")
 
 
-def desired_agy_hooks(current):
+def _matching_agy_handler(actual, desired):
+    """Desktop and standalone installations may own the same stable MCP launcher."""
+    if actual == desired:
+        return True
+    if not isinstance(actual, dict) or not isinstance(desired, dict):
+        return False
+    # A different Python is valid only when it is the one selected by the managed shim.
+    try:
+        header = shim_path("umem-mcp").read_text(encoding="utf-8").splitlines()[:4]
+        if not any("Managed by Unified Memory" in line for line in header):
+            return False
+        py = shlex.split(next(line for line in header if line.startswith("PY="))[3:])[0]
+        if not Path(py).is_absolute() or not os.access(py, os.X_OK):
+            return False
+        return actual == desired_agy_hooks(actual, python=py)
+    except (OSError, ValueError, StopIteration, IndexError):
+        return False
+
+
+def desired_agy_hooks(current, *, python=None):
     command = shlex.join([
-        resolve_python_cmd(), "-B", f"./{AGY_HOOK_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT),
+        python or resolve_python_cmd(), "-B", f"./{AGY_HOOK_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT),
     ])
     handler = {"type": "command", "command": command, "timeout": 5}
     desired = {
@@ -1428,7 +1455,7 @@ def inspect_agy_plugin(agent_id, spec):
             actual = _read_json_object(hooks_path, "Antigravity hooks 配置")
             desired = desired_agy_hooks(actual)
             hook_state = "managed" if (
-                all(actual.get(name) == hook for name, hook in desired.items())
+                _matching_agy_handler({name: actual.get(name) for name in desired}, desired)
                 and all((pdir / rel).is_file() and (pdir / rel).read_bytes() == (FRAMEWORK_ROOT / rel).read_bytes()
                         for rel in AGY_HOOK_FILES)
             ) else "drifted"

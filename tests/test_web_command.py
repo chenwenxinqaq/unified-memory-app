@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import errno
+import json
+import shutil
 from http.client import HTTPConnection
 import os
 from pathlib import Path
@@ -160,6 +162,35 @@ class WebCommandTests(unittest.TestCase):
         self.assertIn("--port", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((self.home / "UnifiedMemory").exists())
+        self.assertFalse(self.opened.exists())
+
+    def test_external_upgrade_keeps_web_port_and_library(self):
+        self.init(self.root)
+        install = self.home / "standalone"
+        for folder in ("manager", "bin", "scripts", "mcp", "skills", "templates"):
+            shutil.copytree(CODE / folder, install / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        (install / "VERSION").write_text("0.1.1")
+        self.cli[-1] = str(install / "bin/umem")
+        with self.web("--port", "0", "--no-open") as url:
+            def version():
+                return json.loads(self.page(url, "cli_update/status"))["version"]
+            self.assertEqual(version(), "0.1.1")
+            staged = self.home / "staged"
+            shutil.copytree(install, staged)
+            (staged / "VERSION").write_text("0.1.2")
+            (staged / ".unimem-cli.sha256").write_text("a" * 64)
+            install.rename(self.home / "old")
+            staged.rename(install)
+            deadline = time.monotonic() + 14
+            while time.monotonic() < deadline:
+                try:
+                    if version() == "0.1.2":
+                        break
+                except OSError:
+                    pass  # The re-exec briefly closes the listener.
+                time.sleep(.2)
+            self.assertEqual(version(), "0.1.2")
+            self.assertIn(str(self.root / "MEMORY.md"), self.page(url))
         self.assertFalse(self.opened.exists())
 
     def test_busy_default_port_uses_a_different_local_address(self):

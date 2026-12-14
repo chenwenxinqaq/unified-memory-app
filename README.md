@@ -84,7 +84,7 @@ cd unified-memory-cli
 
 应用优先检查 `~/.local/bin/umem` 或 `~/bin/umem` 指向个人主目录内的 `bin/umem` 链接，否则检查 `~/.local/opt/unified-memory-cli`。支持原版 0.1.37 至 0.1.40 以及之后带文件校验记录的独立包。源码仓库、有本地改动的目录或无法确认来源的包保持原样。其他自定义位置请自行运行 `umem upgrade`。
 
-CLI 通过环境握手和管理端自检后才会交换目录。若桌面提示「CLI 待核对」，用 `umem version` 检查版本和实际路径，先备份本地修改。已打开的 AI 客户端仍需重连 MCP 或重启，独立启动的 Web 服务也需重启。
+CLI 通过环境握手和管理端自检后才会交换目录。若桌面提示「CLI 待核对」，用 `umem version` 检查版本和实际路径，先备份本地修改。已打开的 AI 客户端仍需重连 MCP 或重启，从 0.1.42 起，独立 Web 服务检测到完整新版 CLI 后，会等同步任务和在途请求结束，再保留原端口与库路径重启。更早的服务需要手动重启，桌面端会检查本机 8765 端口并提示。
 
 ### 稳定入口
 
@@ -176,6 +176,12 @@ gemini mcp list
 Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
 Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加载 `memory_libraries`、`memory_search`、`memory_read` 和 `memory_upsert` 供模型直接调用。插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。`Stop` Hook 在用户明确要求记住或设定长期偏好时发起记忆复盘，也会复盘有至少三次已完成的相关工具调用、且包含编辑、命令或网页检索的轮次。简短问答和明确要求跳过记忆的轮次直接结束。复盘写入通过 `memory_upsert`。复盘期间的文件写入和终端命令会被拦截，MCP 调用失败时模型报告未保存。
+
+同一 MCP 连接只需在首次使用、重连或环境变化时单独核对 `memory_libraries`。默认精简返回仍含个人库三项身份字段、可用性和错误，传 `compact=false` 可看完整权限和同步信息。`memory_search`、`memory_list` 与 `memory_read` 的 `scope` 明确区分 local 和 global。通用条目的增量写入也须显式传 global。
+
+`umem usage` 的 `session_injections` 统计带上下文的会话开始和 Antigravity 轮次注入。`pre_invocation_outcomes` 单列轮次结果，未命中不计注入。排查首调等待时，按本机审计中的进程号对照 initialize、firstRequest 和工具结果，注意区分 Hook 辅助进程和客户端连接。没有请求记录时先检查客户端工具审批和连接。诊断不会给任何工具自动授权。
+
+中文自然问句在没有常规结果时，可通过两个独立的概念线索补充弱匹配。具体数值和属性问题会过滤缺少相应证据的候选。弱匹配需核对原文，不用于自动注入或同名写入判断。
 
 ### DeepSeek Harness
 

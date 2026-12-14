@@ -18,7 +18,7 @@ import time
 
 import environment_scope
 
-from library_paths import ALL_LAYERS, global_state_dir, lock_file, set_fd_mode, unlock_file
+from library_paths import ALL_LAYERS, global_state_dir, _try_lock, set_fd_mode, unlock_file
 
 MAX_BYTES = 2 * 1024 * 1024
 KEEP_LINES = 4000
@@ -134,7 +134,12 @@ def _audit_lock(path):
     lock_path = path.with_name(path.name + ".lock")
     fd = _open_private(lock_path, os.O_RDWR | os.O_CREAT)
     try:
-        lock_file(fd)
+        # Telemetry is best effort. A stalled logger must not block MCP replies.
+        deadline = time.monotonic() + 0.1
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Audit log busy")
+            time.sleep(0.005)
         yield
     finally:
         try:
@@ -441,7 +446,9 @@ def usage_stats(events, *, visible_layers=None):
         for ref in read:
             rank_counter[refs.index(ref) + 1] += 1
 
-    sessions = [e for e in events if e.get("source") == "hook" and e.get("event") == "sessionStart" and "tokens" in e]
+    invocations = [e for e in events if e.get("source") == "hook" and e.get("event") == "PreInvocation"]
+    sessions = [e for e in events if e.get("source") == "hook"
+                and e.get("event") in ("sessionStart", "PreInvocation") and "tokens" in e]
 
     writes = [e for e in calls if e.get("tool") in WRITE_TOOLS and not _pending_proposal(e)]
     append_writes = sum(1 for e in writes if e.get("tool") == "memory_upsert" and e.get("mode") == "append")
@@ -485,6 +492,7 @@ def usage_stats(events, *, visible_layers=None):
         "read_rate": round(used / returned, 3) if returned else None,
         "searches_without_read": unused_searches,
         "read_ranks": {str(rank): count for rank, count in sorted(rank_counter.items())},
+        "pre_invocation_outcomes": dict(Counter(e.get("outcome", "unknown") for e in invocations)),
         "session_injections": len(sessions),
         "session_injection_tokens": sum(int(e.get("tokens") or 0) for e in sessions),
         "write_pipeline": write_pipeline,

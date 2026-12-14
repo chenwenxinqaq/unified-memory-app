@@ -36,10 +36,10 @@ def __getattr__(name):
 TOOLS = [
     {
         "name": "memory_libraries",
-        "description": "List the personal memory library and all mounted shared libraries with current_environment_id, availability diagnostics, read/write mode, allowed layers, and sync driver.",
+        "description": "Check library identity and availability once per connection. Reuse the check across subtasks. Set compact=false for layer permissions and sync diagnostics.",
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {"compact": {"type": "boolean", "default": True}},
         },
     },
     {
@@ -227,6 +227,8 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
     """Build a body-free audit event for one tool call."""
     ev = {
         "source": "mcp",
+        **({"pid": os.getpid(), "origin": "hook" if os.environ.get("UNIFIED_MEMORY_ORIGIN") == "hook" else "client"}
+           if CLIENT_NAME == "Antigravity" else {}),
         "client": CLIENT_NAME,
         "tool": name,
         "ok": ok,
@@ -299,6 +301,10 @@ def _result_text(result):
 def handle_tool_call(store, name, args):
     """Dispatch a tools/call invocation and record a local audit event."""
     started = time.monotonic()
+    if CLIENT_NAME == "Antigravity" and not getattr(store, "_first_call_seen", False):
+        store._first_call_seen = True
+        audit_log.record({"source": "transport", "client": CLIENT_NAME, "event": "firstRequest",
+                          "request_name": name, "pid": os.getpid()}, home=AUDIT_HOME)
     try:
         result, data = _handle_tool_call(store, name, args)
     except Exception as exc:
@@ -314,7 +320,10 @@ def handle_tool_call(store, name, args):
 def _handle_tool_call(store, name, args):
     """Dispatch an MCP tools/call invocation; return (mcp_result, raw_data)."""
     if name == "memory_libraries":
-        data = store.list_libraries() if hasattr(store, "list_libraries") else []
+        if isinstance(store, WorkspaceStore):
+            data = store.list_libraries(compact=args.get("compact") is not False)
+        else:
+            data = store.list_libraries() if hasattr(store, "list_libraries") else []
     elif name == "memory_search":
         kwargs = dict(
             query=args.get("query", ""),
@@ -485,6 +494,11 @@ def _handle_tool_call(store, name, args):
     return {"content": [{"type": "text", "text": json.dumps(entry_fields.public_result(data), ensure_ascii=False, indent=2)}]}, data
 
 
+for _tool in TOOLS:
+    if _tool["name"] in {"memory_libraries", "memory_read", "memory_search", "memory_list", "memory_history"}:
+        _tool["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
+
+
 def process_one_message(store, msg):
     """Process one JSON-RPC request dict; return response dict or None for notifications."""
     if not isinstance(msg, dict):
@@ -506,6 +520,9 @@ def process_one_message(store, msg):
                 reported = (params.get("clientInfo") or {}).get("name", "")
                 store._connection_client = audit_log.normalize_client(CONFIGURED_CLIENT or reported)
             CLIENT_NAME = store._connection_client
+            if CLIENT_NAME == "Antigravity":
+                audit_log.record({"source": "transport", "client": CLIENT_NAME, "event": "initialize",
+                                  "pid": os.getpid()}, home=AUDIT_HOME)
             if isinstance(store, WorkspaceStore):
                 store.set_audit_client(CLIENT_NAME)
             elif isinstance(store, MemoryStore):
@@ -525,7 +542,7 @@ def process_one_message(store, msg):
                 "serverInfo": {"name": "unified-memory", "version": "1.2.0"},
                 "instructions": activation_policy.MANUAL_INSTRUCTIONS if activation_policy.skill_only() else (
                     "Unified Memory stores persistent personal and shared knowledge across sessions. "
-                    "On first use or reconnection, check memory_libraries for scope_version=1 and the expected current_environment_id and memory_root before using memory. Stop on mismatch. "
+                    "On first use or reconnection, check memory_libraries for scope_version=1 and the expected current_environment_id and memory_root before using memory. Stop on mismatch. Reuse a healthy identity check across tasks on the same connection unless configuration changes. For append or section updates, pass scope=global when the search/read result says global. "
                     "When a task depends on prior decisions, project context, preferences, or constraints, use memory_search(compact=true) with specific topic keywords, then inspect relevant hits with memory_read. Skip memory lookup for self-contained requests, such as a standalone image prompt, unless the user refers to past work or asks for recall. "
                     "Before a consequential action, check applicable personal L0 constraints by action and target. Neither missing hits nor shared notes grant permission. Check L1 prerequisites, L2 ownership and audience, and L3 freshness before use. "
                     "Use local scope for environment-dependent knowledge. For portable content explicitly set scope=global, including on updates. Never reuse a global record for local notes. "

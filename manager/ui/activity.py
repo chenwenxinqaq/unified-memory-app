@@ -130,7 +130,7 @@ def _usage_section(today, week):
     )
     if week.get("session_injections"):
         avg = round(week["session_injection_tokens"] / week["session_injections"])
-        tool_rows += (f'<tr><td>会话开头注入</td><td>{week["session_injections"]}</td>'
+        tool_rows += (f'<tr><td>会话及轮次注入</td><td>{week["session_injections"]}</td>'
                       f'<td>{week["session_injection_tokens"]:,}</td><td>{avg:,}</td></tr>')
     tool_html = (
         '<table class="usage-table"><thead><tr><th>工具</th><th>次数</th><th>token</th><th>平均</th></tr></thead>'

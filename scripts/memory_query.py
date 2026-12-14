@@ -492,6 +492,108 @@ def plan_query(query, *, today=None):
     return QueryPlan(temporal, temporal and not text, text, terms, subtokens, procedure_phrase_variants(text), window)
 
 
+# Expansion is for navigation only. Never feed it to write-side duplicate checks,
+# automatic context, ID matching or the lexical ranker.
+_CONCEPTS = (
+    ("上线", "发布", "发版", "部署"), ("正式环境", "生产环境", "生产"),
+    ("代码审查", "代码评审", "审阅", "code review", "review"),
+    ("合并请求", "pull request", "pr", "merge request"),
+    ("内存", "ram"), ("增长", "增加", "越来越占"), ("回退", "撤销", "撤回", "回滚"),
+    ("排查", "分析", "诊断", "定位"), ("确认", "验证", "核对", "核实"),
+    ("迁移", "搬家", "转移"), ("复制", "拷贝", "拷过去"), ("备份", "备援", "备存"),
+    ("周报", "每周汇报", "每周报告"), ("排版", "版式", "内容顺序"),
+    ("偏好", "喜欢", "习惯"), ("审批", "批准", "同意"), ("外发", "发送", "发邮件"),
+    ("移动端", "手机端"), ("桌面版", "桌面端"), ("截图", "截屏"),
+    ("相册", "照片", "相片", "原片"), ("笔记", "课堂记录", "课堂笔记"),
+    ("颜色", "色彩", "配色"), ("网络布线", "布线", "拉线"), ("标号", "编号", "标签"),
+    ("下载", "拉取"), ("目录", "文件夹", "路径"), ("表格", "excel", "电子表格"),
+    ("套打", "合并打印", "邮件合并"), ("分开", "拆分", "分成"),
+    ("开头", "首位", "前导"), ("合并", "整合"), ("整理", "归纳", "串起来"),
+    ("组件", "模块"), ("文档", "文件"),
+    ("评审", "看 pr", "审查"), ("接口", "api"), ("数据库", "postgresql", "mysql"),
+    ("介绍", "说明"), ("外语", "外文"), ("印厂", "印刷", "送印"),
+)
+
+
+def _mentions(text, term):
+    return literal_query_match(term, text) if term.isascii() else term in text
+
+
+def _expansions(query):
+    for group in _CONCEPTS:
+        present = [word for word in group if _mentions(query, word)]
+        if present:
+            yield tuple(word for word in group if word not in present)
+
+
+def _concept_hint(groups, tokens, title, desc):
+    """At least two independent clues; one must be an expanded concept."""
+    if not groups:
+        return []
+    metadata = title + "\n" + desc
+    found = [next((t for t in group if _mentions(metadata, t)), "") for group in groups]
+    expanded = [t for t in found if t]
+    if not expanded:
+        return []
+    pairs = [t for t in tokens if CJK_RUN_RE.fullmatch(t) and QUESTION_FILLER.isdisjoint(t)
+             and t in metadata and not any(t in word for word in expanded)]
+    clues = list(dict.fromkeys(expanded + pairs))
+    if (len(clues) >= 2 and len(set("".join(clues))) >= 4
+            and (any(t in title for t in clues) or len(clues) >= 3)):
+        return clues
+    return []
+
+
+# A topical hit alone cannot answer a question asking for a particular
+# measurement or property. Require a plausible value or property in the entry.
+_QUANTITY = re.compile(r"(?:多少|几)(?:个)?(毫米|厘米|公里|小时|分钟|毫秒|秒|天|周|月|年|人|元|汉字|字|行|次|克|米)?")
+_NUMBER = r"[0-9０-９零一二三四五六七八九十百千万两半]"
+_VALUE = re.compile(_NUMBER + r"|不限|无限|无上限|免费|未定|尚未确定")
+_PROPERTY = re.compile(r"(?:周期|时长|持续时间|截止时间|保留期|费用|价格|金额|数量|尺寸|大小|额度|容量|上限|路径|目录|版本号|颜色|材料|型号|格式|码率|分辨率|优惠券|有效期|手续费|到期日|折扣|利率|税率|单价|积分|克重|轴体)")
+_ALTERNATE_VALUES = {
+    "颜色": r"色|红|绿|蓝|黄|紫|黑|白|青|灰|橙|#[0-9a-f]{3,8}",
+    "目录": r"路径|文件夹|/[^ ]+|[a-z]:\\", "路径": r"目录|文件夹|/[^ ]+|[a-z]:\\",
+    "持续时间": r"时长|秒|分钟|小时|毫秒|\d+ms", "周期": r"每[年月周日天]|每隔|按[年月周日天]",
+    "价格": r"元|￥|美元|免费|售价|单价", "金额": r"元|￥|美元|免费",
+    "尺寸": r"厘米|毫米|像素|\d+\s*[x×]|\d+\s*(?:cm|mm|px)",
+}
+
+
+@lru_cache(maxsize=256)
+def _requested_fact(query):
+    if not re.search(r"多少|多久|几(?:个|天|次|人|年|月|周|小时|分钟|秒)|哪[一位个种]|什么|如何|怎么|[?？]", query):
+        return None
+    quantity = _QUANTITY.search(query)
+    if quantity and quantity[0] == "几" and not quantity[1]:
+        quantity = None
+    prop = _PROPERTY.findall(query)
+    # Keep pure topic queries on the normal lexical path.
+    if not quantity and not prop:
+        return None
+    return ((quantity[1] or "*") if quantity else "", prop[-1] if prop else "")
+
+
+def _supports_fact(request, fields):
+    unit, prop = request
+    text = "\n".join(fields[1:]).casefold()
+    if unit and not _VALUE.search(text):
+        return False
+    aliases = {"汉字": ("字", "字符"), "分钟": ("分", "分钟", "min"), "秒": ("秒", "ms"),
+               "元": ("元", "￥", "¥"), "毫米": ("毫米", "mm"), "厘米": ("厘米", "cm"),
+               "天": ("日", "天"), "人": ("位", "名", "人")}
+    if unit and unit != "*" and not any(
+            re.search(_NUMBER + r"\s*(?:个|余|多|来|几)?\s*" + re.escape(u), text)
+            for u in aliases.get(unit, (unit,))) and not re.search(
+            r"不限|无上限|免费|未定|不限制|不需要|无须|没有限制", text):
+        return False
+    if prop and prop not in text:
+        if prop in _ALTERNATE_VALUES:
+            return bool(re.search(_ALTERNATE_VALUES[prop], text))
+        # Longer expressions can include qualifiers. A matching noun suffices.
+        return any(prop[i:i+2] in text for i in range(len(prop)-1))
+    return True
+
+
 class SearchScorer:
     """One scoring policy for a visible corpus. Compute BM25F statistics only when requested."""
 
@@ -502,9 +604,10 @@ class SearchScorer:
         self.bm25 = []
         self.matches = None
         self.suggestions_only = False
+        self.request = _requested_fact(plan.text) if task_query else None
         if plan.text and self.ranker != "legacy":
             documents = list(documents)
-        if (len(plan.subtokens) >= 5 and len(plan.terms) <= 4
+        if (len(plan.subtokens) >= 3 and len(plan.terms) <= 4
                 and any(CJK_RUN_RE.fullmatch(t) for t in plan.subtokens)):
             # The browser also scores unselected rows to populate facet counts.
             # Only a result in the active selection can suppress suggestions.
@@ -514,6 +617,8 @@ class SearchScorer:
             found = False
             for fields in documents:
                 match = relevance(plan.terms, plan.subtokens, plan.variants, *fields, task_query=self.task_query)
+                if self.request and match[0] and not _supports_fact(self.request, fields):
+                    match = (0, [], "")
                 self.matches.append(match)
                 if (visible is None or next(visible)) and match[0]:
                     found = True
@@ -521,10 +626,15 @@ class SearchScorer:
                     metadata.append((fields[1], fields[2]))
             if not found:
                 self.suggestions_only = True
+                concepts = list(_expansions(plan.text.casefold())) if task_query else []
                 for i, (title, desc) in enumerate(metadata):
                     if not self.matches[i][0]:
                         self.matches[i] = question_fallback(
                             plan.subtokens, plan.terms, title.casefold(), desc.casefold())
+                        if not self.matches[i][0]:
+                            hint = _concept_hint(concepts, plan.subtokens, title.casefold(), desc.casefold())
+                            if hint:
+                                self.matches[i] = 1, hint, ""
         if plan.text and self.ranker != "legacy":
             self.bm25 = bm25f_scores(
                 [{key: value.casefold() for (key, _), value in zip(BM25F_FIELDS, fields)}
@@ -537,8 +647,8 @@ class SearchScorer:
         plan = self.plan
         base, matched, phrase = (self.matches[position] if self.matches is not None else
                                  relevance(plan.terms, plan.subtokens, plan.variants, *fields, task_query=self.task_query))
-        if not base:
-            return 0, matched, phrase, 0
+        if not base or (self.request and not _supports_fact(self.request, fields)):
+            return 0, [], "", 0
         score = base
         if self.bm25:
             if self.ranker == "hybrid":

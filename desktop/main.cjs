@@ -570,6 +570,25 @@ async function askLoginItemOnce() {
   setLoginItem(response === 0);
 }
 
+// Older managers predate self-restart. Only probe the local status route,
+// never follow redirects, send cookies, stop a process or replace its files.
+async function warnAboutOldWebManager() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const response = await fetch('http://127.0.0.1:8765/cli_update/status',
+      { signal: controller.signal, redirect: 'error', credentials: 'omit' });
+    const size = Number(response.headers.get('content-length'));
+    if (!response.ok || size <= 0 || size > 512 ||
+        !response.headers.get('content-type')?.startsWith('application/json')) return;
+    const {version} = await response.json();
+    if (!/^\d+\.\d+\.\d+$/.test(version) || !isNewerVersion(app.getVersion(), version)) return;
+    await dialog.showMessageBox({ type: 'info', message: '检测到旧版 UniMem 网页服务',
+      detail: `本机 8765 端口仍在运行 ${version}。保存网页编辑后，在原终端按 Ctrl+C，再运行 umem web --port 8765。` });
+  } catch { /* No running Web manager is normal. */ }
+  finally { clearTimeout(timer); }
+}
+
 async function launch() {
   openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin;
   app.setAboutPanelOptions({ applicationName: 'Unified Memory', applicationVersion: app.getVersion(),
@@ -601,6 +620,7 @@ async function launch() {
   await createWindow();
   askLoginItemOnce().catch(() => {});
   scheduleUpdateChecks();
+  if (app.isPackaged) void warnAboutOldWebManager();
 }
 
 if (!app.requestSingleInstanceLock()) {

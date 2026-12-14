@@ -223,6 +223,23 @@ finally:
             self.mcp("memory_upsert", name=reserved, layer="L1", title="Rejected",
                      description="Reserved", body="never saved", user_managed=True, reject=True)
 
+    def test_compact_handshake_and_explicit_entry_scopes(self):
+        small = self.mcp("memory_libraries")
+        detailed = self.mcp("memory_libraries", compact=False)
+        self.assertEqual(small[0]["current_environment_id"], "desk-a")
+        self.assertEqual(small[0]["scope_version"], 1)
+        self.assertEqual(small[0]["memory_root"], str(self.root))
+        self.assertNotIn("async_sync", small[0])
+        self.assertIn("async_sync", detailed[0])
+        self.assertLess(len(json.dumps(small)), len(json.dumps(detailed)) // 2)
+        self.mcp("memory_upsert", layer="L1", name="local-note", title="Sapphire local",
+                 description="Sapphire", body="Sapphire", scope="local")
+        for query, expected in (("Sapphire", "local"), ("Parity", "global")):
+            hit = self.mcp("memory_search", query=query, compact=True)[0]
+            self.assertEqual(hit["scope"], expected)
+            for args in ({}, {"outline": True}):
+                self.assertEqual(self.mcp("memory_read", path=hit["ref"], **args)["scope"], expected)
+
     def test_environment_switch_and_expiry(self):
         for device in ("desk-a", "desk-b"):
             self.mcp("memory_upsert", device=device, layer="L1", name=device,

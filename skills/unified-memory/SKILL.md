@@ -5,7 +5,7 @@ description: 使用或维护统一记忆的 L0–L4 记忆库；是否自动启�
 
 遵循当前客户端接入指令中的本机激活模式。自动模式按接入指令和记忆库 §0 判断何时使用；仅 skill 模式下，只有用户手动调用本技能或明确要求使用统一记忆时，才为当前任务启用。调用其他技能不算授权，后续任务不自动沿用。未确认本机模式时，不主动读写记忆。
 
-首次使用或重连时，先用当前会话的 `memory_libraries` 核对个人库的 `scope_version=1`、`current_environment_id` 和 `memory_root`。缺失或与客户端配置不符则暂停记忆读写。核对后通过 `memory_read` 读取 `MEMORY.md` 的 §0。只有调用前 MCP 不可用且 `umem environment` 返回的契约、编号和库根都符合预期，才可用同一 CLI 的 `search`、`list` 和 `read` 只读查询。不要直接读写库文件、用 CLI 代写或自动重试结果不明的写入。自动复盘仅用 MCP。
+首次使用或重连时，先用当前会话的 `memory_libraries` 核对个人库的 `scope_version=1`、`current_environment_id` 和 `memory_root`。缺失或与客户端配置不符则暂停记忆读写。同一会话已核对且连接正常、环境和库根未变时，切换子任务不重复运行 memory_libraries 或 umem environment。重连、配置变化或身份异常时重新核对。核对后通过 `memory_read` 读取 `MEMORY.md` 的 §0。只有调用前 MCP 不可用且 `umem environment` 返回的契约、编号和库根都符合预期，才可用同一 CLI 的 `search`、`list` 和 `read` 只读查询。不要直接读写库文件、用 CLI 代写或自动重试结果不明的写入。自动复盘仅用 MCP。
 
 个人新记忆默认 `scope="local"`，本机经验与通用结论分篇。确认跨环境适用时才明确选择 `scope="global"`。团队库写入及修改通用正文（含追加和更新小节）须显式传 global。变更范围须核对整篇并提供版本。遇到其他环境同名条目时另存，不覆盖。
 

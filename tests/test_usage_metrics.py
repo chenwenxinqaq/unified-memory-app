@@ -18,6 +18,26 @@ import audit_log  # noqa: E402
 import server as mcp_server  # noqa: E402
 
 
+class HookUsageTests(unittest.TestCase):
+    def test_history_query_keeps_topic(self):
+        import antigravity_hook
+        prompt = "根据最新的对话，看看当前我们这个Aurora 最近的迭代怎么样"
+        self.assertTrue(antigravity_hook.HISTORY_CUE.search(prompt))
+        self.assertEqual(antigravity_hook.recall_query(prompt), "Aurora")
+
+    def test_count_injection_only_if_context_returned(self):
+        event = dict(source="hook", client="Antigravity", event="PreInvocation")
+        usage = audit_log.usage_stats([dict(event, outcome="no_match"),
+                                       dict(event, outcome="injected", tokens=45)])
+        self.assertEqual(usage["session_injections"], 1)
+        self.assertEqual(usage["session_injection_tokens"], 45)
+        self.assertEqual(usage["pre_invocation_outcomes"], {"no_match": 1, "injected": 1})
+
+    def test_busy_audit_log_drops_only_the_event(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(audit_log, "_try_lock", return_value=False):
+            self.assertFalse(audit_log.record({"source": "transport"}, home=home))
+
+
 class EstimateTokensTests(unittest.TestCase):
     def test_cjk_counts_per_character_and_ascii_per_four_chars(self):
         self.assertEqual(audit_log.estimate_tokens(""), 0)

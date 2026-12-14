@@ -324,6 +324,46 @@ class ManagerServer(ThreadingHTTPServer):
         TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
+    def service_actions(self):
+        """After another installer swaps a complete CLI, drain and re-exec this server."""
+        super().service_actions()
+        now = time.monotonic()
+        if (DESKTOP or getattr(self, "restart_requested", True)
+                or now < getattr(self, "_next_version_check", 0)):
+            return
+        self._next_version_check = now + 2
+        if not self.cli_update_lock.acquire(blocking=False):
+            return
+        try:
+            if not self.external_upgrade_ready():
+                return
+            with self.sync_jobs_lock:
+                if self.cli_installing or any(not job.outcome.done() for job in self.sync_jobs.values()):
+                    return
+                self.cli_installing = True
+                self.restart_requested = True
+            # shutdown waits for serve_forever, so never call it on its own thread.
+            threading.Thread(target=self.shutdown, daemon=True).start()
+        finally:
+            self.cli_update_lock.release()
+
+    def external_upgrade_ready(self):
+        try:
+            installed = cli_updater.current_version(ROOT_DIR)
+            if not cli_updater.is_newer_version(installed, self.running_version):
+                return False
+            if not cli_updater.inspect_install_target(ROOT_DIR)["can_replace"]:
+                return False
+            stamp = ROOT_DIR / ".unimem-cli.sha256"
+            if (stamp.is_symlink() or not stamp.is_file() or stamp.stat().st_size > 66
+                    or not re.fullmatch(r"[0-9a-f]{64}", stamp.read_text().strip())):
+                return False
+            # Both supported installers stage a complete tree before replacement.
+            cli_updater.verify_scope_runtime(ROOT_DIR)
+            return installed == cli_updater.current_version(ROOT_DIR)
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     def server_close(self):
         super().server_close()
         scheduler = getattr(self, "async_scheduler", None)

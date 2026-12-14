@@ -57,6 +57,26 @@ class SearchTokensTests(unittest.TestCase):
             self.assertIn(term[:2], mcp_server.build_query_features(term)[1])
 
 
+class EvidenceTests(unittest.TestCase):
+    def test_request_needs_specific_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _store(Path(tmp), "personal")
+            _write(s, "L1", "retention", "银河数据库备份", "每日执行", "周一生成完整备份。")
+            self.assertFalse(s.search("银河数据库备份需要保留多少天？"))
+            _write(s, "L1", "policy", "银河数据库备份", "备份保留 14 天", "按期清理。")
+            self.assertEqual([r["path"] for r in s.search("银河数据库备份需要保留多少天？")],
+                             ["methods/policy.md"])
+
+    def test_two_clue_rewrite_is_a_suggestion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _store(Path(tmp), "personal")
+            _write(s, "L1", "rollback", "星河系统撤回发布", "先停止变更", "检查状态。")
+            self.assertFalse(s.search("刚才那个怎么撤销呀？"))
+            hit = s.search("星河的上线过程要如何回滚呀？")[0]
+            self.assertTrue(hit["suggestion"])
+            self.assertEqual(hit["match"], "fuzzy")
+
+
 class Bm25fScoresTests(unittest.TestCase):
     def test_title_match_beats_body_match(self):
         docs = [

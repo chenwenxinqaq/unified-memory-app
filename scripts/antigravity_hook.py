@@ -72,6 +72,7 @@ def _registry_matches(launcher, memory_root):
 
 
 HISTORY_CUE = re.compile(
+    r"(?:最新|最近|之前|上次)(?:的)?(?:对话|会话|讨论|聊天记录)|"
     r"之前(?:说过?)?|以前|上次|上回|刚才|还记得|记不记得|记忆库|"
     r"历史(?:决策|讨论|结论|记录|配置)|我的(?:偏好|习惯)|"
     r"我们的|现有约定|项目背景|继续|接着|照旧|"
@@ -135,7 +136,7 @@ REVIEW_REASON = (
     "【Unified Memory 本轮记忆复盘】按记忆库 MEMORY.md §0 检查刚完成的这一轮。"
     "重点检查已核实的根因和可复用方法、用户明确设定的长期偏好或约束、"
     "关键项目决策、进展或阻塞，以及用户明确要求记住的内容。如果已经保存，只检查是否还有新增。"
-    "首次使用及重连时，先用 memory_libraries 核对个人库根目录、scope_version=1 和当前编号，不符或缺失则停止复盘。"
+    "首次使用及重连时，单独用 memory_libraries 核对个人库根目录、scope_version=1 和当前编号，不符或缺失则停止复盘。连接、库根和环境未变时复用本会话的核对结果。"
     "确有可沉淀内容时，先用 memory_search 按主题查重，必要时用 memory_read 核对，"
     "再用 memory_upsert 保存到用户指定的库（默认个人库），已有条目沿用原 name 并优先局部更新。"
     "个人新记忆默认 scope='local'。可跨环境复用才选 scope='global'，更新通用正文和写团队库须明确 global。"
@@ -411,7 +412,7 @@ def call_mcp_tool(launcher, memory_root, tool_name, arguments, *, default=None):
     result = subprocess.run(
         [launcher, "--memory-root", memory_root],
         input="".join(json.dumps(request) + "\n" for request in requests),
-        env={**os.environ, "UNIFIED_MEMORY_CLIENT": "Antigravity"},
+        env={**os.environ, "UNIFIED_MEMORY_CLIENT": "Antigravity", "UNIFIED_MEMORY_ORIGIN": "hook"},
         capture_output=True, text=True, encoding="utf-8", check=True, timeout=3,
     )
     compatible = False
@@ -481,6 +482,16 @@ def skill_only():
     return not isinstance(data, dict) or data.get("mode") != "automatic"
 
 
+def recall_query(prompt):
+    """Keep the subject when a history request is wrapped in conversational filler."""
+    keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", prompt[:500]))
+    query = " ".join(keywords.split()).strip(" .")
+    query = RECALL_LEAD.sub("", RECALL_QUESTION.sub("", query)).strip()
+    query = re.sub(r"^(?:根据\s*|参考\s*|看看|当前|我们|这个|那个|帮我)+", "", query).strip()
+    query = re.sub(r"\s*(?:最近|最新)?的?(?:迭代|进展|进度)(?:怎么样|如何|到哪了)?$", "", query)
+    return query.strip()[:180]
+
+
 def handle(payload, launcher, memory_root):
     if skill_only():
         return {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
@@ -521,9 +532,7 @@ def handle(payload, launcher, memory_root):
     messages = []
 
     if HISTORY_CUE.search(user_query[:500]) and claim_turn(payload, prompt, "recall", step=step):
-        keywords = QUERY_PUNCTUATION.sub(" ", HISTORY_CUE.sub(" ", user_query[:500]))
-        query = " ".join(keywords.split()).strip(" .")
-        query = RECALL_LEAD.sub("", RECALL_QUESTION.sub("", query)).strip()[:180]
+        query = recall_query(user_query)
         if query:
             refs = _recall_refs(search(launcher, effective_root, query))
             if refs:
@@ -579,18 +588,36 @@ def main():
     parser.add_argument("memory_root")
     args = parser.parse_args()
     payload = {}
+    started = time.monotonic()
+    outcome = "no_match"
     try:
         payload = json.load(sys.stdin)
         if fcntl is not None and _registry_matches(args.launcher, args.memory_root):
             response = handle(payload, args.launcher, args.memory_root)
+        elif payload.get("hookEventName") == "PreInvocation":
+            outcome, response = "registry_mismatch", {}
         elif fcntl is not None and payload.get("hookEventName") == "PreToolUse" and review_in_progress(payload, ""):
             response = {"decision": "deny", "reason": "MCP 与 Hook 环境无法核对，请结束记忆复盘。"}
         else:
             response = {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
-    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError) as exc:
+        outcome = type(exc).__name__
         event = payload.get("hookEventName") if isinstance(payload, dict) else None
         response = {"decision": "allow"} if event in {"Stop", "PreToolUse"} else {}
-    print(json.dumps(response, ensure_ascii=False))
+    print(json.dumps(response, ensure_ascii=False), flush=True)
+    if isinstance(payload, dict) and payload.get("hookEventName") == "PreInvocation" and not skill_only() and (
+            response or outcome != "no_match" or (payload.get("invocationNum") in (None, 0)
+            and HISTORY_CUE.search(extract_user_query(payload.get("lastUserInput"))[:500]))):
+        try:
+            import audit_log
+            event = {"source": "hook", "event": "PreInvocation", "client": "Antigravity",
+                     "ms": int((time.monotonic() - started) * 1000), "outcome": outcome}
+            if response.get("injectSteps"):
+                message = response["injectSteps"][0]["systemMessage"]["systemMessage"]
+                event.update(outcome="injected", tokens=audit_log.estimate_tokens(message))
+            audit_log.record(event)
+        except (ImportError, ValueError, OSError, KeyError, TypeError):
+            pass
 
 
 if __name__ == "__main__":
