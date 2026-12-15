@@ -39,7 +39,7 @@ from entry_metadata import (  # noqa: E402
     INDEX_LAYER_RE, index_line, index_target, indexed_entry_metadata, is_date_expired, is_snapshot_stale,
 )
 import skills_hub  # noqa: E402
-from library_paths import data_root, global_state_dir, resolve_libraries  # noqa: E402
+from library_paths import config_base_dir, data_root, global_state_dir, resolve_libraries  # noqa: E402
 
 SCOPE_CONTRACT_VERSION = 1
 NUDGE_MARKER = "【记忆沉淀检查】"
@@ -320,6 +320,12 @@ def handle(event, payload, memory_root, client="cursor"):
         return {}
     client_key, client_name, protocol = _resolve_client(client, event)
     kind = _normalize_event(event)
+    # Read on each invocation so already running Codex clients can opt out.
+    # Create ~/.config/unified-memory/codex-no-nudge (or use the configured
+    # config directory) to silence both reminders. Remove it to restore them.
+    if client_key == "codex" and kind in {"stop", "post_tool_use"}:
+        if (config_base_dir() / "codex-no-nudge").is_file():
+            return {}
     conv_id = payload.get("conversation_id") or payload.get("session_id")
     state_key = f"{client_key}_{conv_id or 'unknown'}"
 
@@ -354,6 +360,11 @@ def handle(event, payload, memory_root, client="cursor"):
         if protocol in {"nested", "gemini"} and payload.get("agent_id"):
             return {}
         prompt = str(payload.get("prompt") or "")
+        # Codex may wrap our own Stop reason in a synthetic user message.
+        if client_key == "codex" and re.match(
+            r"\s*<hook_prompt\b[^>]*>\s*" + re.escape(NUDGE_MARKER), prompt
+        ):
+            return {}
         if prompt.startswith(NUDGE_MARKER) or (protocol == "gemini" and NUDGE_MARKER in prompt):
             return {}
         state = load_state(state_key)
