@@ -34,6 +34,7 @@ PUBLIC_FILES = (
     "LICENSE",
     "README.md",
     "docs/environment-scope.md",
+    "docs/session-evidence.md",
     "docs/engine.md",
     "docs/metadata.md",
     "docs/layer-retrieval.md",

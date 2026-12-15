@@ -185,6 +185,12 @@ Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加�
 
 中文自然问句在没有常规结果时，可通过两个独立的概念线索补充弱匹配。具体数值和属性问题会过滤缺少相应证据的候选。弱匹配需核对原文，不用于自动注入或同名写入判断。
 
+### 查证项目会话
+
+当需要核对当时的原话、助手的回复或后续更正时，从个人工作台打开「会话查证」。默认关闭。选择一个具体项目和允许读取的 Codex、Antigravity、Claude Code 或 DeepSeek Harness 来源后，才可按关键词查阅。`umem session status` 可以查看当前设置。授权保存在本机，普通记忆搜索不会自动查日志。
+
+允许 Agent 查证还要单独开启 MCP。历史片段可能随客户端请求发给模型，原话不能作为新的操作授权。支持的格式、日期范围、撤销方法与覆盖限制见[会话查证](docs/session-evidence.md)。
+
 ### Agent 用量和套餐快照
 
 「Agent 用量」默认关闭。启用后按设置的间隔读取本地文件。「用量趋势」可查看近 7 天、近 30 天或全部记录，选择「全部」时按月汇总。「套餐额度」单独列出各客户端可用的额度读数、来源和重置时间。切换视图复用当前快照。Codex、Claude Code、DeepSeek Harness 和所有客户端的 Token 统计都只读取本机文件。CLI 的 `umem quota status` 仅读取本地日志和缓存。`umem usage` 单独统计记忆工具返回的上下文。
@@ -318,11 +324,13 @@ umem usage --days 7
 
 ## 验证与分发
 
+建议每次迭代先运行 `python3 -B benchmarks/quality.py`，打开 `dist/quality/index.html` 查看 203 道记忆题、96 道会话题和 11 项隔离检查。任一题退化或触碰硬性限制，命令都会返回非零。`--against /path/to/previous-source` 可同时核对固定基线与上版源码。使用虚构样本，不需要模型或个人会话。[评测说明](benchmarks/README.md)介绍了计分规则、误检和局限。
+
 运行 `python3 -m unittest discover -s tests -v`。回归测试在临时目录生成样本，并为客户端配置使用独立的临时 HOME。
 
 在源码根目录运行 `python3 -B benchmarks/run.py`，会用合成条目和本地 Git 双克隆检验环境隔离、中文检索、过期与归档处理、并发同步和冲突恢复。查看 `dist/benchmark/REPORT.md`。可选的旧版本对照、LongMemEval-S 会话检索、数据格式和指标见 [评测说明](benchmarks/README.md)。
 
-另可运行 `python3 -B benchmarks/ui.py` 检查多库切换、小窗口和保存后回读。需要 Node.js、playwright-core 和本机 Chrome 或 Chromium。
+另可运行 `python3 -B benchmarks/ui.py` 检查多库切换、小窗口和保存后回读。加 `--sessions` 单独验证会话查证与撤销。需要 Node.js、playwright-core 和本机 Chrome 或 Chromium。
 
 发布源码仓库或从该仓库打包。备份个人记忆时备份数据目录。模板中写入示范格式，测试中使用虚构数据。
 
