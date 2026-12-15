@@ -607,6 +607,9 @@ test('post-update notice keeps installed version and local highlights across con
   assert.match(notices[1].detail, /重启.*重连 MCP/);
   assert.equal(notices[2].kind, 'error');
   assert.match(notices[2].detail, /尚未核实/);
+  const cross = updater.postUpgradeNotice('0.1.46', '0.1.45', 'verified');
+  assert.match(cross.message, /v0\.1\.45 → v0\.1\.46/);
+  assert.match(cross.highlight, /Agent.*跨项目.*默认关闭.*排除目录/);
   const evidence = updater.postUpgradeNotice('0.1.45', '0.1.44', 'verified');
   assert.match(evidence.message, /v0\.1\.44 → v0\.1\.45/);
   assert.match(evidence.highlight, /会话查证.*默认关闭.*项目.*来源/);

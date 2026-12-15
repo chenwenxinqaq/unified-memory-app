@@ -62,6 +62,7 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.46': '支持 Agent 跨项目搜索本机对话，默认关闭。可按客户端授权、排除目录，使用本地索引找原话和后续更正。',
   '0.1.45': '新增会话查证，默认关闭。可按项目与来源搜索本机原话，核对上下文和后续更正。',
   '0.1.44': '工作台改版，窄窗口也能并排查看目录与正文。新增分栏编辑和套餐额度视图。',
   '0.1.43': '新增 Agent 用量页，支持按需刷新 Antigravity 额度，修复 DeepSeek Harness 规则接入。',
