@@ -224,7 +224,7 @@ def _proposal_card(token, key, library, item, return_fields="", edit=None, diges
                if stale else _attributes(before, target) + _render_diff_box(diff, "正文未改变。"))
     return f"""
       <article class="review-card" id="{escape(item['id'])}">
-        <header class="review-head"><p>{escape(attribution)}</p><h3>{escape(target['title'])}</h3></header>
+        <header class="review-head"><p>{escape(attribution)}</p><h2>{escape(target['title'])}</h2></header>
         {content}
         {editor}
         <div class="review-actions">{actions or "当前记忆库为只读挂载，无法处理提案。"}</div>
@@ -267,7 +267,7 @@ def suggestion_card(token, key, library, item, titles, *, return_fields=""):
     diff = _render_diff_box(item["diff"]) if item.get("diff") else ""
     return f"""
       <article class="review-card" id="{escape(item['id'])}">
-        <header class="review-head"><p>{escape(label)}</p><h3>{escape(title)}</h3></header>
+        <header class="review-head"><p>{escape(label)}</p><h2>{escape(title)}</h2></header>
         <p class="review-links">{links}</p>
         <p class="review-notice">{escape(reason)}{escape(notice)}</p>
         {diff}
@@ -278,7 +278,7 @@ def suggestion_card(token, key, library, item, titles, *, return_fields=""):
 def render_l0_review(token, key, library):
     proposals = library.store.list_l0_proposals()
     if not proposals:
-        return ('<section class="activity-usage"><div class="usage-head"><h3>L0 操作约束待确认区</h3>'
+        return ('<section class="activity-usage"><div class="usage-head"><h2>L0 操作约束待确认区</h2>'
                 '<span class="usage-hint">当前没有待确认的 L0 约束修改</span></div></section>')
     cards = "".join(_proposal_card(token, key, library, item) for item in proposals)
     return f'<section class="l0-review-panel">{cards}</section>'

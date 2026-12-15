@@ -80,20 +80,25 @@
   // Move only actions already authorized by the server. Keep the original
   // buttons so copy feedback and native dialog commands survive a resize.
   const compact = matchMedia("(max-width: 540px)");
+  const reader = document.querySelector(".wb-reader");
   function placeReaderActions(root) {
     const menu = root.querySelector(".wb-reader-head .action-menu");
     const pop = menu?.querySelector(".action-menu-pop");
     if (!pop) return;
     const buttons = [...menu.parentElement.querySelectorAll('button[commandfor="share-dialog"], button[data-copy-target]')];
+    // The reading pane can be narrower than a phone even in a desktop window.
+    const inMenu = compact.matches || (reader?.clientWidth > 0 && reader.clientWidth < 415);
+    if (!buttons.length || buttons.every(b => pop.contains(b) === inMenu)) return;
     const focused = document.activeElement;
-    for (const button of buttons) button.classList.toggle("action-menu-item", compact.matches);
-    if (compact.matches) pop.prepend(...buttons);
+    for (const button of buttons) button.classList.toggle("action-menu-item", inMenu);
+    if (inMenu) pop.prepend(...buttons);
     else menu.before(...buttons);
     if (buttons.includes(focused)) {
-      menu.open = compact.matches;
+      menu.open = inMenu;
       focused.focus({preventScroll: true});
     }
   }
+  if (reader) new ResizeObserver(() => placeReaderActions(document)).observe(reader);
   compact.addEventListener("change", () => placeReaderActions(document));
 
   function bindDialogs(root) {

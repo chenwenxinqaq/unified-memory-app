@@ -1244,7 +1244,8 @@ class QuotaService:
             "cached": cached,
         }
 
-    def status_payload(self, *, now_dt: datetime | None = None, scan: bool = True) -> dict:
+    def status_payload(self, *, now_dt: datetime | None = None, scan: bool = True,
+                       chart_period: bool = False) -> dict:
         now_dt = now_dt or datetime.now().astimezone()
         now_ts = now_dt.timestamp()
         cfg = load_config(home=self.home)
@@ -1273,6 +1274,12 @@ class QuotaService:
         total_today = _empty_bucket()
         total_period = _empty_bucket()
         combined_daily = {d: {"date": d[5:], "iso_date": d, "total_tokens": 0, "by_provider": {}} for d in trend_keys}
+        # Preserve daily_trend for the CLI. The manager can also ask for the selected
+        # window, using the same pass over the already-parsed local token counts.
+        chart = None
+        if chart_period and days != trend_days:
+            chart = {d: {"date": d[5:], "iso_date": d, "total_tokens": 0, "by_provider": {}}
+                     for d in (date_set or ())}
         tightest = None
         active_providers = 0
         enabled_count = 0
@@ -1311,6 +1318,17 @@ class QuotaService:
                             if day == today_key:
                                 has_today = True
                         _merge_buckets(p_period, counts)
+                        if chart is not None:
+                            # A month is a single category for the unbounded window.
+                            # Date keys originate from parser output, never session text.
+                            bucket = day if days else day[:7]
+                            if bucket not in chart:
+                                chart[bucket] = {"date": bucket, "iso_date": bucket, "total_tokens": 0,
+                                                 "by_provider": {}}
+                            chunk = chart[bucket]
+                            amount = int(counts.get("total_tokens", 0))
+                            chunk["total_tokens"] += amount
+                            chunk["by_provider"][pid] = chunk["by_provider"].get(pid, 0) + amount
                         if day in trend_set:
                             combined_daily[day]["total_tokens"] += int(counts.get("total_tokens", 0))
                             combined_daily[day]["by_provider"][pid] = (
@@ -1436,6 +1454,7 @@ class QuotaService:
             },
             "trend_days": trend_days,
             "daily_trend": [combined_daily[d] for d in trend_keys],
+            **({"period_trend": [chart[d] for d in sorted(chart)]} if chart is not None else {}),
             "providers": provider_rows,
         }
 

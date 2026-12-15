@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, screen, session, shell } = require('electron');
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -381,6 +381,40 @@ function registerUpdateIpc() {
   }));
 }
 
+// Each desktop launch has a new loopback origin. Only these visual choices
+// may cross sessions. Keep the ephemeral browser partition for all other data.
+const appearanceChoices = new Map([
+  ['umem-ui-tone', ['light', 'dark', 'auto']],
+  ['umem-ui-density', ['regular', 'dense']],
+  ['umem-ui-rail', ['full', 'small']],
+  ['umem-ui-reduce', ['0', '1']],
+  ['umem-quota-kind', ['line', 'bars']],
+  ['umem-skill-view', ['grid', 'list']],
+]);
+
+function loadAppearance() {
+  const values = {};
+  try {
+    const saved = readPrefs().appearance;
+    for (const [key, choices] of appearanceChoices) {
+      if (choices.includes(saved?.[key])) values[key] = saved[key];
+    }
+  } catch { /* Starting with the defaults is always safe. */ }
+  return values;
+}
+
+function registerAppearanceIpc() {
+  ipcMain.handle('umem:appearance', (event, key, value) => {
+    if (!origin || event.sender !== win?.webContents || !appearanceChoices.get(key)?.includes(value)) return false;
+    try {
+      if (new URL(event.senderFrame.url).origin !== origin) return false;
+      const appearance = loadAppearance();
+      if (appearance[key] !== value) writePrefs({ appearance: { ...appearance, [key]: value } });
+      return true;
+    } catch { return false; }
+  });
+}
+
 function backendSettings() {
   // Developers and existing CLI installs can point both entry points at the same checkout.
   const file = path.join(app.getPath('userData'), 'backend.json');
@@ -432,12 +466,17 @@ function startBackend() {
 }
 
 function createWindow() {
-  const background = () => nativeTheme.shouldUseDarkColors ? '#141416' : '#ffffff';
+  // Use the previous compact size until the display service has a work area.
+  const area = screen?.getDisplayNearestPoint(screen.getCursorScreenPoint())?.workAreaSize
+    ?? { width: 1172, height: 822 };
+  const width = Math.max(730, Math.min(1280, area.width - 32));
+  const height = Math.max(505, Math.min(850, area.height - 32));
+  const background = () => nativeTheme.shouldUseDarkColors ? '#151821' : '#f6f7fa';
   const macChrome = process.platform === 'darwin'
     ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 18 } }
     : {};
   win = new BrowserWindow({
-    title: 'Unified Memory', width: 1140, height: 790, minWidth: 730, minHeight: 505,
+    title: 'Unified Memory', width, height, minWidth: 730, minHeight: 505,
     backgroundColor: background(), show: false, ...macChrome,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -445,6 +484,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       partition: 'memory-workspace',
+      additionalArguments: ['--umem-appearance=' + encodeURIComponent(JSON.stringify(loadAppearance()))],
     }
   });
   const wc = win.webContents;
@@ -507,8 +547,8 @@ function installMenu() {
         showWindow();
         win?.webContents.executeJavaScript('window.__umemUi?.newMemory?.()').catch(() => {});
       } },
-      { label: '搜索记忆或技能', accelerator: 'CmdOrCtrl+F', click: () =>
-        win?.webContents.executeJavaScript("document.getElementById('filter-q')?.focus()").catch(() => {}) },
+      { label: '搜索当前列表或打开快速搜索', accelerator: 'CmdOrCtrl+F', click: () =>
+        win?.webContents.executeJavaScript("window.__umemUi?.focusSearch?.()").catch(() => {}) },
       { label: '后退', accelerator: 'CmdOrCtrl+[', click: () => go(-1) },
       { label: '前进', accelerator: 'CmdOrCtrl+]', click: () => go(1) },
       { type: 'separator' }, { role: 'reload' }, { role: 'togglefullscreen' }
@@ -613,6 +653,7 @@ async function launch() {
   isolated.webRequest.onBeforeRequest({ urls: ['http://*/*','https://*/*'] }, (details, callback) => {
     callback({ cancel: new URL(details.url).origin !== origin });
   });
+  registerAppearanceIpc();
   verifyClients?.();
   registerUpdateIpc();
   installMenu();

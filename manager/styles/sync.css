@@ -1,0 +1,334 @@
+/* Shared libraries, synchronization and conflict resolution. */
+@layer components {
+  .sync-hub {
+    display: flex;
+    flex-direction: column;
+    gap: 40px;
+  }
+
+  .hub-section {
+    background: transparent;
+    padding: 0;
+    display: grid;
+    gap: 16px;
+  }
+
+  .hub-collapse {
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 20px;
+    background: var(--surface);
+  }
+  .hub-collapse > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .hub-collapse > summary::-webkit-details-marker { display: none; }
+  .hub-collapse[open] > summary {
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .hub-drawer-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .hub-drawer-tools form { margin: 0; }
+
+  .hub-section-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+  }
+
+  .hub-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .hub-card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .hub-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .hub-card-head strong {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .hub-card-id {
+    margin-inline-start: 8px;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .hub-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hub-card-actions form { margin: 0; }
+
+  .hub-card-path {
+    margin: 0;
+    font-size: 14px;
+    color: var(--text-secondary);
+    word-break: break-all;
+  }
+
+  .hub-form,
+  .hub-inline-form,
+  .share-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .mount-edit-drawer {
+    margin-block-start: 8px;
+  }
+  .mount-edit-drawer > summary {
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .mount-edit-drawer[open] > summary {
+    margin-block-end: 16px;
+    color: var(--text);
+  }
+  .mount-remove-form {
+    margin-block-start: 12px;
+  }
+
+  .layer-check-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .layer-check-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-radius: 12px;
+    font-size: 14px;
+    cursor: pointer;
+    background: var(--surface-subtle);
+  }
+
+  .checkbox-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+
+  .checkbox-inline-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+  }
+
+  .share-dialog {
+    max-width: 512px;
+    width: min(92vw, 512px);
+  }
+
+  .conflict-list {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  .conflict-card {
+    border-radius: 14px;
+    padding: 20px 22px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .conflict-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .conflict-card-head strong {
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .conflict-quick-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .conflict-quick-actions form { margin: 0; }
+
+  .conflict-subhead {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .diff-view {
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+    padding: 8px 0;
+    background: var(--surface);
+  }
+
+  .diff-line {
+    padding: 2px 14px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .diff-add {
+    background: var(--success-bg);
+    color: var(--success-fg);
+  }
+
+  .diff-del {
+    background: var(--danger-bg);
+    color: var(--danger-fg);
+  }
+
+  .diff-hunk,
+  .diff-meta {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 500;
+  }
+
+  .conflict-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+
+  .conflict-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .conflict-col-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .conflict-pre {
+    margin: 0;
+    max-height: 288px;
+    overflow: auto;
+    font-size: 14px;
+  }
+
+  .empty-state-card {
+    border-radius: 14px;
+    padding: 28px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+  }
+
+  .sync-progress {
+    min-block-size: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 48px;
+    background: var(--bg);
+  }
+
+  .sync-progress-card {
+    inline-size: min(100%, 480px);
+    padding: 32px;
+    border-radius: 24px;
+    background: var(--surface-subtle);
+    display: grid;
+    gap: 20px;
+  }
+
+  .sync-progress-header {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .sync-progress-icon {
+    border-radius: 12px;
+    color: var(--primary);
+  }
+
+  .sync-progress-track {
+    block-size: 4px;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--surface-hover);
+  }
+
+  .sync-progress-track::before {
+    content: "";
+    display: block;
+    inline-size: 36%;
+    block-size: 100%;
+    border-radius: inherit;
+    background: var(--primary);
+    animation: sync-progress-slide 2s ease-in-out infinite;
+  }
+
+  @keyframes sync-progress-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(280%); }
+  }
+
+  .sync-progress-help {
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--surface);
+  }
+
+  .sync-progress-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
+  }
+
+}

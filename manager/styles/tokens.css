@@ -4,73 +4,85 @@
 @layer base {
   :root {
     color-scheme: light dark;
-    --bg: light-dark(#ffffff, #141416);
-    --rail: light-dark(#f6f6f8, #19191d);
-    --surface: light-dark(#ffffff, #1e1e23);
-    --surface-subtle: light-dark(#f5f5f7, #25252b);
-    --surface-hover: light-dark(#eaeaf0, #2f2f37);
+    /* Paper, ink and one accent for selection and actions. Health uses its own scale. */
+    --bg: light-dark(#f6f7fa, #151821);
+    --rail: light-dark(#192239, #10141e);
+    --surface: light-dark(#ffffff, #1b1f2a);
+    --surface-subtle: light-dark(#f3f5f9, #242a37);
+    --surface-hover: light-dark(#eaedf4, #2c3343);
     --panel: var(--surface);
-    --text: light-dark(#17171a, #f2f2f6);
-    --text-strong: var(--text);
-    --text-secondary: light-dark(#62626c, #9a9aa6);
-    --muted: var(--text-secondary);
+    --text: light-dark(#222838, #e4e8f1);
+    --text-strong: light-dark(#161e31, #f6f8ff);
+    --text-secondary: light-dark(#576275, #b5bed1);
     --text-muted: var(--text-secondary);
-    --line: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.09));
-    --line-strong: light-dark(rgba(0, 0, 0, 0.15), rgba(255, 255, 255, 0.17));
-
-    --primary: light-dark(#0066cc, #4da3ff);
-    --primary-hover: light-dark(#0051a8, #78b9ff);
-    --primary-soft: light-dark(rgba(0, 102, 204, 0.09), rgba(77, 163, 255, 0.15));
-    --primary-border: light-dark(rgba(0, 102, 204, 0.24), rgba(77, 163, 255, 0.30));
-    --on-primary: light-dark(#ffffff, #001429);
-    --focus: var(--primary);
+    --muted: var(--text-secondary);
+    --faint: light-dark(#616d81, #aab4c8);
+    --line: light-dark(#e3e7ee, #313848);
+    --line-strong: light-dark(#d1d7e2, #48526a);
+    --primary: light-dark(#404fac, #aabaff);
+    --primary-hover: light-dark(#303e8a, #c6d0ff);
+    --primary-soft: light-dark(#edf1fd, #2a3452);
+    --primary-border: light-dark(#c2cdef, #4d5d8e);
+    --on-primary: light-dark(#ffffff, #141d39);
+    --solid: light-dark(#4356bb, #a5b8ff);
+    --solid-hover: light-dark(#354698, #becbff);
+    --focus: light-dark(#465dc7, #b4c4ff);
     --link: var(--primary);
-
+    /* Categorical chart colors. They never encode the health of an agent. */
+    --series-1: light-dark(#5065bf, #9db0ff);
+    --series-2: light-dark(#6893b1, #85bedb);
+    --series-3: light-dark(#c18954, #e6b77f);
+    --series-4: light-dark(#9579aa, #cba5dd);
+    --lift: 0 1px 2px light-dark(#16223805, #0000000c);
+    --ease: cubic-bezier(.2,.8,.2,1);
+    --fast: 145ms;
+    --medium: 245ms;
+    --page-gap: clamp(18px,2.9vw,48px);
+    --page-width: 1260px;
+    --card-gap: clamp(13px,1.25vw,20px);
+    --card-pad: clamp(16px,1.65vw,26px);
+    --appbar: 62px;
+    --dock: 0px;
+    --safe: env(safe-area-inset-bottom,0px);
+    --section-radius: 13px;
     /* Restrained semantic colors */
-    --success-fg: light-dark(#157a3e, #4ade80);
-    --success-bg: light-dark(rgba(21, 122, 62, 0.09), rgba(74, 222, 128, 0.14));
-    --success-bd: light-dark(rgba(21, 122, 62, 0.22), rgba(74, 222, 128, 0.28));
+    --success-fg: light-dark(#276346, #92cda9);
+    --success-bg: light-dark(#ecf3ed, #24362b);
+    --success-bd: light-dark(#c6dbcc, #395b46);
+    --warn-fg: light-dark(#88520d, #edbf83);
+    --warn-bg: light-dark(#faf2e5, #392f22);
+    --warn-bd: light-dark(#ead8bd, #664f31);
+    --danger-fg: light-dark(#a43d33, #f6a89d);
+    --danger-bg: light-dark(#fbefed, #412b29);
+    --danger-bd: light-dark(#ebc9c3, #6d403b);
+    --danger-solid: #aa4036;
+    --danger-solid-hover: #8a3027;
 
-    --warn-fg: light-dark(#9a5804, #fbbf24);
-    --warn-bg: light-dark(rgba(217, 119, 6, 0.10), rgba(251, 191, 36, 0.14));
-    --warn-bd: light-dark(rgba(217, 119, 6, 0.25), rgba(251, 191, 36, 0.28));
-
-    --danger-fg: light-dark(#c62828, #f87171);
-    --danger-bg: light-dark(rgba(220, 38, 38, 0.09), rgba(248, 113, 113, 0.14));
-    --danger-bd: light-dark(rgba(220, 38, 38, 0.24), rgba(248, 113, 113, 0.30));
-    --danger-solid: light-dark(#d32f2f, #ef4444);
-    --danger-solid-hover: light-dark(#b71c1c, #dc2626);
-
-    /* Distinct L0-L4 semantic layer tints */
-    --l0-fg: var(--danger-fg);
-    --l0-bg: var(--danger-bg);
-    --l0-bd: var(--danger-bd);
-
-    --l1-fg: var(--primary);
-    --l1-bg: var(--primary-soft);
-    --l1-bd: var(--primary-border);
-
-    --l2-fg: light-dark(#6d28d9, #c084fc);
-    --l2-bg: light-dark(rgba(109, 40, 217, 0.08), rgba(192, 132, 252, 0.14));
-    --l2-bd: light-dark(rgba(109, 40, 217, 0.20), rgba(192, 132, 252, 0.26));
-
-    --l3-fg: light-dark(#0f766e, #2dd4bf);
-    --l3-bg: light-dark(rgba(15, 118, 110, 0.09), rgba(45, 212, 191, 0.13));
-    --l3-bd: light-dark(rgba(15, 118, 110, 0.22), rgba(45, 212, 191, 0.26));
-
+    /* A layer classifies a document. Danger and confirmation use separate tokens. */
+    --l0-fg: light-dark(#7a503c, #d4b3a3);
+    --l0-bg: light-dark(#f4ede8, #382e29);
+    --l0-bd: light-dark(#e5d7cc, #55463f);
+    --l1-fg: light-dark(#455c6a, #adc6d6);
+    --l1-bg: light-dark(#edf1f4, #283139);
+    --l1-bd: light-dark(#d6dfe5, #424e56);
+    --l2-fg: light-dark(#62596b, #c6bacf);
+    --l2-bg: light-dark(#f1eef3, #322e38);
+    --l2-bd: light-dark(#e0dbe6, #504755);
+    --l3-fg: var(--primary);
+    --l3-bg: var(--primary-soft);
+    --l3-bd: var(--primary-border);
     --l4-fg: var(--text-secondary);
     --l4-bg: var(--surface-subtle);
     --l4-bd: var(--line);
 
-    --shadow-xs: light-dark(0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.35));
-    --shadow-sm: light-dark(0 1px 3px rgba(0, 0, 0, 0.06), 0 2px 8px rgba(0, 0, 0, 0.40));
-    --shadow-md: light-dark(0 10px 28px -6px rgba(0, 0, 0, 0.12), 0 12px 32px -6px rgba(0, 0, 0, 0.60));
-    --shadow-lg: light-dark(0 24px 56px -12px rgba(0, 0, 0, 0.22), 0 28px 64px -12px rgba(0, 0, 0, 0.72));
-
-    --toolbar-height: 52px;
-    --radius-sm: 8px;
+    --shadow-xs: 0 1px 2px light-dark(#16213c0a, #00000024);
+    --shadow-sm: 0 2px 6px light-dark(#16213c0d, #00000038);
+    --shadow-md: 0 10px 28px -5px light-dark(#18214020, #00000075), var(--shadow-xs);
+    --shadow-lg: 0 24px 64px -12px light-dark(#17203b37, #000000a0);
+    --toolbar-height: 56px;
+    --radius-sm: 7px;
     --radius-md: 12px;
-    --radius-lg: 16px;
+    --radius-lg: 14px;
     --radius-xl: 24px;
     --radius: 12px;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;

@@ -22,6 +22,8 @@
     deepseek: "DeepSeek Harness",
   };
   let inflight = false;
+  let queuedDays = null;
+  let manualQueued = false;
   let lastPollAt = Date.now();
 
   function formatTokens(n) {
@@ -125,6 +127,8 @@
     const days = cfg.lookback_days ?? 7;
     const metric = cfg.display_metric || "remaining";
     const wLabel = windowLabel(days);
+    const focusId = cardsEl.contains(document.activeElement)
+      ? document.activeElement.closest('[data-quota-row]')?.dataset.quotaRow : null;
     const openIds = new Set(
       Array.from(cardsEl.querySelectorAll("details.quota-row[open]")).map((d) => d.dataset.quotaRow)
     );
@@ -138,7 +142,13 @@
 
       const details = el("details", cls.join(" "));
       details.dataset.quotaRow = item.provider;
-      if (openIds.has(item.provider)) details.open = true;
+      if (openIds.has(item.provider)) {
+        details.open = true;
+        details.classList.add("persist-open");
+        details.addEventListener("toggle", () => {
+          if (!details.open) details.classList.remove("persist-open");
+        });
+      }
 
       const sum = el("summary", "quota-row-summary");
       const nameSpan = el("span", "qr-name");
@@ -153,6 +163,7 @@
       sum.appendChild(tSpan);
 
       const pSpan = el("span", "qr-num qr-strong", period.total_tokens ? formatTokens(period.total_tokens) : "0");
+      pSpan.dataset.period = wLabel;
       pSpan.title = `${wLabel} ${Number(period.total_tokens || 0).toLocaleString()} tokens`;
       sum.appendChild(pSpan);
 
@@ -176,6 +187,7 @@
         const wrap = el("span", `quota-inline-bar quota-sev-${sev}${passed ? " is-passed" : ""}`);
         wrap.title = `${w.group} · ${w.label || ""} · ${rst.title}`;
         const prog = el("progress", `quota-progress quota-fill-${sev}`);
+        prog.setAttribute("aria-label", item.display_name + " · " + pctTxt);
         prog.max = 100;
         prog.value = Number(barW.toFixed(1));
         wrap.appendChild(prog);
@@ -271,52 +283,23 @@
       frag.appendChild(details);
     }
     cardsEl.replaceChildren(frag);
+    if (focusId) {
+      const focused = [...cardsEl.querySelectorAll('[data-quota-row]')].find(row=>row.dataset.quotaRow===focusId);
+      focused?.querySelector('summary')?.focus({preventScroll:true});
+    }
   }
 
   function renderTrend(state) {
-    if (!trendWrap) return;
-    const rows = Array.isArray(state.daily_trend) ? state.daily_trend : [];
-    const trendDays = state.trend_days || rows.length || 7;
-    if (!rows.length) {
-      trendWrap.replaceChildren();
-      return;
-    }
-    const peak = Math.max(0, ...rows.map((r) => Number(r.total_tokens || 0)));
-    const total = rows.reduce((acc, r) => acc + Number(r.total_tokens || 0), 0);
-
-    const sec = el("section", "quota-trend-box");
-    const head = el("div", "quota-section-head");
-    head.appendChild(el("h3", "", `近 ${trendDays} 天趋势`));
-    head.appendChild(el("span", "", `合计 ${formatTokens(total)}`));
-    sec.appendChild(head);
-
-    const grid = el("div", "quota-trend-grid");
-    for (const d of rows) {
-      const toks = Number(d.total_tokens || 0);
-      const step = peak > 0 && toks > 0 ? Math.max(1, Math.min(20, Math.round((toks * 20) / peak))) : 0;
-      const byP = d.by_provider || {};
-      const parts = Object.entries(byP)
-        .filter(([, v]) => v > 0)
-        .sort((a, b) => b[1] - a[1])
-        .map(([k, v]) => `${PROVIDER_NAMES[k] || k} ${formatTokens(v)}`);
-      const col = el("div", "quota-trend-col");
-      col.title = `${d.iso_date || ""}：${formatTokens(toks)}${parts.length ? `（${parts.join(" · ")}）` : ""}`;
-      const wrap = el("div", "quota-trend-bar-wrap");
-      wrap.appendChild(el("span", `quota-trend-bar quota-h${step}`));
-      col.appendChild(wrap);
-      col.appendChild(el("span", "quota-trend-val", toks ? formatTokens(toks) : ""));
-      col.appendChild(el("span", "quota-trend-day", d.date || ""));
-      grid.appendChild(col);
-    }
-    sec.appendChild(grid);
-    trendWrap.replaceChildren(sec);
+    if (trendWrap) window.drawQuotaCharts(trendWrap, state);
+    window.__umemUi.renderPlans?.(state, { percent: formatPct, reset: formatResetShort, past: relativePast });
   }
 
+  renderTrend(JSON.parse(root.dataset.chart));
   function updateRangeButtons(days) {
     for (const form of root.querySelectorAll("form[data-quota-range-form]")) {
       const btn = form.querySelector("button");
       if (!btn) continue;
-      btn.classList.toggle("is-active", Number(form.dataset.quotaRangeForm) === Number(days));
+      btn.setAttribute("aria-pressed", btn.classList.toggle("is-active", Number(form.dataset.quotaRangeForm) === Number(days)));
     }
   }
 
@@ -326,6 +309,7 @@
       window.location.reload();
       return;
     }
+    root.dataset.days = String(state.config.lookback_days);
     updateRangeButtons(state.config.lookback_days);
     renderSummary(state);
     renderRows(state);
@@ -341,8 +325,23 @@
   }
 
   async function postForm(url, fields, showBusy) {
-    if (inflight) return;
+    // Serialize local requests. A busy file scan may absorb another automatic poll,
+    // but it cannot consume a user's choice or overwrite a later configuration.
+    const range = fields.lookback_days;
+    if (inflight) {
+      if (range != null) {
+        queuedDays = range;
+        if (liveHint) liveHint.textContent = "即将切换至" + windowLabel(range);
+      } else if (showBusy) {
+        manualQueued = true;
+      }
+      return;
+    }
     inflight = true;
+    if (range != null) {
+      root.querySelector(".quota-seg").setAttribute("aria-busy", "true");
+      if (liveHint) liveHint.textContent = "正在汇总" + windowLabel(range);
+    }
     lastPollAt = Date.now();
     if (showBusy && refreshBtn) {
       refreshBtn.disabled = true;
@@ -354,18 +353,33 @@
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
         body: new URLSearchParams(fields),
       });
-      if (!res.ok) return;
+      if (!res.ok) throw new Error("刷新未完成");
       const data = await res.json();
       renderState(data.state, showBusy ? data.refresh : null);
     } catch {
-      if (showBusy && liveHint) liveHint.textContent = "扫描失败";
+      if (showBusy && liveHint) liveHint.textContent = range != null ? "未能切换时段" : "扫描失败";
     } finally {
       inflight = false;
       if (showBusy && refreshBtn) {
         refreshBtn.disabled = false;
         refreshBtn.textContent = "刷新";
       }
+      if (range != null) root.querySelector(".quota-seg").removeAttribute("aria-busy");
+      const next = queuedDays;
+      queuedDays = null;
+      if (next != null && (range == null || next !== root.dataset.days)) {
+        requestRange(next);
+      } else if (manualQueued) {
+        manualQueued = false;
+        postForm("/api/quotas/refresh", { csrf, library: libraryKey }, true);
+      }
     }
+  }
+
+  function requestRange(days) {
+    postForm("/api/quotas/config", {
+      csrf, library: libraryKey, enabled: "1", lookback_days: days,
+    }, true);
   }
 
   // Local scans run independently. Only a focused, visible usage page asks the
@@ -401,7 +415,10 @@
         return;
       }
       delay = refresh.retry_after;
-      renderState(state);
+      // A delayed AGY response must not revert a more recent range selection.
+      if (String(state.config.lookback_days) === root.dataset.days) {
+        renderState(state);
+      }
       const agy = state.providers.find(p => p.provider === "antigravity");
       if (refresh.status === "busy") {
         agyHint.textContent = "AGY 查询中…";
@@ -442,12 +459,7 @@
   for (const form of root.querySelectorAll("form[data-quota-range-form]")) {
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      postForm("/api/quotas/config", {
-        csrf,
-        library: libraryKey,
-        enabled: "1",
-        lookback_days: form.dataset.quotaRangeForm || "7",
-      }, true);
+      requestRange(form.dataset.quotaRangeForm || "7");
     });
   }
 

@@ -14,6 +14,10 @@ STYLE_PARTS = (
     "components.css",
     "prose.css",
     "views.css",
+    "feed.css",
+    "sync.css",
+    "usage.css",
+    "palette.css",
     "library.css",
     "editor-focus.css",
 )
@@ -22,14 +26,26 @@ DESKTOP_STYLE = "desktop.css"
 # Ordered JS feature modules: shared platform helpers must load first.
 SCRIPT_PARTS = (
     "platform.js",
+    "chrome.js",
     "library.js",
     "dialogs.js",
     "editor.js",
+    "preview.js",
     "palette.js",
     "sync.js",
     "updater.js",
     "review.js",
+    "panels.js",
+    "reader.js",
+    "writing.js",
+    "catalog.js",
+    "activity.js",
+    "sharing.js",
+    "illustrations.js",
+    "motion.js",
+    "plans.js",
     "quota.js",
+    "reading-position.js",
     "workbench.js",
 )
 
@@ -54,7 +70,10 @@ def load_style(desktop=None):
     parts = list(STYLE_PARTS)
     if is_desktop:
         parts.append(DESKTOP_STYLE)
-    parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css", "quotas.css"))
+    parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css", "quotas.css", "motion.css", "plans.css"))
+    parts.extend(("chrome.css", "documents.css", "panels.css", "catalog.css", "clients.css",
+                  "activity.css", "sharing.css", "approvals.css", "illustrations.css", "forms.css",
+                  "transitions.css"))
     return b"\n".join((STYLES_DIR / name).read_bytes() for name in parts)
 
 

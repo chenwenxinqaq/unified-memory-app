@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Unified Memory &amp; Skills · $library</title>
+  <title>$heading · $library · Unified Memory</title>
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -11,36 +12,11 @@
   <a class="skip" href="#$skip_target">跳到内容区</a>
   <aside id="wb-rail" class="wb-rail" aria-label="工作台导航" data-summary-url="/?library=$active_library">$work_rail</aside>
 
-  <header class="topbar">
-    <div class="wrapper topbar-inner">
-      <div class="brand-group">
-        <a class="brand" href="$home_link">
-          <span class="reicon brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16l9 5 9-5M3 11.5l9 5 9-5M12 3L3 8l9 5 9-5z"/></svg>
-          </span>
-          <span class="brand-text">
-            <strong>Unified Memory</strong>
-          </span>
-        </a>
-        <nav class="mode-switch" aria-label="工作台模块切换">
-          $mode_tabs
-        </nav>
-        $library_nav
-      </div>
-      <div class="topbar-actions">
-        $topbar_cta
-        <details class="library-pop web-management">
-          <summary>更多 <span aria-hidden="true">⌄</span></summary>
-          <nav class="library-popover orders" aria-label="记忆库管理">
-            $web_navigation
-            <button data-update-trigger type="button" data-csrf="$update_csrf"
-                    aria-haspopup="dialog" aria-controls="cli-update-dialog">检查更新</button>
-          </nav>
-        </details>
-      </div>
-    </div>
-  </header>
-
+  $app_bar
+  $mobile_nav
+  <noscript>
+    <div class="fallback-nav">$library_nav $mode_tabs $web_navigation</div>
+  </noscript>
   $web_dialog
 
   <main class="wrapper workspace">
@@ -52,7 +28,6 @@
     </aside>
 
     <section class="detail-pane">
-      $reading_back
       $feedback
       <div class="detail-header">
         <div class="detail-heading-wrap">
@@ -61,7 +36,7 @@
           $detail_submeta
         </div>
         <div class="detail-actions">
-          $detail_toolbar
+          $topbar_cta $detail_toolbar
         </div>
       </div>
 

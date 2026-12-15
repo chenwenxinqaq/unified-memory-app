@@ -1,6 +1,6 @@
 # Unified Memory
 
-Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Gemini CLI, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. Nothing leaves your machine unless you set up sync. The desktop app only asks GitHub for the latest release tag once a day; you can turn this off in the app menu.
+Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Gemini CLI, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. The library stays local unless you enable sync or share entries with an agent. The desktop app checks GitHub for updates once a day. You can disable this in the app menu. Live Antigravity quota checks use the signed-in CLI and are off by default.
 
 ![Unified Memory desktop library](docs/images/desktop-list.png)
 
@@ -17,7 +17,7 @@ Run `umem web` to open the local Web manager. From the extracted CLI directory, 
 | Search | Entry detail |
 | --- | --- |
 | ![Search](docs/images/desktop-search.png) | ![Detail](docs/images/desktop-read.png) |
-| **Filter by environment** | **Create a memory** |
+| **Filter entries** | **Create a memory** |
 | ![Filters](docs/images/desktop-filters.png) | ![Editor](docs/images/desktop-new.png) |
 
 Screenshots use a demo library with sample entries.
@@ -48,9 +48,11 @@ umem web
 
 macOS 桌面版使用 Electron。Apple 芯片发行包为 `Unified-Memory-macOS-arm64.zip`。先将解压出的 **Unified Memory.app** 移到用户的 Applications 目录，再打开。应用内置 Python、Git 和 Git Credential Manager，首次打开会初始化个人库。
 
-Web 和桌面版共用记忆工作台。宽屏左侧选库与视图，中间搜索，右侧检视。默认先展示 L0 约束和 L3 项目，再列出 L1 方法、L2 偏好和 L4 归档。点「时间流」按时间浏览，搜索时默认按相关度排序。宽度不足 980 像素时，打开条目进入单页，返回会保留筛选条件。手机上点左上角的菜单展开导航。
+Web 和桌面版共用记忆工作台。宽屏左侧选库与视图，中间搜索，右侧检视。默认先展示 L0 约束和 L3 项目，再列出 L1 方法、L2 偏好和 L4 归档。点「时间流」按时间浏览，搜索时默认按相关度排序。窗口宽度达到 600 像素时，左侧导航可与右侧页面并排显示。点顶部的侧栏按钮可以收起或展开目录。更窄的窗口使用底部导航，点「更多」可展开完整菜单。返回列表时保留筛选条件。
 
-- **快速抽查**　宽屏按 ↑ 或 ↓ 连续切换条目。点侧栏放大镜或按 ⌘K / Ctrl+K 可跨库查找。搜索框只查当前列表。
+- **快速抽查**　宽屏按 ↑ 或 ↓ 连续切换条目。点顶部「搜索与跳转」或按 ⌘K / Ctrl+K 可跨库查找。列表上方的搜索框只查当前列表。
+- **阅读与编辑**　点正文上方的目录可跳到对应小节。打开「专注阅读」后按 Esc 退出。编辑时可切换到 Markdown 预览，空间足够时还能点「分栏」边写边看。按 ⌘S 或点保存按钮提交修改。
+- **显示与快捷键**　在右上角调整浅色或深色外观、列表间距和动态效果。显示偏好保存在当前浏览器或桌面端。
 - **待我关注**　汇总本库待确认的 L0 提议、近 7 天 AI 新写入且尚未核实的当前版本、临近到期或已过期的记忆，以及同步问题。点开提议先核对差异，再决定是否生效。
 - **AI 近期命中**　只统计近 7 天可识别的 AI 客户端成功搜索或读取本库可见条目的次数。同次调用中重复引用一条记忆只计一次。命中无法证明模型采纳了内容。左下角显示近期活跃端数，点环境编号可查看口径，Web 还会列出本地路径。
 - **读写动态**　趋势图按本地日期统计最近七天的成功调用，待审批的提案尚未生效，不计入成功写入。旧日志没有环境编号时，单独展示每天成功读写的次数和有记录的用量估算。旧记录不会归给当前环境中的任何条目。已打开的 AI 客户端需要重启或重连 MCP，使用新版服务后产生的读写才带环境编号。
@@ -185,7 +187,7 @@ Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加�
 
 ### Agent 用量和套餐快照
 
-「Agent 用量」默认关闭。启用后按设置的间隔读取本地文件。Codex、Claude Code、DeepSeek Harness 和所有客户端的 Token 统计都只读取本机文件。CLI 的 `umem quota status` 仅读取本地日志和缓存。`umem usage` 单独统计记忆工具返回的上下文。
+「Agent 用量」默认关闭。启用后按设置的间隔读取本地文件。「用量趋势」可查看近 7 天、近 30 天或全部记录，选择「全部」时按月汇总。「套餐额度」单独列出各客户端可用的额度读数、来源和重置时间。切换视图复用当前快照。Codex、Claude Code、DeepSeek Harness 和所有客户端的 Token 统计都只读取本机文件。CLI 的 `umem quota status` 仅读取本地日志和缓存。`umem usage` 单独统计记忆工具返回的上下文。
 
 如需联网查询，在「Agent 用量 → 设置」同时勾选 Antigravity 和「联网查询 Antigravity 额度」。用量页可见且窗口有焦点时，首次到期即调用 [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/)，以后每 15 分钟查询一次。切到后台或离开页面后停止发起新查询，回到前台只补一次到期查询。「刷新」可手动查询，30 秒内复用结果。多个标签和本机管理器共享查询锁和冷却时间。该间隔独立于本地文件轮询。
 

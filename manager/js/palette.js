@@ -14,6 +14,7 @@
   function clearPalette(message = "正在搜索…") {
     window.clearTimeout(paletteTimer);
     ++paletteSeq;
+    paletteInput.removeAttribute("aria-activedescendant");
     paletteList.replaceChildren();
     paletteItems = [];
     paletteIndex = 0;
@@ -37,10 +38,22 @@
     const escHint = document.createElement("kbd");
     escHint.className = "cmdk-kbd";
     escHint.textContent = "ESC";
-    head.append(input, escHint);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "cmdk-close";
+    close.setAttribute("aria-label","Esc 关闭搜索");
+    close.append(escHint);
+    close.onclick = closePalette;
+    head.append(input, close);
+    input.setAttribute("role","combobox");
+    input.setAttribute("aria-autocomplete","list");
+    input.setAttribute("aria-expanded","true");
+    input.setAttribute("aria-controls","quick-results");
 
     const list = document.createElement("div");
     list.className = "cmdk-list";
+    list.id="quick-results";
+    list.setAttribute("aria-label","搜索结果");
     list.setAttribute("role", "listbox");
 
     const empty = document.createElement("p");
@@ -102,6 +115,7 @@
       const active = idx === paletteIndex;
       row.classList.toggle("is-active", active);
       row.setAttribute("aria-selected", active ? "true" : "false");
+      if (active) paletteInput.setAttribute("aria-activedescendant",row.id);
       if (active) row.scrollIntoView({ block: "nearest" });
     });
   }
@@ -126,6 +140,9 @@
         paletteItems.push(entry);
         const link = document.createElement("a");
         link.className = "cmdk-item";
+        link.id = "quick-result-"+idx;
+        link.tabIndex = -1;
+        link.dataset.kind = kind;
         link.href = entry.href;
         link.setAttribute("role", "option");
 
@@ -215,6 +232,7 @@
   }
 
   function openPalette() {
+    if(document.querySelector("dialog[open]:not(.cmdk-dialog)")||document.body.classList.contains("wb-open"))return;
     const dialog = ensurePalette();
     if (!dialog.open) {
       if (typeof dialog.showModal === "function") {

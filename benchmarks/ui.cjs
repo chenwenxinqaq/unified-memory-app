@@ -9,6 +9,7 @@ const sizes = [
   { type: "desktop", width: 730, height: 505, minimumRows: 1 },
   { type: "desktop", width: 920, height: 690, minimumRows: 1, dark: true },
   { type: "web", width: 390, height: 844, minimumRows: 1 },
+  { type: "web", width: 668, height: 854, minimumRows: 3 },
   { type: "web", width: 600, height: 740, minimumRows: 1 },
   { type: "web", width: 1100, height: 790, minimumRows: 1 },
 ];
@@ -39,11 +40,20 @@ function measure() {
   const save = [...document.querySelectorAll("button[type=submit]")].find(
     e => visible(e) && e.form?.id === "memory-editor"
   );
+  // The rail is fixed. Its list must scroll on short windows to reveal the
+  // selected destination, without moving the rail or its brand and switch.
+  const groups = firstVisible(".wb-views");
+  const scroller = firstVisible(".wb-rail-scroll");
+  const current = firstVisible(".wb-rail-scroll [aria-current]");
   return {
     width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight,
     count: rows.length, shown: rows.filter(onScreen).length, first: box(rows[0]),
-    rail: box(firstVisible(".wb-views")), workspace: box(firstVisible(".wb-list, .workspace")),
-    topbar: box(firstVisible(".wb-reader-head, .wb-list-head, .topbar, .desk-top")),
+    rail: box(firstVisible(".wb-rail")),
+    groupsY: groups ? Math.round(groups.getBoundingClientRect().top + scroller.scrollTop) : null,
+    navCurrent: current ? onScreen(current) : null,
+    workspace: box(firstVisible(".wb-list, .workspace")),
+    topbar: box(firstVisible(".wb-reader-head") || firstVisible(".wb-list-head") || firstVisible(".app-bar")),
+    navigation: box(firstVisible(".nav-trigger")),
     badges: box(firstVisible(".detail-badges")), badgesVisible: onScreen(firstVisible(".detail-badges")),
     title: box(firstVisible("#detail-title")),
     search: box(search), searchVisible: onScreen(search),
@@ -56,7 +66,7 @@ class Scenario {
   constructor(page, size) {
     this.page = page;
     this.size = size;
-    this.wide = size.width >= 980;
+    this.wide = size.width >= 600;
     this.key = size.type + "-" + size.width + (size.dark ? "-dark" : "");
     this.base = size.type === "desktop" ? desktop : web;
     this.report = { size, tests: {}, metrics: {}, errors: [] };
@@ -103,8 +113,12 @@ class Scenario {
     this.report.metrics[name] = metrics;
     this.report.tests[name + "_fits"] = metrics.width <= this.size.width + 1;
     if (this.size.type === "desktop" && this.report.metrics.list) {
-      this.report.tests[name + "_rail"] = !!metrics.rail &&
-        metrics.rail[1] === this.report.metrics.list.rail?.[1];
+      const drawer = await this.page.locator("body.wb-open").count() > 0;
+      this.report.tests[name + "_rail"] = this.wide ?
+        !!metrics.rail && metrics.rail.every((v,i) => v === this.report.metrics.list.rail?.[i]) &&
+          metrics.groupsY === this.report.metrics.list.groupsY :
+        !!metrics.navigation && metrics.navigation[1] === this.report.metrics.list.navigation?.[1] &&
+          Boolean(metrics.rail) === drawer;
     }
     return metrics;
   }
@@ -119,7 +133,7 @@ class Scenario {
     const fits = () => notice.evaluate(n => {
       const b = n.getBoundingClientRect();
       const head = n.previousElementSibling;
-      return head?.matches(".wb-reader-head, .wb-list-head") && head.getBoundingClientRect().top === 0 &&
+      return head?.matches(".wb-reader-head, .wb-list-head") && head.getBoundingClientRect().top === document.querySelector(".app-bar").getBoundingClientRect().bottom &&
         b.top >= head.getBoundingClientRect().bottom && b.bottom <= innerHeight &&
         n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight &&
         [...n.querySelectorAll("button")].every(btn => {
@@ -150,7 +164,7 @@ class Scenario {
       await this.go();
       await page.locator(".wb-document:not([data-selected=''])").waitFor();
       await show(false);
-      await page.setViewportSize({width: 730, height: 505});
+      await page.setViewportSize({width: 599, height: 505});
       try {
         await page.locator(".wb-list #app-update-banner").waitFor();
         tests.notice_after_resize = await fits();
@@ -181,18 +195,19 @@ class Scenario {
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
     const delay = async route => { await blocked; await route.continue(); };
+    await page.setViewportSize({width: 599, height: 505});
     await this.go();
     await page.route(match, delay);
     try {
-      await page.setViewportSize({width: 980, height: 505});
+      await page.setViewportSize({width: 600, height: 505});
       await loading.waitFor();
       tests.preview_skeleton = await loading.locator("span:visible").count() === 3 &&
         !await page.locator(".wb-placeholder").isVisible();
       await this.screenshot("loading");
-      await page.setViewportSize({width: 979, height: 505});
+      await page.setViewportSize({width: 599, height: 505});
       await loading.waitFor({state: "hidden"});
       tests.preview_aborted = !await page.locator(".wb-reader[aria-busy]").count();
-      await page.setViewportSize({width: 980, height: 505});
+      await page.setViewportSize({width: 600, height: 505});
       await loading.waitFor();
       release();
       await page.locator(".wb-document #detail-title").waitFor();
@@ -208,50 +223,103 @@ class Scenario {
     const { page, size, report: { tests } } = this;
     tests.flat_browse = await page.evaluate(() => {
       const visible = e => e.getClientRects().length > 0;
-      const primary = document.createElement("div");
-      primary.style.backgroundColor = "var(--primary)";
-      document.body.append(primary);
-      const color = getComputedStyle(primary).backgroundColor;
-      primary.remove();
       const buttons = [...document.querySelectorAll(".wb-list-head .btn, .wb-reader-head .btn")].filter(visible);
-      return buttons.length > 0 && buttons.every(e => getComputedStyle(e).backgroundColor !== color);
+      // Measure the foreground users see. CSS may report a color-mix as
+      // color(srgb ...) and secondary buttons may be fully transparent.
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const paint = canvas.getContext("2d", {willReadFrequently: true});
+      function luminance(...layers) {
+        paint.clearRect(0, 0, 1, 1);
+        for (const color of layers) {
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+        }
+        const [r,g,b] = [...paint.getImageData(0,0,1,1).data].slice(0,3).map(component => {
+          const v = component / 255;
+          return v <= .04045 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4);
+        });
+        return .2126*r + .7152*g + .0722*b;
+      }
+      const ratio = (a, b) => (Math.max(a,b) + .05) / (Math.min(a,b) + .05);
+      const highlighted = [];
+      for (const button of buttons) {
+        const panel = getComputedStyle(button.closest(".wb-list,.wb-reader")).backgroundColor;
+        const header = getComputedStyle(button.closest(".wb-list-head,.wb-reader-head")).backgroundColor;
+        const style = getComputedStyle(button);
+        if (style.backgroundImage !== "none") return false;
+        const base = luminance(panel, header);
+        const fill = luminance(panel, header, style.backgroundColor);
+        if (ratio(fill, luminance(panel, header, style.backgroundColor, style.color)) < 4.5) return false;
+        if (ratio(base, fill) >= 3) highlighted.push(button);
+      }
+      return highlighted.length === 1 && highlighted[0].matches("[data-new-memory]");
     });
-    tests.single_search = !await page.locator(".rail-quick").isVisible() &&
-      await page.locator(".memory-column .rail-cmdk-pill").isVisible();
+    tests.single_search = await page.locator("[data-cmdk-trigger]:visible").count() === 1 &&
+      await page.locator(".app-bar .omnibox").isVisible() &&
+      await page.locator(".memory-column .memory-search").count() === 1;
     await page.keyboard.press("Control+k");
     tests.palette_keyboard = await page.locator(".cmdk-dialog[open] .cmdk-input").isVisible();
     await page.keyboard.press("Escape");
-    if (size.width < 720) return;
-    tests.toolbars = await page.locator(".wb-brand, .wb-list-head, .wb-reader-head").evaluateAll(nodes =>
-      nodes.every(e => !e.offsetHeight || e.offsetHeight === 52)
-    );
+    tests.toolbars = await page.evaluate(() => {
+      const bar = document.querySelector(".app-bar").getBoundingClientRect();
+      const heads = [...document.querySelectorAll(".wb-list-head, .wb-reader-head")].filter(e => e.offsetHeight);
+      return bar.top === 0 && bar.height >= 52 && bar.height <= 64 && heads.length > 0 &&
+        heads.every(e => e.getBoundingClientRect().top === bar.bottom && e.offsetHeight >= 50 && e.offsetHeight <= 65);
+    });
     if (size.type === "desktop") {
-      tests.mac_spacing = await page.locator(".wb-brand a").evaluate(e =>
-        e.getBoundingClientRect().left >= 80 && !!e.closest("html.electron-mac"));
+      tests.mac_spacing = await page.evaluate(() => {
+        const target = document.querySelector(innerWidth >= 600 ? ".wb-brand a" : ".nav-trigger");
+        const r = target.getBoundingClientRect();
+        return (r.top >= 37 || r.left >= 80) && document.documentElement.classList.contains("electron-mac");
+      });
+    }
+    const nav = page.locator(".wb-rail-scroll");
+    const openRail = async () => {
+      if (!(await nav.isVisible())) await page.locator(".nav-trigger").click();
+      await nav.waitFor();
+    };
+    const closeRail = async () => {
+      if (await page.locator("body.wb-open").count()) await page.keyboard.press("Escape");
+    };
+    await openRail();
+    if (size.type === "desktop") {
       tests.update_button = await page.locator(".wb-bottom .rail-ver-btn").isVisible() &&
         await page.locator(".wb-context #wb-version").textContent() === "v1.2.3";
     }
-    const nav = page.locator(".wb-rail-scroll");
+    // Every destination must be reachable. Short windows scroll within the
+    // drawer instead of shrinking the navigation below usable target sizes.
     const fits = () => nav.evaluate(container => {
       const bounds = container.getBoundingClientRect();
       const links = [...container.querySelectorAll("a")];
-      return links.length === 13 && links.every(e => {
+      const initial = container.scrollTop;
+      const allFit = links.length === 15 && links.every(e => {
+        e.scrollIntoView({block:"nearest"});
         const r = e.getBoundingClientRect();
-        return r.top >= bounds.top && r.bottom <= bounds.bottom &&
+        return r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 &&
+          r.height >= 29 && r.left >= 0 && r.right <= innerWidth &&
           e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
       });
+      container.scrollTop = initial;
+      return allFit;
     });
     tests.complete_nav = await fits();
-    if (size.width !== 730) return;
+    if (size.width !== 730) {
+      await closeRail();
+      return;
+    }
     try {
-      for (const width of [719, 720, 979, 980]) {
+      for (const width of [599, 600, 668, 719, 720, 979, 980]) {
+        await closeRail();
         await page.setViewportSize({width, height: 505});
-        tests["breakpoint_" + width] = await nav.isVisible() === (width >= 720) &&
-          await page.locator(".wb-reader").isVisible() === (width >= 980) &&
-          (width < 720 || await fits());
+        const responsive = await nav.isVisible() === (width >= 600) &&
+          await page.locator(".wb-reader").isVisible() === (width >= 600);
+        await openRail();
+        tests["breakpoint_" + width] = responsive && await fits();
       }
     } finally {
       await page.setViewportSize({width: size.width, height: size.height});
+      await openRail();
     }
     const last = nav.locator("a").last();
     const lastHit = () => last.evaluate(e => {
@@ -259,13 +327,13 @@ class Scenario {
       return e === document.activeElement && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     });
     await nav.locator("a").first().focus();
-    for (let i = 1; i < 13; i++) await page.keyboard.press("Tab");
+    for (let i = 1; i < 15; i++) await page.keyboard.press("Tab");
     tests.nav_keyboard = await lastHit();
     const fontSize = value => nav.locator("a").evaluateAll((nodes, px) => nodes.forEach(e => { e.style.fontSize = px; }), value);
     await fontSize("26px");
     try {
       await nav.locator("a").first().focus();
-      for (let i = 1; i < 13; i++) await page.keyboard.press("Tab");
+      for (let i = 1; i < 15; i++) await page.keyboard.press("Tab");
       tests.large_text = await lastHit();
     } finally {
       await fontSize("");
@@ -292,6 +360,20 @@ class Scenario {
     });
     await page.keyboard.press("Escape");
     tests.switch_focus = await toggle.evaluate(e => e === document.activeElement && !e.parentNode.open);
+    await page.setViewportSize({width: 599, height: 505});
+    try {
+      await openRail();
+      await closeRail();
+      tests.drawer_restores_focus = await page.locator(".nav-trigger:focus").isVisible();
+      await openRail();
+      await page.setViewportSize({width: 600, height: 505});
+      await page.locator(".wb-open").waitFor({state:"detached"});
+      tests.drawer_to_sidebar = await nav.isVisible() && await page.locator(".wb-list").isVisible() &&
+        await page.locator(".wb-reader").isVisible() && !await page.locator(".app-bar[inert], .wb-rail[aria-modal]").count();
+    } finally {
+      await closeRail();
+      await page.setViewportSize({width:size.width, height:size.height});
+    }
   }
 
   async checkWorkbench() {
@@ -318,8 +400,9 @@ class Scenario {
     await this.capture("time");
     tests.timeline = !await page.locator(".memory-group").count() && await this.entries.count() === 12;
     await page.locator(".memory-view-switch [href*='layout=layer']").click();
+    await page.waitForURL(url => url.searchParams.get("layout") === "layer");
     tests.regroup = await page.locator(".memory-group").count() === 5;
-    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    if (!this.wide) await page.locator(".nav-trigger").click();
     await page.locator(".wb-rail .wb-attention").click();
     await this.capture("attention");
     tests.attention = new URL(page.url()).searchParams.get("lens") === "attention" &&
@@ -336,11 +419,12 @@ class Scenario {
     await this.capture("approval");
     if (!this.wide) {
       await page.locator(".reading-back").click();
+      await page.locator(".wb-browse .wb-task").first().waitFor();
       tests.review_back = new URL(page.url()).searchParams.get("lens") === "attention" &&
         await page.locator(".wb-task").count() === 1;
     }
     await this.go();
-    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    if (!this.wide) await page.locator(".nav-trigger").click();
     await page.locator(".wb-rail .wb-hits").click();
     await this.capture("hits");
     tests.sort_hits = (await page.locator(".order-pop summary").innerText()).includes("命中次数") &&
@@ -377,7 +461,7 @@ class Scenario {
   async checkLibrary(library) {
     const { page, report: { tests } } = this;
     await this.go();
-    if (this.size.width < 720) await page.locator(".wb-menu").click();
+    if (!this.wide) await page.locator(".nav-trigger").click();
     const link = page.locator('nav[aria-label="切换记忆库"] a[href*="library=' + library + '"]');
     if (!(await link.isVisible())) {
       await page.locator("details.library-switch > summary").click();
@@ -387,8 +471,9 @@ class Scenario {
           const trigger = switcher.querySelector("summary").getBoundingClientRect();
           const menu = switcher.querySelector(".library-popover").getBoundingClientRect();
           const rail = switcher.closest(".wb-rail").getBoundingClientRect();
-          return menu.left >= rail.left && menu.right <= rail.right && menu.bottom <= innerHeight &&
-            Math.abs(menu.left - trigger.left) < 2 && Math.abs(menu.right - trigger.right) < 2;
+          return menu.left >= rail.left && menu.right <= innerWidth && menu.bottom <= innerHeight &&
+            Math.abs(menu.left - trigger.left) < 2 && menu.width >= trigger.width - 1 &&
+            menu.top >= trigger.bottom && menu.top <= trigger.bottom + 12;
         });
       }
     }
@@ -528,10 +613,12 @@ class Scenario {
         e === document.activeElement && getComputedStyle(e).outlineStyle === "none"
       );
       const actions = page.locator(".sheet-actions .btn:visible, .detail-actions .btn:visible");
+      const narrowTools = this.size.width <= 540 || await page.locator(".wb-reader").evaluate(e => e.clientWidth < 415);
+      tests.reader_more = await page.locator(".detail-actions .action-menu-pop :is(button[data-copy-target],button[commandfor='share-dialog'])").count() === (narrowTools ? 2 : 0);
       tests.action_hierarchy = await actions.evaluateAll((buttons, expected) =>
         buttons.length === expected && buttons[0].classList.contains("wb-compose") &&
         buttons.slice(1).every(e => e.classList.contains("btn-secondary")) &&
-        new Set(buttons.map(e => e.offsetHeight)).size === 1, this.size.width <= 540 ? 3 : 5
+        new Set(buttons.map(e => e.offsetHeight)).size === 1, narrowTools ? 3 : 5
       );
       tests.reader_fields = await page.locator(".inspector-grid dt").count() === 4 &&
         await page.locator(".inspector-brief").isVisible() && await page.locator(".inspector-full").isVisible();
@@ -609,6 +696,7 @@ class Scenario {
       } else {
         await page.locator(".reading-back").click();
       }
+      await page.locator(".wb-browse .entry-link").first().waitFor();
       const restored = new URL(page.url()).searchParams;
       tests.filtered_return = await this.entries.count() === 2 &&
         Object.entries(params).every(([k, v]) => restored.get(k) === v);
@@ -634,7 +722,7 @@ class Scenario {
       await this.capture("skills");
       tests.skill_search = await page.locator('input#filter-q[aria-label="搜索技能"]').isVisible();
     });
-    for (const view of ["activity", "clients", "sync_hub", "index", "upkeep"]) {
+    for (const view of ["activity", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
       await this.step(view, async () => {
         await this.go({ view });
         await page.mouse.move(1, 1);
@@ -642,8 +730,17 @@ class Scenario {
         if (this.size.type === "web" && this.size.width <= 800) {
           tests[view + "_toolbar"] = metrics.topbar[3] === this.report.metrics.activity.topbar[3];
         }
-        const active = page.locator(this.size.type === "desktop" || this.wide ?
-          ".wb-rail-scroll a[aria-current]" : ".mode-tab[aria-current], .web-management a[aria-current]");
+        if (this.wide) tests[view + "_current_visible"] = metrics.navCurrent === true;
+        tests[view + "_sidebar"] = await page.evaluate(() => {
+          const rail = document.querySelector(".wb-rail");
+          const content = document.querySelector(".workspace,.paper");
+          if (innerWidth < 600) return !rail.offsetWidth;
+          const edge = rail.getBoundingClientRect().right;
+          return rail.offsetWidth > 0 && edge <= content.getBoundingClientRect().left + 1 &&
+            content.clientWidth > 370 && !content.closest("[inert]") &&
+            !document.querySelector(".wb-scrim").offsetWidth;
+        });
+        const active = page.locator(".wb-rail-scroll a[aria-current]");
         tests[view + "_selected"] = await active.count() === 1 &&
           new URL(await active.getAttribute("href"), this.base).searchParams.get("view") ===
             (view === "upkeep" ? "activity" : view);
@@ -662,15 +759,15 @@ class Scenario {
               panel.innerText.split("Claude Desktop").length <= 2;
           });
           if (this.size.type === "desktop") {
-            tests.management_search = await page.locator(".rail-quick").isVisible();
-            tests.management_height = await page.locator(".desk-top").evaluate(e => e.offsetHeight === 52);
+            tests.management_search = await page.locator(".app-bar .omnibox").isVisible();
+            tests.management_height = await page.locator(".app-bar").evaluate(e => e.offsetHeight === parseFloat(getComputedStyle(e).getPropertyValue("--appbar")));
             tests.library_highlight = await page.locator(".wb-switch .library-switch:not([open])").count() === 1 &&
               await page.locator(".wb-switch a[aria-current]").count() === 1;
           }
         } else if (view === "sync_hub") {
           const drawers = page.locator(".mount-edit-drawer > summary");
           tests.one_disclosure = await drawers.evaluateAll(items => items.length > 0 && items.every(e =>
-            getComputedStyle(e).display === "list-item" && !/[▾⌄▶]/u.test(e.textContent)
+            getComputedStyle(e).display === "flex" && getComputedStyle(e, "::after").content !== "none" && !/[▾⌄▶]/u.test(e.textContent)
           ));
         } else if (view === "activity") {
           tests.recent_titles = await page.locator(".activity-cols").evaluate(e =>
@@ -691,7 +788,7 @@ class Scenario {
     const metrics = await this.capture("new");
     if (await page.locator(".wb-rail").isVisible()) {
       tests.editor_activity = (await page.locator(".wb-device").innerText()).includes("7 天活跃 2 端");
-    } else if (this.size.width === 600) {
+    } else if (this.size.width === 390) {
       await page.setViewportSize({width: 1100, height: 740});
       await page.locator(".wb-device:not([aria-busy])").waitFor();
       tests.editor_after_resize = (await page.locator(".wb-device").innerText()).includes("7 天活跃 2 端");
@@ -713,6 +810,18 @@ class Scenario {
     });
     await editor.locator("#title").fill(title);
     await editor.locator("textarea#body").fill(body);
+    const initialCount = await editor.locator("#editor-metrics").textContent();
+    const split = editor.locator("[data-editor-tab=split]");
+    const wideEnough = await editor.evaluate(e => e.clientWidth >= 820);
+    tests.split_available = await split.isVisible() === wideEnough;
+    await (wideEnough ? split : editor.locator("[data-editor-tab=preview]")).click();
+    await editor.locator("#editor-preview article").waitFor();
+    tests.preview_counter = initialCount === await editor.locator("#editor-metrics").textContent();
+    tests.preview_layout = (await editor.locator("#editor-preview").innerText()).includes(body) &&
+      (await editor.locator("#body").isVisible()) === wideEnough;
+    await editor.locator("[data-editor-tab=write]").click();
+    tests.preview_keeps_draft = await editor.locator("#body").inputValue() === body &&
+      await page.evaluate(() => window.__umemUi.hasDraft());
     const submit = page.locator('button[type=submit][form="memory-editor"]:visible');
     tests.form_target = await submit.evaluate(e => e.form && new URL(e.form.action).pathname === "/save");
     // The JS editor follows a JSON receipt asynchronously. Native form submits redirect directly.

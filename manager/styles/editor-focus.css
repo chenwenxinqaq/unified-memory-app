@@ -5,7 +5,7 @@
 }
 #memory-editor :is(input, textarea, select, summary) { scroll-margin-block-start: 110px; }
 #memory-editor :is(input, textarea, select) { min-width: 0; }
-#memory-editor :is(input[type="text"], input[type="date"], select, textarea, .editor-advanced, .editor-preview) {
+#memory-editor :is(input[type="text"], input[type="date"], select, textarea, .editor-preview) {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -62,20 +62,6 @@
   overflow-wrap: anywhere;
 }
 .editor-location strong { color: var(--text); font-weight: 500; }
-.desk .editor-bar { position: static; padding: 0; }
-.desk-top:has(.editor-actions) > div:empty { display: none; }
-.desk-top .editor-actions { flex-wrap: nowrap; }
-.desk .sheet:has(#memory-editor) { padding-block-start: 20px; }
-/* The current editor title is already present in the desktop breadcrumb.
-   Keep an accessible anchor for skip links and expose index warnings. */
-.desk .sheet:has(#memory-editor #title) .sheet-head {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  margin: 0;
-}
 .editor-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -100,13 +86,6 @@
 
 /* Web editing uses the whole workspace instead of preceding the form with a long list. */
 body:not(.desk):has(#memory-editor) :is(.sidebar, .agents-section, .footer) { display: none; }
-body:not(.desk):has(#memory-editor) .workspace {
-  display: block;
-  max-inline-size: 880px;
-}
-body:not(.desk):has(#memory-editor) .topbar { position: relative; }
-body:not(.desk):has(#memory-editor) #detail-title { scroll-margin-top: 12px; }
-body:not(.desk):has(#memory-editor) .detail-header { margin-block-end: 8px; }
 /* The More glyph sits in a 24px frame. Keep its button level with the other actions. */
 .action-menu > summary.btn-compact { padding-block: 3px; }
 @media (max-width: 540px) {

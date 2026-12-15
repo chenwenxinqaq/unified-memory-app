@@ -1,0 +1,13 @@
+/* Shared card chrome and compact section icons. */
+:where(.skill-filter,.skill-category,.result-count,.layout-switch,.skill-states,.overview-grid,.skill-foot,.skill-state,.skill-mount,.skill-connections h2,.skill-guide .doc-summary-banner) {
+  display:flex;align-items:center;gap:9px;min-width:0
+}
+:where(.skill-guide,.skill-connections,.tool-panel) {
+  background:var(--surface);border:1px solid var(--line);box-shadow:var(--lift);
+  border-radius:var(--section-radius);padding:var(--card-pad);min-width:0
+}
+:where(.skill-guide,.skill-connections,.tool-panel) h2 {font-size:17px}
+.skill-sign,.panel-sign {
+  display:inline-grid;place-items:center;flex:none;width:39px;height:39px;border-radius:12px;color:var(--text-secondary);
+  background:var(--surface-subtle);
+}

@@ -1,0 +1,19 @@
+/* Self-contained states are also used by the native, no-JS form fallback. */
+.standalone-task {min-height:100dvh;padding:clamp(18px,5vw,72px) var(--page-gap);background:var(--bg)}
+.revision-page {width:min(100%,1020px);margin:auto}
+.task-heading,.task-heading>div,.sync-progress-help h2 {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.task-heading {justify-content:space-between}
+.task-heading h1 {font-size:clamp(20px,3.1vw,27px)}
+.task-caption {font-size:13.5px;line-height:1.65;color:var(--text-secondary)}
+.sync-progress-card {background:var(--surface);inline-size:min(100%,508px);gap:22px}
+.sync-progress-header .task-caption {margin-top:6px}
+.sync-progress-card h1 {font-size:21px}
+.sync-progress-icon {flex:none;display:grid;place-items:center}
+.sync-progress-help {display:grid;gap:7px;background:var(--surface-subtle)}
+.sync-progress-help h2 {font-size:14px;gap:7px}
+.sync-progress-help h2 svg {color:var(--primary)}
+.sync-progress-help p {font-size:13px;line-height:1.75;color:var(--text-secondary)}
+.sync-progress-actions {gap:8px}
+@media(prefers-reduced-motion:no-preference) {
+  .sync-progress-icon svg {animation:spin 1.7s linear infinite}
+}

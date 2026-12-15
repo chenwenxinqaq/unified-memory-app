@@ -1,13 +1,14 @@
 """The shared desktop and browser memory workspace. All counts respect the live mount."""
 from collections import Counter
 from html import escape
+import os
 from string import Template
 
 from ui.constants import CUR_ATTR, LAYER_SHORT, NAV_ICONS
 import agent_quota
 import environment_scope
 import upkeep
-from ui import attention
+from ui import attention, chrome
 from datetime import datetime
 from markdown_render import query
 from ui.assets import MANAGER_DIR
@@ -87,9 +88,7 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         switch = f'<div class="wb-only-library" title="{escape(library.label)}">{escape(library.label)}</div>'
     home = escape(query(library=key))
     lens, layer = (filters.lens, filters.layer) if filters else ("", "")
-    if section == "l0_review":
-        lens = "attention"
-    selected = section in {"library", "l0_review"}
+    selected = section == "library"
     rows = []
     for value, text, symbol in LENSES:
         active = selected and lens == value and not layer
@@ -128,7 +127,13 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
             badge_html = f'<small class="wb-badge wb-badge-{tone}" title="有 {cnt} 个 Agent 额度触发预警">{cnt}</small>'
         links.append(f'<a href="{escape(query(library=key, **fields))}"{CUR_ATTR if section == name else ""}>'
                      f'{icon(glyph)}<span>{text}</span>{badge_html}</a>')
-    if desktop:
+    if key == "primary":
+        links.append(f'<a href="{escape(query(library=key, view="l0_review"))}"'
+                     f'{CUR_ATTR if section == "l0_review" else ""}>{icon("l0_review")}<span>约束审批</span></a>')
+    if os.environ.get("UNIFIED_MEMORY_UI_PREVIEW") == "1":
+        update = ('<span class="preview-label" title="使用本机记忆库，保存和确认操作会生效。">'
+                  '本地预览</span>')
+    elif desktop:
         update = '<div class="rail-version" id="rail-version" hidden></div>'
     else:
         update = f'<button id="cli-update-check" type="button" data-csrf="{escape(token)}">检查更新</button>'
@@ -145,14 +150,15 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
             locations += f'<dt>个人手记</dt><dd><code>{escape(str(library.folder))}</code></dd>'
     return f"""
     <div class="wb-brand">
-      <a href="{home}" aria-label="Unified Memory">{icon("brand")}Unified Memory</a>
-      <button type="button" class="rail-quick" data-cmdk-trigger aria-label="跨库快速查找" title="跨库快速查找 (⌘K)">{icon("lookup")}</button>
+      <a href="{home}" aria-label="Unified Memory">{chrome.BRAND}<strong>Unified Memory</strong></a>
+      <button type="button" class="icon-btn rail-close" aria-label="关闭导航">{chrome.glyph("close")}</button>
     </div>
-    <div class="wb-switch">{switch}</div>
+    <div class="wb-switch">{chrome.glyph("collection", 17)}{switch}</div>
     <div class="wb-rail-scroll">
-      <nav class="wb-views" aria-label="待处理事项">{"".join(rows)}</nav>
+      <nav class="wb-views" aria-label="待处理事项"><h2>记忆库</h2>{"".join(rows)}</nav>
       <nav class="wb-layers" aria-label="记忆分层"><h2>记忆分层</h2>{"".join(layers)}</nav>
-      <nav class="wb-tools" aria-label="工作区">{"".join(links)}</nav>
+      <nav class="wb-tools" aria-label="工作区"><h2>工作区</h2>{"".join(links[:3])}</nav>
+      <nav class="wb-manage" aria-label="管理"><h2>管理</h2>{"".join(links[3:])}</nav>
     </div>
     <div class="wb-bottom">
       <div><a href="{escape(query(library=key, view='activity'))}" class="wb-status">{status}</a>{update}</div>
@@ -184,7 +190,6 @@ def result_panel(listing, library, overview, cta, desktop):
     count = len(listing.results.rows) + len(tasks)
     if filters.lens == "hits":
         title = "近 7 天命中"
-    menu = '<button class="wb-menu" aria-label="展开导航" aria-expanded="false" aria-controls="wb-rail">☰</button>'
     state = None if count else listing.empty_state(library, overview.unreadable)
     if state and (state.first_run or overview.unreadable):
         cta = ""
@@ -193,7 +198,7 @@ def result_panel(listing, library, overview, cta, desktop):
         placeholder = state.detail
     elif not listing.first_item:
         placeholder = "打开左侧待办，核对详情后再处理。"
-    header = f'<header class="wb-list-head">{menu}<h1>{title}</h1><span aria-live="polite">{count} 条</span>{cta}</header>'
+    header = f'<header class="wb-list-head"><h1>{title}</h1><span aria-live="polite">{count} 条</span>{cta}</header>'
     return header + listing.column(library, desktop=desktop, leading=leading, trailing=trailing, empty_state=state), placeholder
 
 

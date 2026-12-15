@@ -1,0 +1,112 @@
+/* Sync hub and local/remote comparisons. The Git actions remain normal server forms. */
+.sync-hub,.conflict-list {gap:var(--card-gap)}
+.hub-section {display:grid;gap:13px;grid-template-columns:minmax(0,1fr)}
+.hub-toolbar,.hub-toolbar nav,.sync-hub .hub-card-head,.sync-hub .hub-card-head>div,
+.sync-hub .stray-files>summary,.mount-edit-drawer>summary,.hub-collapse>summary .hub-section-title,.comparison-tools {display:flex;align-items:center;gap:8px}
+.hub-toolbar {justify-content:space-between;gap:11px;flex-wrap:wrap}
+.hub-toolbar nav {flex-wrap:wrap}
+.hub-section .field-hint {font-size:12.5px;line-height:1.7}
+.sync-hub .hub-section-title {font-size:16.5px;font-weight:625;letter-spacing:-.01em}
+.hub-section .hub-card-list {display:grid;align-items:start;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--card-gap)}
+.sync-hub .hub-card,.sync-hub .hub-collapse,.conflict-card {min-width:0;border:1px solid var(--line);border-radius:var(--section-radius);background:var(--surface);box-shadow:var(--lift);padding:var(--card-pad)}
+.sync-hub .hub-card {display:grid;grid-template-columns:minmax(0,1fr);align-self:stretch;align-content:start;gap:14px}
+.hub-card-list>.hub-card:only-child,.hub-card-list>.hub-card:has(.mount-edit-drawer[open]) {grid-column:1/-1}
+.sync-hub .hub-card-head {gap:11px;flex-wrap:wrap}
+.sync-hub .hub-card-head>div {flex-wrap:wrap;gap:7px;min-width:0}
+.sync-hub .hub-card-head>div:first-of-type {align-items:start;flex-direction:column;gap:2px;flex:1 1 110px}
+.sync-hub .hub-card-head strong {font-size:16px;line-height:1.4;font-weight:620;overflow-wrap:anywhere}
+.sync-hub .hub-card-id {font:12px/1.45 var(--mono);margin:0;color:var(--text-secondary)}
+.sync-hub .hub-card-actions {margin-left:auto}
+.sync-hub .hub-card-actions .btn-ghost {background:var(--surface-subtle);color:var(--primary)}
+.sync-hub .hub-card-actions .btn-ghost:hover {background:var(--primary-soft)}
+.sync-hub .hub-card-unavailable {background:color-mix(in srgb,var(--surface) 83%,var(--warn-bg));border-color:var(--warn-bd)}
+.sync-hub .check-chips {gap:6px 8px;line-height:1.55}
+.sync-hub .check-chips>span {border:0;border-radius:7px;padding:4px 8px;background:var(--surface-subtle);font-size:12px;line-height:1.5;white-space:normal}
+.sync-hub .check-chips .chip-ok {background:var(--success-bg)}
+.sync-hub .check-chips .chip-warn {background:var(--warn-bg)}
+.sync-hub [data-access=personal] .check-chips>span:first-child {background:var(--primary-soft);color:var(--primary)}
+.sync-hub [data-access=ro] .check-chips>span:first-child {background:var(--l2-bg);color:var(--l2-fg)}
+.sync-hub [data-access=rw] .check-chips>span:first-child {background:var(--l3-bg);color:var(--l3-fg)}
+.sync-hub .stray-files,.sync-hub .mount-edit-drawer {margin:0;max-width:100%}
+.sync-hub .stray-files>summary,.mount-edit-drawer>summary {
+  width:fit-content;cursor:pointer;list-style:none;max-width:100%;line-height:1.5;font-weight:510;font-size:13px;
+  padding:0;color:var(--text-secondary);
+}
+.mount-edit-drawer>summary::after,.hub-collapse>summary::after,.sync-hub .stray-files>summary::after,.l0-edit-details>summary::after {
+  content:'';flex:none;display:block;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg);margin:0 5px
+}
+.mount-edit-drawer[open]>summary::after,.hub-collapse[open]>summary::after,.sync-hub .stray-files[open]>summary::after,.l0-edit-details[open]>summary::after {transform:translateY(2px) rotate(225deg)}
+.sync-hub .hub-card-path,.conflict-card .hub-card-path {font-size:12px;color:var(--text-secondary);line-height:1.65;margin-top:6px;overflow-wrap:anywhere}
+.sync-hub .hub-card-path code,.conflict-card .hub-card-path code {font:12px/1.7 var(--mono)}
+.mount-edit-drawer {border:0;border-top:1px solid var(--line);border-radius:0;padding:14px 0 0;background:transparent;min-width:0}
+.mount-edit-drawer>summary {color:var(--primary)}
+.mount-edit-drawer[open]>summary {margin-bottom:15px}
+.sync-hub .stray-files>summary:hover,.mount-edit-drawer>summary:hover {color:var(--primary-hover)}
+.hub-collapse {scroll-margin-top:calc(var(--appbar) + 17px)}
+.hub-collapse>summary {display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none}
+.hub-collapse .hub-section-title svg {color:var(--primary)}
+.hub-collapse .detail-collapse-hint {margin-inline-start:auto;text-align:end;line-height:1.55;font-size:12.5px;min-width:0;color:var(--text-secondary)}
+.hub-collapse[open]>summary {border-bottom:1px solid var(--line);margin-bottom:19px;padding-bottom:18px}
+:is(.hub-form,.hub-inline-form,.share-form) {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+.sync-hub .form-row-two {grid-template-columns:minmax(0,1.65fr) minmax(200px,1fr);gap:16px;align-items:start}
+:is(.sync-hub,.conflict-card,.share-form) .field-group {gap:7px;grid-template-columns:minmax(0,1fr)}
+:is(.sync-hub,.conflict-card,.share-form) .field-label {font-size:13px;line-height:1.5;font-weight:570}
+:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],select,textarea) {min-width:0;max-width:100%;width:100%;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;line-height:1.5;padding:10px 12px}
+:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],select,textarea):focus {border-color:var(--primary)}
+.sync-hub .form-actions,.conflict-card .form-actions {display:flex;justify-content:flex-end;align-items:center;gap:9px;flex-wrap:wrap}
+.sync-hub :is(.checkbox-row,.layer-check-chip),.share-form .checkbox-row {font-size:13px;line-height:1.6;gap:9px}
+.sync-hub .checkbox-row,.share-form .checkbox-row {align-items:start}
+.sync-hub .checkbox-row input,.share-form .checkbox-row input {margin-top:2px}
+.layer-check-row {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.layer-check-row .layer-check-chip {border:1px solid var(--line);background:var(--surface-subtle);padding:8px 11px;border-radius:10px}
+.layer-check-row .layer-check-chip:has(input:checked) {background:var(--primary-soft);border-color:var(--primary-border);color:var(--primary)}
+.sync-hub .mount-access {font-size:12px;color:var(--text-secondary)}
+.sync-hub .hub-form>details {border-radius:11px;background:var(--surface-subtle);padding:12px 16px}
+.sync-hub .hub-form>details>summary {font-size:13.5px;color:var(--primary);font-weight:550}
+.sync-hub .hub-form>details>.form-row-two {margin-top:12px}
+.sync-hub .hub-drawer-tools {margin-bottom:16px}
+.sync-hub .mount-remove-form {padding-top:14px;border-top:1px solid var(--line)}
+.sync-hub .mount-remove-form button {color:var(--danger-fg)}
+dialog.share-dialog {width:min(530px,calc(100vw - 28px));max-inline-size:530px}
+dialog.share-dialog .field-hint {line-height:1.6;font-size:13px}
+dialog.share-dialog form>.form-actions {justify-content:end}
+.sync-progress {min-height:100dvh;background:var(--bg);padding:18px}
+.sync-progress-card {border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow-md);padding:clamp(19px,3vw,33px)}
+.sync-progress-track {height:6px;border-radius:8px;background:var(--surface-hover)}
+.sync-progress-track::before {background:var(--solid)}
+.sync-progress-icon {width:44px;height:44px;background:var(--primary-soft);color:var(--primary);border-radius:14px}
+.conflict-card {display:grid;grid-template-columns:minmax(0,1fr);gap:17px}
+.conflict-card-head {gap:14px;min-width:0}
+.conflict-card-head>div:first-child {min-width:0;overflow-wrap:anywhere}
+.conflict-card-head strong {font-size:16px}
+.conflict-card-head strong code {font-size:14px}
+.conflict-quick-actions {flex-wrap:wrap}
+.comparison-tools {flex-wrap:wrap;gap:7px}
+.comparison-tools .conflict-subhead {margin:0 auto 0 0;font-size:13.5px;font-weight:580}
+.comparison-tools .btn[aria-pressed=true] {background:var(--primary-soft);border-color:var(--primary-border);color:var(--primary)}
+.conflict-card .diff-view {max-height:45dvh;overflow:auto}
+.conflict-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--card-gap)}
+.conflict-col {gap:10px;min-width:0}
+.conflict-col-title {font-size:13px;color:var(--text-secondary);overflow-wrap:anywhere;line-height:1.55}
+.conflict-pre.markdown-raw {flex:auto;margin:0;width:100%;font-size:12.5px;border-radius:12px;line-height:1.7;padding:16px;max-height:50dvh;scrollbar-width:thin;overflow:auto}
+.conflict-card textarea {font-family:var(--mono);font-size:13px;line-height:1.8}
+@media(max-width:1080px) {
+  .hub-section .hub-card-list {grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:719px) {
+  .sync-hub .form-row-two,.conflict-columns {grid-template-columns:minmax(0,1fr)}
+  .hub-toolbar nav {width:100%}
+  .hub-toolbar nav .btn {flex:auto;min-height:37px}
+  .sync-hub .hub-section-title {font-size:15px}
+  .hub-collapse>summary {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px}
+  .hub-collapse>summary::after {grid-column:2;grid-row:1/3}
+  .hub-collapse .detail-collapse-hint {margin-left:28px;text-align:start;font-size:12px}
+  .sync-hub .hub-card-head .hub-card-actions {margin-left:0}
+  .sync-hub .mount-edit-drawer>summary,.sync-hub .stray-files>summary {min-height:32px}
+  .sync-hub :is(input[type=text],select),.conflict-card textarea {font-size:16px}
+  .comparison-tools .conflict-subhead {width:100%;margin-bottom:5px}
+  .sync-hub .form-actions>.btn,.sync-progress-actions>.btn {white-space:normal;padding:8px 11px;font-size:13px}
+  .sync-hub .layer-check-chip {padding:7px 9px}
+  .conflict-card-head>div:first-child {flex:auto}
+}

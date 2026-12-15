@@ -1,0 +1,55 @@
+/* Two views of the same local reading. Only trend data has a lookback period. */
+.detail-header.usage-header {display:flex;align-items:center;flex-wrap:wrap;gap:12px 22px}
+.detail-header.usage-header .detail-heading-wrap {flex:0 0 auto}
+.usage-modes {display:flex;align-items:center;gap:4px;padding:3px;background:var(--surface-hover);border-radius:10px}
+.usage-modes button {
+  border:0;min-height:31px;padding:4px 12px;border-radius:8px;font-size:13px;font-weight:530;
+  color:var(--text-secondary);background:transparent;line-height:1.5
+}
+.usage-modes button:hover {color:var(--primary)}
+.usage-modes button[aria-pressed=true] {color:var(--text-strong);background:var(--surface);box-shadow:var(--shadow-xs)}
+.quota-toolbar:has(.quota-seg[hidden]) {justify-content:flex-end}
+.plan-overview {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--card-gap);align-items:stretch;min-width:0}
+.plan-card {
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--section-radius);
+  padding:var(--card-pad);min-width:0;overflow-wrap:anywhere;box-shadow:var(--lift);
+}
+.plan-card h2 {display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:17px;letter-spacing:-.016em}
+.plan-card .provider-icon {width:32px;height:32px}
+.plan-card .quota-plan-tag {margin-left:auto;max-width:100%;white-space:normal}
+.plan-note,.plan-state {margin:9px 0 0;color:var(--text-secondary);font-size:13px;line-height:1.6}
+.plan-caution {color:var(--warn-fg)}
+.plan-state {color:var(--text);font-weight:550;font-size:14px;margin-top:20px}
+.plan-window {
+  display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:6px 12px;
+  margin-top:18px;font-variant-numeric:tabular-nums;
+}
+.plan-window-name {font-size:14px;font-weight:530}
+.plan-window strong {font-weight:650;font-size:16px;letter-spacing:-.016em}
+.plan-window[data-level=warn] :is(strong,b) {color:var(--warn-fg)}
+.plan-window[data-level=critical] :is(strong,b) {color:var(--danger-fg)}
+.plan-window progress {grid-column:1/-1;height:8px;width:100%;margin-block:1px}
+.plan-pending,.plan-timing {font-size:12px;color:var(--text-secondary)}
+.plan-timing {display:flex;grid-column:1/-1;align-items:center;gap:9px;flex-wrap:wrap}
+.plan-pending {align-self:center}
+@media(max-width:1179px) {
+  .detail-header.usage-header {margin-bottom:11px}
+  .quota-toolbar .quota-toolbar-right {margin-left:auto}
+}
+@media(max-width:740px) {
+  .plan-overview {grid-template-columns:minmax(0,1fr);gap:11px}
+  .detail-header.usage-header {justify-content:space-between;gap:6px 9px}
+  .usage-modes button {min-height:36px;padding:5px 10px}
+  .plan-card h2 {font-size:16px}
+  .plan-window {margin-top:14px;gap:5px 8px}
+  .plan-window strong {font-size:15px}
+}
+@media(max-width:375px) {
+  .usage-modes button {font-size:12px;padding:4px 8px}
+  .detail-header.usage-header h1 {font-size:20px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  [data-calm=no] .plan-card {animation:plan-enter .24s var(--ease)}
+  [data-calm=no] .plan-card:nth-child(even) {animation-delay:30ms;animation-fill-mode:backwards}
+  @keyframes plan-enter {from {opacity:0;transform:translateY(5px)}}
+}

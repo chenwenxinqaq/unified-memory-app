@@ -56,7 +56,7 @@ async function changedMetadata(page, label, before, after) {
 async function openProposal(page, title) {
   const link = page.locator(proposal).filter({hasText: title});
   await link.click();
-  await page.locator(".review-head h3").filter({hasText: title}).waitFor();
+  await page.locator(".review-head h2").filter({hasText: title}).waitFor();
   await page.waitForURL(url => url.searchParams.has("proposal"));
 }
 

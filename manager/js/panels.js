@@ -1,0 +1,60 @@
+// Local enhancements for native forms, details, and server-rendered documents.
+// No form values or fetched Markdown are interpreted as HTML here.
+(() => {
+  const one = (selector, area = document) => area.querySelector(selector);
+  const all = (selector, area = document) => Array.from(area.querySelectorAll(selector));
+  const node = (tag, cls, text) => {
+    const result = document.createElement(tag);
+    if (cls) result.className = cls;
+    if (text !== undefined) result.textContent = text;
+    return result;
+  };
+  const paths = {
+    book:'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14',
+    split:'M3 4h18v16H3ZM12 4v16',
+    toc:'M4 6h.2M4 12h.2M4 18h.2M9 6h11M9 12h11M9 18h11',
+    check:'m4 12 5 5L20 6', arrow:'m9 6 6 6-6 6', down:'M6 9l6 6 6-6',
+    search:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0m-2 6 5 5',
+    star:'M12 3q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9ZM19 3v4M17 5h4',
+    history:'M4 5v5h5M4 10a8.4 8.4 0 1 1 1 7M12 7v5l3 2',
+    clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+    source:'M5 4h14v11H9l-4 4zM9 8h6m-6 3h4',
+    screen:'M3 5h18v12H3zM8 21h8m-4-4v4',
+    target:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+    link:'m10 14 4-4m-6 1-2 2a4 4 0 1 0 5 5l2-2M11 8l2-2a4 4 0 1 1 5 5l-2 2',
+    copy:'M9 8h11v13H9zM5 16H4V3h11v2',
+    code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+    upload:'M12 16V4m-6 6 6-6 6 6M4 15v5h16v-5',
+    plus:'M12 4v16M4 12h16',
+    shield:'m12 3 8 3v5c0 5-4 9-8 10-4-1-8-5-8-10V6zM9 12l2 2 4-4',
+    bolt:'M13 2 4 14h7l-1 8 10-12h-8Z',
+    edit:'M16 4l4 4M4 20l5-1L21 6l-3-3L5 15z',
+    file:'M5 3h9l5 5v13H5zM14 3v5h5M9 12h6m-6 4h5',
+    grid:'M4 4h6v6H4zM14 4h6v6h-6zM14 14h6v6h-6zM4 14h6v6H4z',
+    cube:'m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10',
+    pulse:'M2 12h5l3-8 4 16 3-8h5',
+    tools:'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
+    sync:'M20 5v5h-5M4 19v-5h5M20 10A8 8 0 0 0 5 8m-1 6a8 8 0 0 0 15 2',
+    branch:'M8 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0m12 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0M6 8v8M18 8c0 6-9 2-12 7',
+    folder:'M3 5h7l2 3h9v12H3z',
+  };
+  const glyph = (name, size=16) => {
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    const path=document.createElementNS(icon.namespaceURI,'path');
+    for (const [attr,value] of Object.entries({class:'glyph g-'+name,width:size,height:size,viewBox:'0 0 24 24',
+        fill:'none',stroke:'currentColor','stroke-width':1.75,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))
+      icon.setAttribute(attr,value);
+    path.setAttribute('d',paths[name]);
+    icon.append(path);return icon;
+  };
+  const addIcon = (target, name, size=16) => {
+    if (target&&!one('svg',target)) target.prepend(glyph(name,size));
+  };
+  const action = (name, title, label, cls='icon-btn') => {
+    const b=node('button',cls);b.type='button';b.title=title;b.setAttribute('aria-label',label && !title.includes(label) ? label+'，'+title : title);
+    if (name)b.append(glyph(name));
+    if (label)b.append(document.createTextNode(label));
+    return b;
+  };
+  window.__umemUi.controls = Object.freeze({ one, all, node, paths, glyph, addIcon, action });
+})();

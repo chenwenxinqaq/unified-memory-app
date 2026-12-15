@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 import math
+import json
 import time
 
 import agent_quota
@@ -116,7 +117,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
         right_html = (
             f'<span class="quota-inline-bar quota-sev-{escape(sev)}{" is-passed" if passed else ""}" '
             f'      title="{escape(w["group"])} · {escape(w["label"])} · {escape(rst_title)}">'
-            f'  <progress class="quota-progress quota-fill-{escape(sev)}" max="100" value="{bar_w:.1f}"></progress>'
+            f'  <progress class="quota-progress quota-fill-{escape(sev)}" aria-label="{escape(item["display_name"])} · {escape(pct_txt)}" max="100" value="{bar_w:.1f}"></progress>'
             f'  <b>{escape(pct_txt)}</b>{rst_html}'
             f'</span>'
         )
@@ -192,7 +193,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
         f'  <summary class="quota-row-summary">'
         f'    <span class="qr-name"><strong>{escape(item["display_name"])}</strong>{plan_html}</span>'
         f'    <span class="qr-num" title="今日 {today["total_tokens"]:,} tokens ({today["turns"]} 轮)">{escape(today_txt)}</span>'
-        f'    <span class="qr-num qr-strong" title="{escape(_window_label(days))} {period["total_tokens"]:,} tokens">{escape(period_txt)}</span>'
+        f'    <span class="qr-num qr-strong" data-period="{escape(_window_label(days))}" title="{escape(_window_label(days))} {period["total_tokens"]:,} tokens">{escape(period_txt)}</span>'
         f'    <span class="qr-num qr-dim">{escape(cache_pct)}</span>'
         f'    <span class="qr-status">{right_html}</span>'
         f'  </summary>'
@@ -224,7 +225,7 @@ def _render_daily_trend(daily_trend: list[dict], trend_days: int) -> str:
     return (
         f'<section class="quota-trend-box" aria-label="近 {trend_days} 天合计 Token 趋势">'
         f'  <div class="quota-section-head">'
-        f'    <h3>近 {trend_days} 天趋势</h3>'
+        f'    <h2>近 {trend_days} 天趋势</h2>'
         f'    <span>合计 {escape(format_tokens(total))}</span>'
         f'  </div>'
         f'  <div class="quota-trend-grid">{"".join(cols)}</div>'
@@ -283,9 +284,26 @@ def _render_opt_in_view(data: dict, *, token: str, key: str) -> str:
     </section>"""
 
 
+def _plan_view(quota):
+    """Initial view needs only the values displayed on screen, never the provider logs."""
+    if not quota:
+        return None
+    fields = ("label", "remaining_percent", "used_percent", "passed_reset", "reset_at", "severity")
+    return {
+        "source": quota.get("source"),
+        "observed_at": quota.get("observed_at"),
+        "plan": quota.get("plan"),
+        "groups": [
+            {"name": group["name"], "windows": [
+                {key: window.get(key) for key in fields} for window in group["windows"]
+            ]} for group in quota["groups"]
+        ],
+    }
+
+
 def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) -> str:
     svc = service if service is not None else agent_quota.QuotaService(home=agent_home)
-    data = svc.status_payload(scan=True)
+    data = svc.status_payload(chart_period=True, scan=True)
     cfg = data["config"]
     if not cfg["enabled"]:
         return _render_opt_in_view(data, token=token, key=key)
@@ -319,6 +337,18 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
             f'</form>'
         )
 
+    chart_data = {
+        "daily_trend": data["daily_trend"],
+        **({"period_trend": data["period_trend"]} if "period_trend" in data else {}),
+        "providers": [
+            {"provider": item["provider"], "display_name": item["display_name"],
+             "enabled": item["enabled"], "period": {"total_tokens": item["period"]["total_tokens"]},
+             "status": item["status"], "quota": _plan_view(item.get("quota")),
+             "quota_hint": item.get("quota_hint", ""), "quota_status": item.get("quota_status", "")}
+            for item in data["providers"]
+        ],
+        "config": {"lookback_days": days},
+    }
     rows_html = "".join(
         _render_agent_row(item, days=days, metric=metric, now_ts=now_ts)
         for item in data["providers"]
@@ -353,6 +383,7 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
     return f"""
     <section class="quotas-page" id="quotas-root"
              data-enabled="1"
+             data-chart="{escape(json.dumps(chart_data, ensure_ascii=False))}"
              data-csrf="{escape(token)}"
              data-library="{escape(key)}"
              data-poll-sec="{cfg['poll_interval_sec']}"
@@ -369,7 +400,8 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
           </form>
           <details class="quota-settings-pop" id="quota-settings-details">
             <summary class="btn btn-secondary btn-compact">设置</summary>
-            <div class="quota-settings-panel">
+            <div class="quota-settings-panel" role="region" aria-label="统计设置">
+              <h2>用量与额度设置</h2>
               <form method="post" action="/api/quotas/config" class="quota-settings-form">
                 {hidden("csrf", token)}{hidden("library", key)}{hidden("enabled", "1")}{hidden("providers_present", "1")}
                 <fieldset class="quota-check-group">
@@ -389,11 +421,11 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
               <div class="quota-danger-row">
                 <form method="post" action="/api/quotas/clear">
                   {hidden("csrf", token)}{hidden("library", key)}
-                  <button class="btn btn-ghost btn-compact" type="submit">清缓存</button>
+                  <button class="btn btn-ghost btn-compact" type="submit">清除用量缓存</button>
                 </form>
                 <form method="post" action="/api/quotas/config">
                   {hidden("csrf", token)}{hidden("library", key)}{hidden("enabled", "0")}
-                  <button class="btn btn-danger-ghost btn-compact" type="submit">关闭</button>
+                  <button class="btn btn-danger-ghost btn-compact" type="submit">停用统计</button>
                 </form>
               </div>
             </div>
@@ -424,6 +456,8 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
         </div>
       </div>
 
+      <div id="quota-trend-wrap">{_render_daily_trend(data["daily_trend"], data.get("trend_days", 7))}</div>
+
       <section class="quota-list-box" aria-label="各 Agent 用量明细">
         <div class="quota-list-head">
           <span>Agent</span>
@@ -434,8 +468,6 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
         </div>
         <div class="quota-list-body" id="quota-cards">{rows_html}</div>
       </section>
-
-      <div id="quota-trend-wrap">{_render_daily_trend(data["daily_trend"], data.get("trend_days", 7))}</div>
 
       <p class="quota-foot-line">
         {note}展开各行查看来源。 · <a href="{activity_href}">查看记忆上下文用量 →</a>

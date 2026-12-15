@@ -108,6 +108,9 @@ DESKTOP = ui_assets.DESKTOP
 PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
 
 
+from ui import chrome
+
+
 def configure_ui(*, desktop=False, template=None):
     """Synchronize desktop mode and HTML page template with the controller."""
     global DESKTOP, PAGE_TEMPLATE
@@ -518,11 +521,15 @@ def render(
         )
         reader = render_conflicts_view_html(token, key, library)
     elif view == "index":
-        heading = "MEMORY.md · 全库原始索引（含所有环境）"
+        heading = "记忆规则与索引"
+        index_scope = "全库原始索引（含所有环境）"
         if restricted:
-            heading = "MEMORY.md · 挂载范围内的适用索引"
+            index_scope = "挂载范围内的适用索引"
             markdown = library.store.read_entry("MEMORY.md")["content"]
-        detail_submeta = f'<p class="detail-path"><code>{escape(str(library.index))}</code></p>'
+        detail_submeta = (
+            f'<p class="index-scope">MEMORY.md · {index_scope}</p>'
+            f'<p class="detail-path"><code>{escape(str(library.index))}</code></p>'
+        )
         edit_idx_href = query(**link_params, view="edit_index") + "#detail-title"
         toggle_href = query(**link_params, view="index", raw="" if raw_mode else "1") + "#detail-title"
         edit_idx_btn = (
@@ -696,6 +703,7 @@ def render(
         if review:
             selected_id = ":".join(review)
         return workbench.TEMPLATE.substitute(
+            app_bar=chrome.header(key, library, filters=filters), mobile_nav=chrome.extras(key),
             platform="desk" if DESKTOP else "web", mode="wb-browse" if home else "wb-reading",
             key=escape(key), heading=escape(heading), list_url=escape(query(**link_params)),
             skip_target="filter-q" if home else "detail-title", back_label="搜索结果" if q else ("待我关注" if lens == "attention" else "记忆库"),
@@ -766,6 +774,8 @@ def render(
             if DESKTOP
             else {}
         ),
+        app_bar=chrome.header(key, library, view or "library"),
+        mobile_nav=chrome.extras(key, view or "library"),
         work_rail=workbench.rail(libraries, key, current, section="library" if memory_tab else section,
                                  desktop=DESKTOP, token=token, agent_home=agent_home),
         web_dialog=workbench.WEB_DIALOG.substitute(),

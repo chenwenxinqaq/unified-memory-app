@@ -1,0 +1,94 @@
+/* Same-origin page changes stay native: history, scroll restoration and editor
+   guards still belong to the browser. Motion can be switched off at any time. */
+@view-transition {navigation:auto}
+@keyframes page-in {from {opacity:0}}
+@keyframes page-out {to {opacity:0}}
+@keyframes arrive {from {opacity:.08;translate:0 6px}}
+@keyframes expand-marker {from {opacity:.3;scale:1 .2}}
+@keyframes settle {from {opacity:0;scale:.977;translate:0 7px}}
+@keyframes edge-in {from {translate:-22px 0;opacity:.3}}
+@keyframes nav-arrive {from {scale:.99;opacity:.25}}
+@keyframes grow-bar {from {scale:1 .08}}
+@keyframes seal {0% {scale:.4;opacity:0} 74% {scale:1.065}}
+@keyframes sheet-in {from {translate:0 10px;rotate:-5deg;opacity:0}}
+@keyframes shine {0%,100% {opacity:.7} 46% {scale:1.25;opacity:1}}
+@keyframes loading-track {from {background-position:100% 0} to {background-position:-100% 0}}
+@keyframes draw-tab {from {scale:.2 1;opacity:.25}}
+@keyframes switch-icon {from {rotate:-30deg;scale:.65;opacity:.2}}
+
+.nav-indicator {
+  position:absolute;inset-inline-start:0;top:calc(50% - 8px);width:2px;height:16px;
+  border-radius:8px;background:#afbcff;pointer-events:none;
+}
+.wb-rail-scroll {overflow-x:clip}
+@media(min-width:600px) and (prefers-reduced-motion:no-preference){
+  /* One marker, regardless of which section owns the selected page. */
+  html[data-calm=no] .nav-indicator {view-transition-name:rail-marker}
+  html[data-calm=no]::view-transition-group(rail-marker) {animation-duration:.28s;animation-timing-function:var(--ease)}
+  html[data-calm=no]::view-transition-old(root) {animation:page-out 110ms ease-in both}
+  html[data-calm=no]::view-transition-new(root) {animation:page-in 165ms ease-out both}
+  html.ui-live[data-calm=no] body:has(.wb-rail) {transition:padding-left var(--medium) var(--ease)}
+  html.ui-live[data-calm=no] .wb-rail {transition:width var(--medium) var(--ease),padding var(--medium) var(--ease)}
+}
+@media(prefers-reduced-motion:no-preference){
+  body.wb-open .wb-rail {animation:edge-in .22s var(--ease)}
+  .wb-scrim,dialog[open]::backdrop {animation:page-in .16s ease-out}
+  dialog[open] {animation:settle .21s var(--ease)}
+  .library-pop[open]>.library-popover,.action-menu[open]>.action-menu-pop,.toc-menu:not([hidden]),.cmdk-list>.cmdk-item:first-child {
+    animation:arrive 150ms var(--ease);
+  }
+  .wb-document[data-selected] :is(.doc-summary-banner,.prose),.skill-guide .prose,
+  .activity-pages>:not([hidden]),#editor-preview:not([hidden]),.review-card .diff-view,
+  .version-diff-slot .diff-view,.l0-edit-details[open]>form,.hub-collapse[open]>.hub-section,
+  .mount-edit-drawer[open]>form,.wb-placeholder .wb-starters,.agents-cards .agent-item {
+    animation:arrive .27s var(--ease) backwards;
+  }
+  .memory-column .entry-link[aria-current]::before {animation:expand-marker .23s var(--ease)}
+  .activity-tab[aria-current]::after {animation:draw-tab 180ms var(--ease)}
+  .portable-nav [aria-current] svg,.theme-switch .glyph {animation:switch-icon .29s var(--ease)}
+  .art :is(.art-sheet,.art-seal,.art-star,.art-stack) {transform-box:fill-box;transform-origin:center}
+  .art .art-sheet {animation:sheet-in .48s 80ms var(--ease) backwards}
+  .art .art-seal {animation:seal .38s .21s var(--ease) backwards}
+  .art .art-star {animation:shine .82s .26s ease-in-out}
+  .art .art-stack {animation:nav-arrive .32s var(--ease)}
+  .trend-stick {animation:grow-bar .48s var(--ease) backwards;transform-origin:center bottom}
+  .trend-col:nth-child(2) .trend-stick {animation-delay:30ms}
+  .trend-col:nth-child(3) .trend-stick {animation-delay:60ms}
+  .trend-col:nth-child(4) .trend-stick {animation-delay:90ms}
+  .trend-col:nth-child(5) .trend-stick {animation-delay:120ms}
+  .trend-col:nth-child(6) .trend-stick {animation-delay:150ms}
+  .trend-col:nth-child(n+7) .trend-stick {animation-delay:180ms}
+  .activity-panel .trend-col,.share-agent,.activity-tab,.quota-check-row,.entry-link,.wb-starter,
+  .wb-rail-scroll nav a,.layout-switch button,.state-choice,.editor-tab,.settings-pill,.mode-card,.icon-btn,
+  .workbench .memory-search,.btn,.omnibox,.md-tools button,.overview-card,.quota-row-summary,.quota-seg-btn {
+    transition:background-color var(--fast),border-color var(--fast),color var(--fast),box-shadow var(--medium),translate var(--medium) var(--ease),scale var(--fast);
+  }
+  .wb-brand .symbol path,.wb-rail-scroll nav svg,.skill-sign,.client-mark,.toc-jump svg,.art .art-seal,.art .art-sheet,.motion-choice input::before,
+  .hub-collapse>summary::after,.l0-edit-details>summary::after,.mount-edit-drawer>summary::after,.import-workspace summary::after {
+    transition:translate var(--medium) var(--ease),rotate var(--medium) var(--ease),transform var(--medium) var(--ease),color var(--fast);
+  }
+  :is(.icon-btn,.btn,.portable-nav a,.portable-nav button,.activity-tab,.quota-seg-btn,.wb-starter,.md-tools button):active:not(:disabled) {scale:.965}
+  .wb-list[aria-busy=true] .memory-column-controls,.wb-reader[aria-busy=true] .reading-progress {
+    background-image:linear-gradient(90deg,transparent 38%,var(--primary) 50%,transparent 62%);
+    background-size:210% 2px;background-repeat:no-repeat;animation:loading-track .95s .2s linear infinite;
+  }
+}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){
+  .wb-brand a:hover .symbol path:first-child {translate:0 1px}
+  .wb-brand a:hover .symbol path:nth-child(n+3) {translate:0 -2px}
+  .wb-rail-scroll nav a:hover svg {translate:1px 0}
+  .skills-collection:not(.as-list) .entry-link:hover,.btn-primary:hover:not(:disabled),.wb-starter:hover {translate:0 -1px}
+  .entry-link:hover .skill-sign,.agent-item:hover .client-mark {translate:0 -2px;rotate:-3deg}
+  .art:hover .art-sheet {translate:0 -3px}
+  .art:hover .art-seal {rotate:7deg}
+}
+/* User choice and OS preference are independent vetoes, including pseudo-elements. */
+html[data-calm=yes] *,html[data-calm=yes] *::before,html[data-calm=yes] *::after,
+html[data-calm=yes] dialog::backdrop {animation:none!important;transition:none!important;scroll-behavior:auto!important}
+html[data-calm=yes]::view-transition-group(*),
+html[data-calm=yes]::view-transition-old(*),html[data-calm=yes]::view-transition-new(*) {
+  animation:none!important;transition:none!important;scroll-behavior:auto!important;
+}
+@media(prefers-reduced-motion:reduce){
+  dialog::backdrop,::view-transition-group(*),::view-transition-old(*),::view-transition-new(*) {animation:none!important}
+}

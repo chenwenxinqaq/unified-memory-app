@@ -1,0 +1,147 @@
+@layer components {
+  /* Overview Dashboard & Recent Work Feed (Flat spacing, no nested borders) */
+  .recent-panel {
+    margin-block: 36px;
+    display: grid;
+    gap: 16px;
+  }
+
+  .recent-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px 24px;
+  }
+
+  .recent-panel-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .recent-panel-title h2 {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .recent-stats {
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .recent-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+  }
+
+  .recent-link {
+    display: grid;
+    gap: 6px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .recent-link:hover {
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
+
+  .recent-row-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-inline-size: 0;
+  }
+
+  .recent-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .act-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+  }
+  .act-new {
+    color: var(--success-fg);
+    background: var(--success-bg);
+    border-color: var(--success-bd);
+  }
+
+  .recent-time-meta {
+    margin-inline-start: auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+  }
+
+  .recent-desc {
+    font-size: 13.5px;
+    color: var(--text-secondary);
+    line-height: 1.55;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .overview-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+    margin-block: 20px 32px;
+  }
+
+  .overview-card {
+    display: grid;
+    gap: 10px;
+    padding: 18px 20px;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--text);
+    text-decoration: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .overview-card:hover {
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
+
+  .overview-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  .overview-num {
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+}

@@ -4,6 +4,7 @@ import difflib
 from html import escape
 import json
 
+from ui.chrome import glyph
 from ui.constants import LAYERS, LAYER_SHORT
 from library_actions import conflict_preview, mount_revision, share_target
 from library_paths import ALL_LAYERS, data_root
@@ -176,7 +177,7 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
     personal_auto_push = personal_sync.get("auto_push", False)
 
     cards = []
-    for item in all_libs:
+    for index, item in enumerate(all_libs):
         # mount_list also keeps configuration-level diagnostics that do not have a
         # usable mount id (for example, a malformed top-level mounts.json file).
         # Render those as a normal unavailable card instead of letting html.escape(None)
@@ -297,12 +298,12 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
                 {hidden("csrf", token)}{hidden("library", key)}{hidden("mount_id", lid)}{config_stamp}
                 <div class="form-row-two">
                   <div class="field-group">
-                    <label class="field-label">显示名称</label>
-                    <input type="text" name="label" value="{escape(item['label'])}" required maxlength="60">
+                    <label class="field-label" for="mount-{index}-label">显示名称</label>
+                    <input type="text" name="label" id="mount-{index}-label" value="{escape(item['label'])}" required maxlength="60">
                   </div>
                   <div class="field-group">
-                    <label class="field-label">协作权限</label>
-                    <select name="mode">
+                    <label class="field-label" for="mount-{index}-mode">协作权限</label>
+                    <select name="mode" id="mount-{index}-mode">
                       <option value="ro"{ro_sel}>只读订阅（ro）</option>
                       <option value="rw"{rw_sel}>团队共写（rw）</option>
                     </select>
@@ -310,12 +311,12 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
                 </div>
                 <div class="form-row-two">
                   <div class="field-group">
-                    <label class="field-label">Git 远端地址（可选）</label>
-                    <input type="text" name="remote_url" value="{escape(cur_remote)}" placeholder="git@github.com:org/repo.git 或 https://...">
+                    <label class="field-label" for="mount-{index}-remote_url">Git 远端地址（可选）</label>
+                    <input type="text" name="remote_url" id="mount-{index}-remote_url" value="{escape(cur_remote)}" placeholder="git@github.com:org/repo.git 或 https://...">
                   </div>
                   <div class="field-group">
-                    <label class="field-label">分支</label>
-                    <input type="text" name="branch" value="{escape(cur_branch)}" placeholder="main">
+                    <label class="field-label" for="mount-{index}-branch">分支</label>
+                    <input type="text" name="branch" id="mount-{index}-branch" value="{escape(cur_branch)}" placeholder="main">
                   </div>
                 </div>
                 <div class="field-group">
@@ -339,7 +340,7 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
 
         cards.append(
             f"""
-          <article class="hub-card intent-row">
+          <article class="hub-card intent-row" data-access="{"personal" if is_personal else "ro" if is_ro else "rw"}">
             <div class="hub-card-head">
               <div>
                 <strong>{escape(item["label"])}</strong>
@@ -359,16 +360,21 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
     p_ac_chk = " checked" if personal_auto_commit else ""
     p_ap_chk = " checked" if personal_auto_push else ""
     p_open = "" if personal_remote else " open"
-    p_hint = f"已绑定远端 · 展开修改 ▾" if personal_remote else "尚未绑定远端仓库"
+    p_hint = "已绑定远端" if personal_remote else "尚未绑定远端仓库"
     return f"""
     <div class="sync-hub">
-      <section class="hub-section">
-        <h2 class="hub-section-title">我的记忆库（{len(all_libs)}）</h2>
+      <section class="hub-section" id="mounted-libraries">
+        <div class="hub-toolbar"><h2 class="hub-section-title">我的记忆库（{len(all_libs)}）</h2>
+          <nav aria-label="同步与挂载">
+            <a class="btn btn-secondary btn-compact" href="#personal-sync">{glyph("sync",16)}跨设备同步</a>
+            <a class="btn btn-primary btn-compact" href="#add-mount">{glyph("plus",16)}挂载共享库</a>
+          </nav>
+        </div>
         <p class="field-hint">选择“仅当前环境”会限制 AI 在其他环境使用这条记忆。Git 同步仍会传输文件，请用私有仓库备份个人记忆。</p>
         <div class="hub-card-list">{"".join(cards)}</div>
       </section>
 
-      <details class="hub-collapse"{p_open}>
+      <details class="hub-collapse" id="personal-sync"{p_open}>
         <summary><span class="hub-section-title">个人主库跨设备同步</span><span class="detail-collapse-hint">{escape(p_hint)}</span></summary>
         <form method="post" action="/sync_setup#feedback" class="hub-form">
           {hidden("csrf", token)}{hidden("library", key)}{hidden("target_library", "personal")}
@@ -398,8 +404,8 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
         </form>
       </details>
 
-      <details class="hub-collapse">
-        <summary><span class="hub-section-title">+ 挂载新的共享记忆库</span><span class="detail-collapse-hint">从团队 Git 仓库或本地目录订阅/共写 ▾</span></summary>
+      <details class="hub-collapse" id="add-mount">
+        <summary><span class="hub-section-title">挂载新的共享记忆库</span><span class="detail-collapse-hint">从团队 Git 仓库或本地目录订阅或共写</span></summary>
         <form method="post" action="/mount_add#feedback" class="hub-form">
           {hidden("csrf", token)}{hidden("library", key)}
           <div class="field-group">
@@ -460,8 +466,8 @@ def render_conflicts_view_html(token, key, library):
     if not conflicts:
         return (
             '<div class="empty-state-card">'
-            "<h3>当前记忆库没有待处理的同步冲突</h3>"
-            f'<p>所有条目状态一致。<a href="{escape(query(library=key))}">返回记忆库概览</a></p>'
+            "<h2>当前记忆库没有待处理的同步冲突</h2>"
+            f'<p>当前未发现冲突副本。<a href="{escape(query(library=key))}">返回记忆库概览</a></p>'
             "</div>"
         )
 
@@ -528,17 +534,17 @@ def render_conflicts_view_html(token, key, library):
             </div>
           </div>
 
-          <h3 class="conflict-subhead">行级差异（红 = 本地，绿 = 远端）</h3>
+          <h2 class="conflict-subhead">行级差异（− 本地，+ 远端）</h2>
           {diff_box}
 
           <div class="conflict-columns">
             <div class="conflict-col">
               <p class="conflict-col-title">本地当前版本（{escape(orig_rel)}）</p>
-              <pre class="markdown-raw conflict-pre">{escape(local_text)}</pre>
+              <pre class="markdown-raw conflict-pre" tabindex="0">{escape(local_text)}</pre>
             </div>
             <div class="conflict-col">
               <p class="conflict-col-title">远端同步版本（{escape(conflict_rel)}）</p>
-              <pre class="markdown-raw conflict-pre">{escape(remote_text)}</pre>
+              <pre class="markdown-raw conflict-pre" tabindex="0">{escape(remote_text)}</pre>
             </div>
           </div>
 
@@ -548,8 +554,8 @@ def render_conflicts_view_html(token, key, library):
               {hidden("csrf", token)}{hidden("library", key)}{stamp}
               {hidden("conflict_file", conflict_rel)}{hidden("strategy", "custom_merge")}
               <div class="field-group">
-                <label class="field-label">合并后的完整 Markdown（含 frontmatter）</label>
-                <textarea name="merged_content" rows="14" required>{escape(local_text)}</textarea>
+                <label class="field-label" for="merged-{idx}">合并后的完整 Markdown（含 frontmatter）</label>
+                <textarea name="merged_content" id="merged-{idx}" rows="14" required>{escape(local_text)}</textarea>
               </div>
               <div class="form-actions">
                 <button class="btn btn-primary btn-compact" type="submit">保存合并结果并清除冲突</button>

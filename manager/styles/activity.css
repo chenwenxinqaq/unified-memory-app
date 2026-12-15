@@ -1,0 +1,133 @@
+/* Activity counters use the same scope as the audit data, with attributed and legacy rows separate. */
+.activity-panel {gap:var(--card-gap);margin:0;min-width:0}
+.activity-panel .recent-panel-title:has(.recent-stats:only-child),.activity-panel .recent-stats {display:none}
+.activity-panel .activity-origin,.activity-origin>span,.day-total dt,.activity-tabs,.activity-tab,
+.activity-panel .usage-head :is(h2,h3),.activity-cols h3,.pipeline-strip>span {display:flex;align-items:center;gap:7px}
+.activity-panel .activity-origin {font-size:12.5px;line-height:1.55;color:var(--text-secondary);flex-wrap:wrap;gap:7px 19px}
+.activity-origin .metric-note {margin-inline-start:auto;font-size:12px}
+.activity-origin>span:first-child svg {color:var(--primary)}
+.activity-panel .day-totals,.activity-panel .usage-stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;gap:var(--card-gap)}
+.day-total,.activity-panel .activity-usage,.activity-cols>section,.activity-legacy,.activity-empty {
+  border:1px solid var(--line);background:var(--surface);padding:var(--card-pad);
+  border-radius:var(--section-radius);box-shadow:var(--lift);min-width:0;
+}
+.day-total {position:relative;display:grid;gap:9px;padding:19px clamp(15px,1.55vw,24px)}
+.day-total dt {font-size:13px;font-weight:530;color:var(--text-secondary);padding-inline-end:38px}
+.day-total .panel-sign {position:absolute;top:17px;right:17px;width:35px;height:35px;border-radius:11px}
+.day-total dd {display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:clamp(25px,2.15vw,34px);line-height:1.26;font-weight:650;letter-spacing:-.033em;margin:0}
+.day-total dd small {font-size:12px;font-weight:470;color:var(--text-secondary);letter-spacing:0}
+.activity-panel .activity-usage {gap:16px;grid-template-columns:minmax(0,1fr);scroll-margin-top:calc(var(--appbar) + 80px)}
+.activity-panel .activity-usage.lint-urgent {
+  background:var(--warn-bg);
+  border-color:var(--warn-bd);gap:4px;padding:14px 19px
+}
+.activity-panel .lint-urgent .usage-head :is(h2,h3),.activity-panel .lint-urgent .usage-head svg {font-size:15px;color:var(--warn-fg)}
+.activity-panel .lint-urgent .usage-hint {font-size:12.5px;gap:11px}
+.activity-panel .lint-urgent .usage-head .btn-primary {color:var(--warn-fg);background:var(--warn-bg);border:1px solid var(--warn-bd);box-shadow:none}
+.activity-panel .lint-urgent .usage-head .btn-primary:hover {background:var(--warn-bd)}
+.activity-panel #lint-section:not(.condensed) {gap:15px;padding:var(--card-pad)}
+.activity-panel #lint-section:not(.condensed) .inspect-list,.activity-panel #lint-section.condensed>:not(.usage-head) {display:none}
+.inspect-list {background:var(--warn-bg);border-radius:9px;color:var(--warn-fg);padding:6px 10px}
+.activity-panel .usage-head .usage-hint>a:not(.btn) {color:var(--primary);font-weight:540}
+.activity-panel .usage-head .usage-hint>a:hover {text-decoration:underline}
+.activity-panel .usage-head :is(h2,h3),.activity-cols h3 {font-size:16px;letter-spacing:-.015em;font-weight:620}
+.activity-panel .usage-head svg,.activity-cols h3 svg {color:var(--primary)}
+.activity-tabs {flex-wrap:wrap;border-bottom:1px solid var(--line-strong);gap:5px;scroll-margin-top:calc(var(--appbar) + 10px)}
+.activity-tab {position:relative;color:var(--text-secondary);padding:9px 13px 13px;font-size:13.5px;font-weight:540;line-height:1.5;white-space:nowrap}
+.activity-tab[aria-current] {color:var(--primary);font-weight:630}
+.activity-tab[aria-current]::after {content:'';position:absolute;bottom:-1px;left:9px;right:9px;height:3px;border-radius:2px 2px 0 0;background:var(--primary)}
+.activity-tab>span {line-height:18px;padding:0 6px;background:var(--surface-hover);border-radius:6px;font-size:11px}
+.activity-tab>span.attention {background:var(--warn-bg);color:var(--warn-fg)}
+.activity-pages,#activity-overview {display:grid;grid-template-columns:minmax(0,1fr);gap:var(--card-gap)}
+.activity-cols {gap:var(--card-gap);align-items:stretch}
+.activity-cols>section {min-width:0}
+.activity-cols ul {margin:12px 0 0}
+.activity-cols li {font-size:13.5px;line-height:1.48;padding:12px 1px;gap:3px 10px}
+.activity-cols li a {font-weight:550}
+.activity-cols .act-meta {font-size:12px}
+.activity-cols>section[data-mark=file] svg {color:var(--success-fg)}
+.activity-cols>section[data-mark=target] svg {color:var(--series-3)}
+.activity-usage .daily-trend,.activity-legacy .daily-trend {
+  background:repeating-linear-gradient(180deg,transparent,transparent 33px,var(--line) 33px,var(--line) 34px) 0 0 / 100% 136px no-repeat;
+  border:0;border-radius:0;padding:0 4px;gap:10px
+}
+.activity-panel .trend-col {gap:5px;cursor:pointer;border-radius:12px;position:relative;align-self:stretch}
+.activity-panel .trend-bars {height:136px;gap:5px;padding:8px 0 0}
+.trend-stick {width:clamp(9px,1.6vw,25px);height:100%;display:block;color:var(--primary)}
+.trend-stick.writes {color:var(--series-2)}
+.activity-panel .trend-dot-read {background:var(--primary)}
+.activity-panel .trend-dot-write {background:var(--series-2)}
+.activity-panel .trend-col:hover {background:color-mix(in srgb,var(--primary) 4%,transparent)}
+.activity-panel .trend-col[aria-pressed=true] {background:color-mix(in srgb,var(--primary) 8%,transparent)}
+.activity-panel .trend-counts {display:flex;gap:6px;justify-content:center;flex-wrap:wrap;line-height:1.35;font-size:12px}
+.activity-panel .trend-counts span {color:var(--primary);overflow-wrap:anywhere}
+.activity-panel .trend-counts span+span {color:var(--l3-fg)}
+.activity-panel .trend-counts span+span::before {content:none}
+.activity-panel .trend-day {padding-bottom:6px;font-size:12px}
+.trend-selection {min-height:25px;display:flex;justify-content:center;font-size:12.5px;color:var(--text-secondary);line-height:1.6;text-align:center}
+.activity-panel .pipeline-strip {border-top:1px solid var(--line);margin-top:-4px;padding-top:13px;font-size:12.5px;gap:6px 25px}
+.activity-panel .pipeline-strip strong {font-size:14px}
+.analysis-table {max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:13px;margin:10px 0}
+.analysis-table .usage-table {width:100%;font-size:13px}
+.analysis-table .usage-table :is(th,td) {padding:11px 13px;font-size:13px;white-space:nowrap}
+.analysis-table .usage-table th {background:var(--surface-subtle);font-weight:560;font-size:12px}
+.analysis-table tr:hover td {background:color-mix(in srgb,var(--surface-subtle) 55%,transparent)}
+.activity-panel .usage-stat {border:0;background:var(--surface-subtle);border-radius:12px;padding:15px}
+.activity-panel .usage-stat strong {font-size:22px;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
+.activity-panel .usage-stat small {display:block;color:var(--text-secondary);margin:2px 0 0;font-size:12px}
+.activity-panel .usage-cols {border-top:1px solid var(--line);padding-top:20px;gap:var(--card-gap)}
+.activity-panel .usage-cols>div {min-width:0}
+.activity-panel .usage-cols h4 {font-weight:580;font-size:15px}
+.activity-panel :is(.act-meta,.usage-hint) {line-height:1.68}
+.activity-panel .usage-ranks {padding:12px 0}
+.activity-panel .usage-ranks .usage-bar {height:9px}
+.activity-panel .lint-list {gap:11px}
+.activity-panel .lint-list li {gap:6px;padding:14px 16px;border:1px solid var(--line);overflow-wrap:anywhere}
+.activity-panel .lint-row-head {gap:8px}
+.activity-panel .lint-row-head>span:first-child {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.lint-row-head a {font-weight:590}
+.lint-actions .btn {background:var(--surface-subtle)}
+.lint-actions .btn:hover {color:var(--primary);background:var(--primary-soft)}
+.lint-list .act-err,.lint-list .chip-warn {background:var(--warn-bg);border-radius:7px;padding:3px 7px;font-size:12px}
+.lint-list .act-err {background:var(--danger-bg)}
+.activity-panel .activity-clients {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:12px}
+.activity-panel .activity-clients li {align-items:flex-start;justify-content:center;flex-direction:column;min-width:0;gap:7px;padding:16px 18px;border-radius:13px;background:var(--surface-subtle);border:0}
+.activity-panel .activity-clients li strong {font-size:15px}
+@container (max-width:830px) {
+  .activity-panel .day-totals,.activity-panel .usage-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .activity-panel .usage-cols {grid-template-columns:minmax(0,1fr)}
+  .activity-panel .day-total {padding:15px 17px;gap:6px}
+  .activity-origin .metric-note {margin-inline-start:0}
+}
+@container (max-width:560px){
+  .activity-panel .activity-origin {font-size:12px;gap:4px 12px}
+  .activity-panel .activity-origin .metric-note {display:block;width:100%;line-height:1.45;font-size:11.5px}
+  .activity-panel .day-total {padding:12px 14px;gap:6px}
+  .day-total dt {font-size:12px;padding-inline-end:18px}
+  .day-total dd {font-size:22px;gap:4px;line-height:1.3}
+  .day-total dd small {font-size:11px}
+  .day-total .panel-sign {width:22px;height:22px;border-radius:7px;top:11px;right:12px}
+  .day-total .panel-sign svg {width:14px}
+  .activity-panel .usage-stat {padding:12px}
+  .activity-panel .usage-stat strong {font-size:19px}
+  .activity-panel .usage-head {gap:7px}
+  .activity-panel .usage-hint {font-size:12px;gap:6px}
+  .activity-panel .activity-usage {gap:12px;padding:15px}
+  .activity-panel .activity-usage.lint-urgent {padding:13px 15px}
+  .activity-tabs {gap:2px;justify-content:space-between}
+  .activity-tab {font-size:12.5px;padding:9px 4px 12px;gap:3px}
+  .activity-tab[aria-current]::after {inset-inline:3px}
+  .activity-tab>svg {display:none}
+  .activity-panel .daily-trend {padding-inline:0;gap:4px}
+  .activity-panel .trend-counts {flex-direction:column;justify-content:start;flex:1;gap:2px;font-size:11px;text-align:center}
+  .activity-panel .trend-day {font-size:10px;white-space:nowrap}
+  .activity-panel .trend-bars {gap:3px}
+  .activity-panel .trend-legend {margin:0}
+  .trend-selection {font-size:11.5px}
+}
+@container (max-width:348px){
+  .activity-tab {font-size:11.5px}
+  .activity-tab>span {font-size:10px;padding-inline:4px}
+  .activity-panel .day-total {padding-inline:11px}
+  .activity-panel .trend-day {font-size:9px}
+}

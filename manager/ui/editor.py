@@ -267,6 +267,7 @@ def render_memory_editor_html(
               data-retry="{int(has_error)}" aria-labelledby="detail-title">
           {hidden_inputs}
           {_editor_actions(library_key, library_label, submit_txt, cancel_link, scope=scope)}
+          <section class="writing-page" aria-label="记忆内容">
           {title_field}
           <div class="field">
             <div class="editor-field-head">
@@ -274,22 +275,28 @@ def render_memory_editor_html(
               <div class="editor-tools">
                 <span id="editor-metrics" class="editor-metrics" aria-live="polite"></span>
                 <div class="editor-tabs" role="tablist" aria-label="编辑器视图">
-                  <button type="button" class="editor-tab" role="tab" aria-selected="true" data-editor-tab="write">编辑</button>
-                  <button type="button" class="editor-tab" role="tab" aria-selected="false" data-editor-tab="preview">预览</button>
+                  <button type="button" class="editor-tab" role="tab" aria-selected="true" data-editor-tab="write" aria-controls="body">编辑</button>
+                  <button type="button" class="editor-tab" role="tab" aria-selected="false" data-editor-tab="preview" aria-controls="editor-preview">预览</button>
+                  <button type="button" class="editor-tab" role="tab" aria-selected="false" data-editor-tab="split"
+                          aria-controls="body editor-preview" title="左侧编辑，右侧实时预览" hidden>分栏</button>
                 </div>
               </div>
             </div>
             <div id="editor-secret-alert" class="editor-secret-alert" role="alert" hidden></div>
             <textarea class="auto-grow-textarea" id="body" name="body" rows="6" maxlength="{MAX_BODY_CHARS}"
                       placeholder="写下希望下次还能用到的内容…" required>{escape(body)}</textarea>
-            <div id="editor-preview" class="editor-preview" hidden></div>
+            <div id="editor-preview" class="editor-preview" role="region" aria-label="正文预览" tabindex="0" hidden></div>
           </div>
+          </section>
+          <aside class="writing-properties" aria-labelledby="properties-title">
+            <h2 id="properties-title">记忆属性</h2>
           <div class="editor-options">
             {render_layer_radios(layer if layer in LAYERS else "L1", allowed_layers)}
             {_environment_radios(is_new, environment_id, memory_scope, shared)}
             {scope_note}
           </div>
           {advanced_fields}
+          </aside>
         </form>
         {footer_meta}
       </div>"""
@@ -310,7 +317,7 @@ def render_index_editor_html(token, library_key, markdown_text, revision, cancel
               data-retry="{int(has_error)}" aria-labelledby="detail-title">
           {hidden_inputs}
           {_editor_actions(library_key, library_label, "保存 MEMORY.md", cancel_link)}
-          <div class="field">
+          <div class="field writing-page index-page">
             <label for="index-body">MEMORY.md 全文（Markdown） <span class="required">必填</span></label>
             <textarea class="auto-grow-textarea" id="index-body" name="body" rows="24" maxlength="{MAX_BODY_CHARS}"
                       required{" autofocus" if not has_error else ""}>{escape(markdown_text)}</textarea>
@@ -575,22 +582,35 @@ def entry_link(item, href, is_user, selected, sort_by="updated", now_dt=None, hi
 def skill_entry_link(sk, href, selected, highlight_terms=()):
     current = CUR_ATTR if selected else ""
     cat_label, badge_layer, _ = SKILL_CATS.get(sk["category"], ("通用", "L2", ""))
-    badge = f'<span class="layer-badge layer-{badge_layer}">{escape(cat_label)}</span>'
-    off_tag = "" if sk["enabled"] else '<span class="entry-tag-off">已停用</span>'
+    from ui.chrome import glyph
+    enabled = sk["enabled"]
+    status = "已启用" if enabled else "已停用"
+    mode = "on" if enabled else "off"
     title_html = _highlight_raw(sk["name"], highlight_terms)
-    summary = (
-        f'<p class="entry-desc">{format_card_snippet(sk["description"], highlight_terms)}</p>'
-        if sk["description"]
-        else ""
-    )
+    snippet = format_card_snippet(sk["description"], highlight_terms) if sk["description"] else "暂无说明"
+    # A stable visual identity, independent of search order or how many rows are displayed.
+    icon_names = ("branch", "skills", "folder", "tag", "file", "target", "bolt", "calendar", "review", "cloud")
+    code = sum((i+1) * ord(ch) for i, ch in enumerate(sk["folder"]))
+    icon = "collection" if sk["category"] == "infra" else icon_names[code % len(icon_names)]
+    for word, symbol in (("calendar", "calendar"), ("code", "branch"), ("design", "skills"),
+                         ("diagram", "grid"), ("review", "review"), ("writing", "file"),
+                         ("memory", "collection"), ("lark-", "send"), ("drive", "cloud")):
+        if word in sk["folder"]:
+            icon = symbol
+            break
+    agents = sk.get("agents", {})
+    attached = sum(state in {"linked", "managed_copy"} for state in agents.values())
+    mounts = f'<span class="skill-mount">{glyph("clients", 14)} 挂载 {attached}/{len(agents)}</span>' if agents else ""
     return f"""
       <li><a class="entry-link" href="{escape(href)}#detail-title"{current}>
         <div class="entry-card-head">
-          {badge}
+          <span class="skill-sign color-{code % 6}">{glyph(icon,21)}</span>
           <strong class="entry-title">{title_html}</strong>
-          {off_tag}
+          <span class="skill-state {mode}">{status}</span>
         </div>
-        {summary}
+        <p class="entry-desc">{snippet}</p>
+        <div class="skill-foot"><span class="layer-badge layer-{badge_layer}">{escape(cat_label)}</span>
+          {mounts}{glyph("arrow",15)}</div>
       </a></li>"""
 
 

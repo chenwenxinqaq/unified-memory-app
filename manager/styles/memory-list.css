@@ -11,13 +11,13 @@
   flex: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 11px;
+  padding: 14px 16px 11px;
   border-bottom: 1px solid var(--line);
 }
-.memory-column .memory-search { min-height: 36px; border: 0; border-radius: 8px; }
-.memory-column .memory-search:focus-within { box-shadow: none; }
-.memory-column .memory-search:has(input:focus) { outline: 2px solid var(--focus); }
+.memory-column .memory-search { min-height: 39px; border: 1px solid var(--line); border-radius: 10px; }
+.memory-column .memory-search:focus-within { box-shadow: 0 0 0 3px var(--primary-soft); }
+.memory-column .memory-search:has(input:focus) { border-color: var(--primary); }
 .memory-column .rail-cmdk-pill {
   border: 0; border-radius: 5px; padding: 4px 6px;
   color: var(--text-secondary); background: var(--surface); cursor: pointer;
@@ -85,14 +85,14 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: 8px;
-  padding: 6px 8px 20px;
+  padding: 3px 10px 24px;
   overflow-wrap: anywhere;
 }
 .memory-group + .memory-group { margin-top: 10px; }
 .memory-group h2 {
   display: flex;
   align-items: center;
-  padding: 10px 9px 5px;
+  padding: 15px 9px 8px;
   gap: 7px;
   font-size: 13px;
   font-weight: 600;
@@ -112,10 +112,10 @@
   font-variant-numeric: tabular-nums;
 }
 .memory-column .entry-link {
-  padding: 10px;
-  gap: 3px;
-  border: 0;
-  border-radius: 8px;
+  padding: 12px 13px;
+  gap: 5px;
+  border: 1px solid transparent;
+  border-radius: 12px;
 }
 .memory-column .entry-link[aria-current] {
   color: var(--text);
@@ -130,14 +130,14 @@
 .memory-row-title .entry-title {
   flex: 1 1 auto;
   max-width: none;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
 }
 .memory-column .entry-desc {
   min-width: 0;
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 1.5;
 }

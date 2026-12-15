@@ -3,16 +3,20 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>$heading · Unified Memory</title>
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
 </head>
 <body data-library="$active_library" class="desk $page_class">
   <aside id="wb-rail" class="wb-rail" aria-label="工作台导航" data-summary-url="/?library=$library_key">$work_rail</aside>
+  $app_bar
+  $mobile_nav
   <main class="paper">
-    <header class="desk-top"><div class="desk-crumb">$desktop_crumb</div><div>$topbar_cta</div></header>
     <section class="update-banner" id="app-update-banner" hidden aria-live="polite"></section>
     <article class="sheet">$feedback $unreadable
-      <div class="sheet-head">$detail_badges<h1 id="detail-title" tabindex="-1">$heading</h1>$detail_submeta
-      <div class="sheet-actions">$detail_toolbar</div></div>
+      <div class="sheet-head detail-header">
+        <div class="detail-heading-wrap">$detail_badges<h1 class="detail-title" id="detail-title" tabindex="-1">$heading</h1>$detail_submeta</div>
+        <div class="sheet-actions detail-actions">$topbar_cta $detail_toolbar</div>
+      </div>
       $reader $editor $confirm_dialog
     </article>
   </main>

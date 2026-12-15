@@ -3,9 +3,17 @@
   const rail = document.querySelector(".wb-rail");
   if (!rail) return;
   const { body } = document;
-  const wide = matchMedia("(min-width:980px)");
+  const wide = window.__umemUi.docked;
   const reader = document.querySelector(".wb-reader");
   const list = document.querySelector(".wb-list");
+  // Small screens expose the list and the reader as separate views.
+  function syncLandmark() {
+    if (!list) return;
+    if (!wide.matches && body.classList.contains('wb-browse')) list.setAttribute('role', 'main');
+    else list.removeAttribute('role');
+  }
+  syncLandmark();
+  wide.addEventListener('change', syncLandmark);
   const links = () => [...list.querySelectorAll(".memory-column-results :is(.entry-link,.wb-task)")];
   const selected = () => list.querySelector(".memory-column-results [aria-current]");
   const identity = href => {
@@ -51,6 +59,7 @@
       loading = true;
       try {
         updateStatus(await load(rail.dataset.summaryUrl));
+        rail.removeEventListener("railshown", loadOverview);
         wide.removeEventListener("change", loadOverview);
         window.removeEventListener("online", loadOverview);
       } catch {
@@ -59,6 +68,7 @@
         loading = false;
       }
     }
+    rail.addEventListener("railshown", loadOverview);
     wide.addEventListener("change", loadOverview);
     window.addEventListener("online", loadOverview);
     loadOverview();
@@ -80,6 +90,22 @@
   }
 
   let detailRequest, searchRequest, typing, active = null;
+  const position = window.__umemUi.readingPosition;
+  let listTitle = document.title;
+  // Keep the list in the document on narrow displays, but never reuse another
+  // library's results, a read-only remote view, or an approval with a draft.
+  function listMatches(href) {
+    return position.listAddress(href) === position.listAddress(list.dataset.listUrl) &&
+      !list.querySelector(".memory-remote");
+  }
+  function reading(open) {
+    body.classList.toggle("wb-reading", open);
+    body.classList.toggle("wb-browse", !open);
+    const skip = document.querySelector(".skip");
+    if (skip) skip.setAttribute("href", open ? "#detail-title" : "#filter-q");
+    syncLandmark();
+    positionBanner();
+  }
   let route = location.search;
   const documentPane = () => reader.querySelector(".wb-document");
   function markCurrent(row, scroll) {
@@ -91,38 +117,52 @@
   function stopPreview() {
     detailRequest?.abort();
     reader.removeAttribute("aria-busy");
+    active?.removeAttribute("aria-busy");
     active = null;
   }
-  async function preview(row, mode) {
-    if (!row || !wide.matches || !window.__umemUi.canLeaveReview()) return;
+  async function preview(row, mode, saved) {
+    const compact = !wide.matches;
+    if (!row || !window.__umemUi.canLeaveReview()) return;
+    if (compact && mode !== "click" && mode !== "history") return;
+    if (mode === "arrow" && !active) position.save();
+    position.reset();
     stopPreview();
     const next = detailRequest = new AbortController();
     const href = row.href;
     active = row;
+    if (compact) row.setAttribute("aria-busy", "true");
     markCurrent(row, mode === "arrow");
     reader.setAttribute("aria-busy", "true");
     try {
       const page = await load(href, next.signal);
-      if (next.signal.aborted || !wide.matches) return;
+      if (next.signal.aborted) return;
       const article = page.querySelector(".wb-document");
       if (!article?.dataset.selected || article.dataset.selected !== identity(href)) throw Error("Missing memory");
       const hadFocus = documentPane().contains(document.activeElement);
       documentPane().replaceWith(article);
-      positionBanner();
       window.__umemUi.bindDialogs(article);
       window.__umemUi.bindShare(article);
       reader.scrollTop = 0;
-      if (mode !== "initial") {
+      if (mode === "history") {
+        const explicit = Boolean(identity(location.href));
+        reading(explicit);
+        document.title = explicit ? page.title : listTitle;
+        if (hadFocus || compact) article.querySelector("#detail-title")?.focus({preventScroll:true});
+      } else if (mode !== "initial") {
         const replace = mode === "arrow" && history.state?.arrow;
-        history[replace ? "replaceState" : "pushState"]({ arrow: mode === "arrow" }, "", href);
+        const fromList = !identity(location.href) && listMatches(href);
+        history[replace ? "replaceState" : "pushState"]({ arrow: mode === "arrow", fromList }, "", href);
         route = location.search;
-        body.classList.replace("wb-browse", "wb-reading");
+        reading(true);
         document.title = page.title;
         if (mode === "click" || hadFocus) article.querySelector("#detail-title")?.focus({ preventScroll: true });
       }
+      if (mode === "initial") positionBanner();
+      position.restore(saved);
     } catch (err) {
       if (next.signal.aborted) return;
-      if (mode !== "initial") location.assign(href);
+      if (mode === "history") location.reload();
+      else if (mode !== "initial") location.assign(href);
       else {
         markCurrent(null);
         reader.querySelector(".wb-placeholder").textContent = "预览暂不可用，请点选记忆重试。";
@@ -130,39 +170,49 @@
     } finally {
       if (detailRequest === next) {
         reader.removeAttribute("aria-busy");
+        row.removeAttribute("aria-busy");
         active = null;
       }
     }
   }
 
   function showFirst() {
-    if (!wide.matches) return;
+    const saved = history.state?.readingSpot;
+    if (!wide.matches) {
+      position.restore(saved);
+      return;
+    }
     if (body.classList.contains("wb-reading")) {
-      markCurrent(links().find(row => identity(row.href) === documentPane().dataset.selected), true);
+      markCurrent(links().find(row => identity(row.href) === documentPane().dataset.selected), !saved);
+      position.restore(saved);
     } else {
-      let position;
+      let returnSpot;
       if (new URLSearchParams(location.search).has("notice")) {
         try {
-          position = JSON.parse(sessionStorage.getItem("umem-review-position"));
+          returnSpot = JSON.parse(sessionStorage.getItem("umem-review-position"));
           sessionStorage.removeItem("umem-review-position");
-          if (position?.library !== body.dataset.library) position = null;
+          if (returnSpot?.library !== body.dataset.library) returnSpot = null;
         } catch {}
       }
       const rows = links();
-      const first = rows[Math.min(position?.index || 0, rows.length - 1)];
-      if (position && first) {
-        list.querySelector(".memory-column-results").scrollTop = position.scroll;
+      const offset = saved?.index >= 0 ? saved.index : (returnSpot?.index || 0);
+      const first = rows[Math.min(offset, rows.length - 1)];
+      if (returnSpot && first) {
+        list.querySelector(".memory-column-results").scrollTop = returnSpot.scroll;
         first.focus({preventScroll: true});
         first.scrollIntoView({block: "nearest"});
       }
       if (first && first.closest(".memory-column-results") && !list.querySelector(".memory-remote")) {
-        preview(first, "initial");
+        preview(first, "initial", saved);
       }
     }
   }
   async function populate() {
     if (list.querySelector(".memory-column")) return showFirst();
-    if (!wide.matches && !rail.getClientRects().length) return;
+    if (!wide.matches && !rail.getClientRects().length) {
+      position.restore(history.state?.readingSpot);
+      return;
+    }
     const request = searchRequest = new AbortController();
     try {
       const page = await load(list.dataset.listUrl, request.signal);
@@ -179,31 +229,49 @@
       }
     }
   }
-  matchMedia("(min-width:720px)").addEventListener("change", event => {
-    if (event.matches && !wide.matches && !list.childElementCount) populate();
+  rail.addEventListener("railshown", () => {
+    if (!wide.matches && !list.childElementCount) populate();
   });
   wide.addEventListener("change", () => {
     positionBanner();
     if (wide.matches) populate();
     else stopPreview();
   });
-  window.addEventListener("popstate", () => {
-    if (route !== location.search) {
-      if (window.__umemUi.canLeaveReview()) location.reload();
-      else history.pushState(null, "", location.pathname + route);
+  window.addEventListener("popstate", (event) => {
+    if (route === location.search) return;
+    if (!window.__umemUi.canLeaveReview()) {
+      history.pushState(null, "", location.pathname + route);
+      return;
     }
+    cancelSearch();
+    stopPreview();
+    position.reset();
+    if (listMatches(location.href) && list.querySelector(".memory-column")) {
+      const rows = links();
+      const target = identity(location.href);
+      const saved = event.state?.readingSpot;
+      if (!wide.matches && !target) {
+        route = location.search;
+        const from = selected();
+        markCurrent(null);
+        reading(false);
+        document.title = listTitle;
+        from?.focus({preventScroll: true});
+        position.restore(saved, {onlyList: true});
+        return;
+      }
+      const row = target ? rows.find(link => identity(link.href) === target) : rows[saved?.index] || rows[0];
+      if (row) {
+        route = location.search;
+        preview(row, "history", saved || {left: 0, top: 0});
+        return;
+      }
+    }
+    location.reload();
   });
-  function toggleRail(open) {
-    body.classList.toggle("wb-open", open);
-    const menu = list.querySelector(".wb-menu");
-    menu?.setAttribute("aria-expanded", String(open));
-    if (open) rail.querySelector(".library-switch summary, .wb-view")?.focus();
-    else menu?.focus();
-  }
   document.addEventListener("click", event => {
     const target = event.target.closest("a,button");
     if (!target || event.defaultPrevented) return;
-    if (target.matches(".wb-menu, .wb-scrim")) return toggleRail(target.matches(".wb-menu"));
     if (target.matches(".memory-column-controls a:not(.search-clear), .wb-list [data-new-memory]")) {
       // A click can beat the search debounce. Carry the current input into the
       // server-generated action without changing any of its other filters.
@@ -215,10 +283,11 @@
       if (!event.metaKey && !event.ctrlKey && !event.shiftKey) cancelSearch();
       return;
     }
-    if (!wide.matches || !target.matches(".memory-column-results :is(.entry-link,.wb-task), .wb-body .link-pill") ||
+    if (!target.matches(".memory-column-results :is(.entry-link,.wb-task), .wb-body .link-pill") ||
         event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const row = target.matches(".entry-link,.wb-task") ? target : links().find(link => link.href === target.href);
     if (!row) return;
+    if (!wide.matches && (!target.matches(".entry-link") || !listMatches(target.href))) return;
     event.preventDefault();
     cancelSearch();
     row.scrollIntoView({block: "nearest"});
@@ -226,8 +295,7 @@
   });
   document.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
-    if (event.key === "Escape" && body.classList.contains("wb-open")) return toggleRail(false);
-    if (!wide.matches || !["ArrowUp", "ArrowDown"].includes(event.key) || event.altKey ||
+    if (body.classList.contains("reader-wide") || body.classList.contains("wb-open") || !wide.matches || !["ArrowUp", "ArrowDown"].includes(event.key) || event.altKey ||
         event.metaKey || event.ctrlKey || event.shiftKey || !event.target.closest ||
         event.target.closest("textarea,select,input,button,summary,details,form,[contenteditable=true]")) return;
     const rows = links();
@@ -285,9 +353,10 @@
       reader.querySelector(".wb-placeholder").replaceWith(page.querySelector(".wb-placeholder"));
       reader.scrollTop = 0;
       list.dataset.listUrl = nextList.dataset.listUrl;
-      body.classList.replace("wb-reading", "wb-browse");
-      positionBanner();
+      reading(false);
+      listTitle = page.title;
       document.title = page.title;
+      position.reset();
       history.replaceState(null, "", url);
       route = location.search;
       showFirst();

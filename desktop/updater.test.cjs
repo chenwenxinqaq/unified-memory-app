@@ -119,6 +119,50 @@ test('reject old or mixed external backends before starting a manager or doctor'
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
 });
 
+test('only the six display settings survive a desktop port change', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'umem-look-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const file = path.join(base, 'prefs.json');
+  fs.writeFileSync(file, JSON.stringify({ autoUpdateCheck: false,
+    appearance: { 'umem-ui-tone': 'light', 'umem-skill-view': 'invalid', topic: 'ignored' } }));
+  const app = { getPath: () => base, setName() {}, requestSingleInstanceLock: () => false, quit() {} };
+  const handlers = new Map();
+  const ipcMain = { handle: (name, fun) => handlers.set(name, fun) };
+  const sender = {};
+  const desktop = vm.createContext({
+    __dirname, URL, sender,
+    require: name => name === 'electron' ? { app, ipcMain } : require(name),
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
+  vm.runInContext("origin = 'http://127.0.0.1:1234'; win = { webContents: sender }; registerAppearanceIpc()", desktop);
+  assert.deepEqual({ ...desktop.loadAppearance() }, { 'umem-ui-tone': 'light' });
+  const save = handlers.get('umem:appearance');
+  const event = { sender, senderFrame: { url: 'http://127.0.0.1:1234/?view=quotas' } };
+  assert.equal(await save({ ...event, sender: {} }, 'umem-ui-tone', 'dark'), false);
+  assert.equal(await save({ sender, senderFrame: { url: 'http://127.0.0.1:2345/' } }, 'umem-ui-tone', 'dark'), false);
+  assert.equal(await save(event, 'umem-ui-tone', 'arbitrary'), false);
+  assert.equal(await save(event, 'umem-ui-query', 'arbitrary'), false);
+  assert.equal(await save(event, '__proto__', 'dark'), false);
+  assert.equal(await save(event, 'umem-ui-tone', ['dark']), false);
+  const selected = {
+    'umem-ui-tone': 'dark', 'umem-ui-density': 'dense', 'umem-ui-rail': 'small',
+    'umem-ui-reduce': '1', 'umem-quota-kind': 'bars', 'umem-skill-view': 'list',
+  };
+  for (const [key, choice] of Object.entries(selected)) assert.equal(await save(event, key, choice), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { autoUpdateCheck: false, appearance: selected });
+  const store = new Map();
+  const launch = () => vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8'), {
+    process: { argv: ['--umem-appearance=' + encodeURIComponent(JSON.stringify(desktop.loadAppearance()))] },
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    require: () => ({ contextBridge: { exposeInMainWorld() {} }, ipcRenderer: {} }),
+  });
+  launch();
+  assert.deepEqual(Object.fromEntries(store), selected);
+  store.set('umem-ui-tone', 'auto');
+  launch();
+  assert.equal(store.get('umem-ui-tone'), 'auto');
+});
+
 test('a hidden draft survives reopening, cancelled quit and attempted update installation', async () => {
   const app = Object.assign(new EventEmitter(), {
     setName() {}, requestSingleInstanceLock: () => true, whenReady: () => new Promise(() => {}),
@@ -563,6 +607,9 @@ test('post-update notice keeps installed version and local highlights across con
   assert.match(notices[1].detail, /重启.*重连 MCP/);
   assert.equal(notices[2].kind, 'error');
   assert.match(notices[2].detail, /尚未核实/);
+  const refresh = updater.postUpgradeNotice('0.1.44', '0.1.43', 'verified');
+  assert.match(refresh.message, /v0\.1\.43 → v0\.1\.44/);
+  assert.match(refresh.highlight, /并排.*分栏编辑.*套餐额度/);
   const unknown = updater.postUpgradeNotice('1.2.3', 'bad', 'verified');
   assert.equal(unknown.message, '更新完成 · v1.2.3');
   assert.equal(unknown.highlight, '');

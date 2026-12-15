@@ -11,7 +11,7 @@
 .review-head p, .review-notice, .review-links, .review-prompt, .review-metadata { font-size: 13px; line-height: 1.65; }
 .review-head p, .review-notice, .review-metadata dt { color: var(--text-secondary); }
 .review-head p { margin: 5px 0; }
-.review-head h3 { font-size: 21px; line-height: 1.4; margin: 5px 0 14px; }
+.review-head h2 { font-size: 21px; line-height: 1.4; margin: 5px 0 14px; }
 .review-links a, .review-prompt a { color: var(--link); }
 .usage-hint .review-pending { color: var(--link); font-weight: 500; }
 .usage-hint .review-pending:hover { text-decoration: underline; }

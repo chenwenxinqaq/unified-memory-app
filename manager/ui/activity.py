@@ -6,6 +6,7 @@ from pathlib import Path
 import time
 
 from ui.signals import ranked_hits
+from ui.chrome import glyph
 from ui.constants import LAYERS, LAYER_SHORT
 import audit_log
 import environment_scope
@@ -152,7 +153,7 @@ def _usage_section(today, week, *, key="primary"):
     quotas_href = escape(query(library=key, view="quotas"))
     return f"""
         <section class="activity-usage" aria-labelledby="usage-heading">
-          <div class="usage-head"><h3 id="usage-heading">上下文用量</h3>
+          <div class="usage-head"><h2 id="usage-heading">上下文用量</h2>
             <span class="usage-hint" title="{escape(note)}">估算 ⓘ · <a href="{quotas_href}">查看 Agent 套餐额度 →</a></span></div>
           <div class="usage-stats">{stat_html}</div>
           {_layer_table(by_layer) if by_layer else ""}
@@ -198,7 +199,7 @@ def _daily_trend_section(daily, pipeline=None, *, legacy=False, embedded=False):
             f'阶段提醒 {checkpoints} 次 · 沉淀提醒 {nudges} 次'
         )
         cols.append(
-            f'<div class="trend-col" title="{escape(tip)}">'
+            f'<div class="trend-col" title="{escape(tip)}" data-reads="{int(reads)}" data-writes="{int(writes)}">'
             f'<div class="trend-bars">'
             f'<span class="trend-bar trend-bar-read trend-h{r_step}"></span>'
             f'<span class="trend-bar trend-bar-write trend-h{w_step}"></span>'
@@ -234,7 +235,7 @@ def _daily_trend_section(daily, pipeline=None, *, legacy=False, embedded=False):
     heading = "旧版记录 · 未标环境" if legacy else "近 7 天读写趋势"
     return (
         f'<section class="activity-usage" aria-labelledby="{heading_id}">'
-        f'<div class="usage-head"><h3 id="{heading_id}">{heading}</h3>'
+        f'<div class="usage-head"><h2 id="{heading_id}">{heading}</h2>'
         f'<span class="usage-hint">共查 {total_reads} 次 · 共写 {total_writes} 次 '
         '<span class="trend-legend"><i class="trend-dot trend-dot-read"></i>查询 '
         '<i class="trend-dot trend-dot-write"></i>写入</span></span></div>'
@@ -283,7 +284,7 @@ def _lint_section(key, root, token="", readonly=False, return_view="", return_me
     findings = report.get("findings") or []
     if not findings:
         empty_html = (
-            '<section id="lint-section" class="activity-usage"><div class="usage-head"><h3>记忆库体检</h3>'
+            '<section id="lint-section" class="activity-usage"><div class="usage-head"><h2>记忆库体检</h2>'
             f'<span class="usage-hint chip-ok">✓ {report.get("entries", 0)} 条记忆全部健康</span></div></section>'
         )
         return (empty_html, False) if return_meta else empty_html
@@ -360,7 +361,7 @@ def _lint_section(key, root, token="", readonly=False, return_view="", return_me
         else ""
     )
     html_out = (
-        f'<section id="lint-section" class="{section_cls}"><div class="usage-head"><h3>记忆库体检</h3>'
+        f'<section id="lint-section" class="{section_cls}"><div class="usage-head"><h2>记忆库体检</h2>'
         f'<span class="usage-hint">{escape(chips)} {rebuild_btn} {upkeep_link}</span></div>'
         f'<ul class="lint-list" role="list">{"".join(rows)}</ul>{more}</section>'
     )
@@ -412,12 +413,44 @@ def _recent_activity(summary, key, titles, libraries, filters, *, show_empty=Tru
         for h in summary["top_hits"] if (target := link(h))
     ]
     sections = []
-    for heading, rows in (("最近写入", writes[:6]), ("最近查询", queries), ("近 7 天高频命中", hits)):
+    for heading, rows, mark in (("最近写入", writes[:6], "file"), ("最近查询", queries, "search"),
+                                ("近 7 天高频命中", hits, "target")):
         if rows:
-            sections.append(f'<section><h3>{heading}</h3><ul role="list">{"".join(rows)}</ul></section>')
+            sections.append(f'<section data-mark="{mark}"><h3>{heading}</h3><ul role="list">{"".join(rows)}</ul></section>')
     if not sections:
         return '<p class="activity-empty">近 7 天暂无可显示的读写记录。</p>' if show_empty else ""
     return f'<div class="activity-cols">{"".join(sections)}</div>'
+
+
+def _today_cards(summary):
+    """Use only attributed counters. Unknown token totals are distinct from a measured zero."""
+    today = summary.get("usage_today") or {}
+    amount = today.get("tokens_total")
+    chips = []
+    for field, label in (("checkpoints_today", "阶段提醒"), ("nudges_today", "沉淀提醒")):
+        if summary.get(field):
+            chips.append(f'<span>{label} {summary[field]} 次</span>')
+    errors = sum(c.get("errors_today", 0) for c in summary.get("clients", []))
+    if errors:
+        chips.append(f'<span class="act-err">今日失败调用 {errors} 次</span>')
+    legacy = summary.get("legacy")
+    scope = "当前环境 · 全部记忆库" if legacy else "本机全部记忆库"
+    cards = (
+        ("今日查询", summary["reads_today"], "次", "search", 0),
+        ("今日写入", summary["writes_today"], "次", "file", 1),
+        ("空结果搜索", summary.get("empty_searches_today", 0), "次", "target", 3),
+        ("今日返回", amount if amount or today.get("by_tool") else None, "token 估算", "bolt", 2),
+    )
+    tiles = []
+    for name, count, unit, icon, color in cards:
+        number = "—" if count is None else f"{count:,}"
+        tiles.append(
+            f'<div class="day-total color-{color}"><dt><span class="panel-sign">{glyph(icon, 19)}</span>'
+            f'{name}</dt><dd>{number}<small>{unit}</small></dd></div>'
+        )
+    return (f'<div class="activity-origin"><span>{glyph("auto", 16)}{scope}</span>{"".join(chips)}'
+            '<span class="metric-note">只统计成功读写，待审提案不计入写入。</span></div>'
+            f'<dl class="day-totals">{"".join(tiles)}</dl>')
 
 
 def render_activity_panel(key, agent_home=None, root=None, token="", readonly=False, return_view="",
@@ -528,8 +561,8 @@ def render_activity_panel(key, agent_home=None, root=None, token="", readonly=Fa
             l0_href = escape(query(library=key, view="l0_review"))
             names = "、".join(escape(p.get("title") or p["name"]) for p in l0_proposals[:3])
             l0_banner = (
-                '<section class="activity-usage lint-urgent">'
-                '<div class="usage-head"><h3>L0 约束待确认</h3>'
+                '<section class="activity-usage lint-urgent" aria-label="约束审批提醒">'
+                '<div class="usage-head"><h2>L0 约束待确认</h2>'
                 f'<span class="usage-hint">{len(l0_proposals)} 条 AI 提议尚未生效 '
                 f'<a class="btn btn-primary btn-compact" href="{l0_href}">立即核对 Diff →</a></span></div>'
                 f'<p class="act-meta">待审条目：{names}</p></section>'
@@ -541,7 +574,7 @@ def render_activity_panel(key, agent_home=None, root=None, token="", readonly=Fa
         if summary.get(field):
             stats.append(f"{label} {summary[field]} 次")
     clients_section = (
-        '<section class="activity-usage"><div class="usage-head"><h3>客户端调用状态</h3>'
+        '<section class="activity-usage" id="activity-agents"><div class="usage-head"><h2>客户端调用状态</h2>'
         f'<a class="btn btn-ghost btn-compact" href="{escape(query(library=key, view="clients"))}">管理客户端 →</a></div>'
         f'<ul class="activity-clients" role="list">{"".join(client_rows) or "<li class=act-meta>尚无已接入客户端</li>"}</ul></section>'
     )
@@ -552,15 +585,20 @@ def render_activity_panel(key, agent_home=None, root=None, token="", readonly=Fa
       <section class="activity-panel" aria-label="AI 读写动态">
         <div class="recent-panel-title">
           {title}
-          <span class="recent-stats" title="按本机 MCP 和 CLI 的调用次数统计，包含失败的调用。下方列表仅显示当前可访问的记忆。">{escape(" · ".join(stats))}</span>
+          <span class="recent-stats" title="按本机 MCP 和 CLI 成功读写统计，待审提案不计入写入。下方列表仅显示当前可访问的记忆。">{escape(" · ".join(stats))}</span>
         </div>
+        {_today_cards(summary)}
         {top_alerts}
-        {recent_cols}
-        {trend_section}
-        {legacy_section}
-        {usage_section}
-        {tail_lint}
-        {clients_section}
+        <div class="activity-pages">
+          <div id="activity-overview">
+            {trend_section}
+            {recent_cols}
+            {legacy_section}
+          </div>
+          {usage_section}
+          {tail_lint}
+          {clients_section}
+        </div>
       </section>"""
 
 

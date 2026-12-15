@@ -166,7 +166,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 else ""
             )
             card_html = f"""
-            <li class="agent-item intent-row">
+            <li class="agent-item intent-row" data-agent="{escape(aid)}" data-state="{escape(state)}" data-pending="{pending_count}">
               <div class="agent-info">
                 <div class="agent-name-row">
                   {name}
@@ -481,7 +481,8 @@ def render_memory_import(token, library, client, selected, q, draft):
             continue
         href = escape(query(view="memory_import", client=client, topic=item["id"], q=q) + "#detail-title")
         label = escape(item["source_date"][:10] or "日期未知")
-        rows.append(f'<li><a href="{href}">{escape(item["title"])}</a> <small>{label}</small></li>')
+        current = CUR_ATTR if item["id"] == selected else ""
+        rows.append(f'<li><a href="{href}"{current}><span>{escape(item["title"])}</span> <small>{label}</small></a></li>')
     listing = f'<ul class="entry-list">{"".join(rows)}</ul>' if rows else '<p class="empty">没有找到待确认记忆。</p>'
     tabs = "".join(
         f'<a class="pill-tab" href="{escape(query(view="memory_import", client=aid))}"'
@@ -493,6 +494,7 @@ def render_memory_import(token, library, client, selected, q, draft):
     return f"""
       <section class="import-review">
         <nav class="sort-switch" aria-label="记忆来源">{tabs}</nav>
+        <div class="import-workspace">
         {automatic}
         <details {"open" if not automatic and not item else ""}>
           <summary>从文件或文本导入</summary>
@@ -507,6 +509,8 @@ def render_memory_import(token, library, client, selected, q, draft):
           </form>
         </details>
         {form}
+        </div>
+        <aside class="import-queue" aria-label="待确认列表">
         <h2>待确认 · {len(entries)} 条</h2>
         <form action="/" method="get">
           {hidden("view", "memory_import")}{hidden("client", client)}
@@ -514,5 +518,6 @@ def render_memory_import(token, library, client, selected, q, draft):
           <button class="btn btn-ghost btn-compact" type="submit">搜索</button>
         </form>
         {listing}
+        </aside>
       </section>
     """

@@ -3,12 +3,12 @@
 from html import escape
 from pathlib import Path
 
-from ui import assets, workbench
+from ui import assets, workbench, chrome
 import environment_scope
 from ui.clients import render_agent_panel
 from ui.constants import CUR_ATTR, SKILL_CATS
 from ui.editor import library_nav_html, skill_entry_link
-from ui.navigation import _desktop_sidebar_badges, desktop_navigation, desktop_results, web_navigation
+from ui.navigation import _desktop_sidebar_badges, desktop_navigation, web_navigation
 from ui.listing import search_box
 
 import unimem_engine as engine
@@ -96,17 +96,6 @@ def _skill_list(skills_matrix, params, skill_slug, sk_state):
     else:
         listing = '<p class="empty">当前记忆库还没有技能。</p>'
 
-    categories = [("", "全部", len(in_state))]
-    for ck, (label, _, _) in SKILL_CATS.items():
-        categories.append((ck, label, sum(sk["category"] == ck for sk in in_state)))
-    cat_tabs = []
-    for ck, label, count in categories:
-        href = query(**{**params, "cat": ck})
-        cat_tabs.append(
-            f'<a class="pill-tab" href="{escape(href)}"{CUR_ATTR if cat == ck else ""}>'
-            f'{escape(label)} <span class="pill-count">{count}</span></a>'
-        )
-
     enabled = sum(sk["enabled"] for sk in in_cat)
     states = [("all", "全部", len(in_cat)), ("enabled", "已启用", enabled),
               ("disabled", "已停用", len(in_cat) - enabled)]
@@ -117,33 +106,41 @@ def _skill_list(skills_matrix, params, skill_slug, sk_state):
             f'<a class="seg-link" href="{escape(href)}"{CUR_ATTR if sk_state == state else ""}>'
             f'{label} ({count})</a>'
         )
-    return listing, len(rows), cat_tabs, "".join(state_tabs), in_state
+    return listing, len(rows), "".join(state_tabs), in_state
 
 
-def render_skills_overview(skills_matrix, key, *, q="", sk_state="all"):
-    """Render web overview cards using the same filters as the category links."""
+def render_skills_overview(skills_matrix, key, *, q="", sk_state="all", cat="", desktop=False):
+    """One set of category tiles. Counts already reflect the search and state filters."""
     cards = []
-    for ck, (cname, badge_layer, _) in SKILL_CATS.items():
-        count = sum(sk["category"] == ck for sk in skills_matrix)
+    for ck, label, name in (("", "全部", "grid"), ("infra", "核心/基建", "collection"), ("general", "通用辅助", "skills")):
+        count = sum(not ck or sk["category"] == ck for sk in skills_matrix)
         href = query(library=key, tab="skills", q=q, cat=ck, sk_state="" if sk_state == "all" else sk_state)
+        current = CUR_ATTR if ck == cat else ""
+        counter = "pill-count" if desktop else "overview-num"
         cards.append(
-            f"""
-          <a class="overview-card" href="{escape(href)}">
-            <div class="overview-card-top">
-              <span class="layer-badge layer-{badge_layer}">{escape(cname)}</span>
-              <span class="overview-num">{count}</span>
-            </div>
-          </a>"""
+            f'<a class="overview-card" href="{escape(href)}"{current}>'
+            f'{chrome.glyph(name)}{escape(label)} <span class="{counter}">{count}</span></a>'
         )
     return f'<div class="overview-grid">{"".join(cards)}</div>'
 
 
-def _skill_badges(skill, specs):
+def _skill_badges(skill):
     label, layer, _ = SKILL_CATS.get(skill["category"], ("通用", "L2", ""))
-    chips = [f'<span class="layer-badge layer-{layer}">{escape(label)}</span>']
+    mode, status = ("on", "已启用") if skill.get("enabled") else ("off", "已停用")
+    return (f'<div class="detail-badges"><span class="layer-badge layer-{layer}">{escape(label)}</span>'
+            f'<span class="skill-state {mode}">{status}</span></div>')
+
+
+def _skill_connections(skill, specs, key):
+    if not specs:
+        return ""
+    chips = []
+    connected = 0
     for aid, spec in specs.items():
         name = escape(spec["name"])
         state = skill["agents"].get(aid, "absent")
+        if state in {"linked", "managed_copy"}:
+            connected += 1
         if state == "linked":
             text = f"✓ {name} 已挂载"
         elif state == "managed_copy":
@@ -158,8 +155,12 @@ def _skill_badges(skill, specs):
             text = f"○ {name} 未挂载"
         if not skill.get("enabled_by_client", {}).get(aid, True):
             text += " · 已停用"
-        chips.append(f'<span class="meta-chip">{text}</span>')
-    return f'<div class="detail-badges">{"".join(chips)}</div>'
+        tone = "success" if text.startswith("✓") else "warning" if text.startswith("!") else "absent"
+        chips.append(f'<li class="attachment-{tone}">{text}</li>')
+    href = escape(query(library=key, view="clients"))
+    return (f'<aside class="skill-connections"><h2>{chrome.glyph("clients")}客户端挂载'
+            f'<span>{connected} / {len(specs)}</span></h2><ul>{"".join(chips)}</ul>'
+            f'<a class="btn btn-secondary" href="{href}">管理客户端 {chrome.glyph("arrow", 14)}</a></aside>')
 
 
 def _skill_document(library, topics, params, slug, sub_doc, raw_mode):
@@ -215,9 +216,7 @@ def render_skills_tab(
     filtered = bool(q or cat or sk_state != "all")
     desktop = assets.DESKTOP
 
-    listing, count, cat_tabs, source_tabs, in_state = "", 0, [], "", []
-    if not desktop or not skill_slug:
-        listing, count, cat_tabs, source_tabs, in_state = _skill_list(skills_matrix, link_base, skill_slug, sk_state)
+    count = 0
 
     detail_badges = detail_submeta = detail_toolbar = reader = ""
     if key != "primary":
@@ -236,7 +235,7 @@ def render_skills_tab(
             error = error or ("找不到请求的技能 Markdown 文件。" if sk else "当前记忆库中找不到此技能。")
         else:
             heading = sk["name"] if not sub_doc else f"{sk['name']} · {Path(sub_doc).name}"
-            detail_badges = _skill_badges(sk, specs)
+            detail_badges = _skill_badges(sk)
             detail_submeta += f'<p class="detail-path"><code>skills/{escape(skill_slug)}/{escape(sub_doc or "SKILL.md")}</code></p>'
             raw_href = query(**link_base, skill=skill_slug, doc=sub_doc, raw="" if raw_mode else "1") + "#detail-title"
             detail_toolbar += (
@@ -245,19 +244,33 @@ def render_skills_tab(
             )
             if sk["description"] and not sub_doc:
                 reader = f'<div class="doc-summary-banner">{escape(sk["description"])}</div>'
-            reader += body
+            connections = _skill_connections(sk, specs, key)
+            reader = f'<div class="skill-document"><div class="skill-guide">{reader}{body}</div>{connections}</div>'
     else:
-        heading = "技能" if desktop else "Skills 统一技能中心"
+        heading = "技能中心"
+        listing, count, source_tabs, in_state = _skill_list(skills_matrix, link_base, skill_slug, sk_state)
         if not filtered and en_cnt < len(skills_matrix):
             detail_toolbar = _skill_toggle(token, link_base, "all", False)
-        if desktop:
-            reader = desktop_results(
-                listing, cat_tabs, source_tabs, label="技能", count=count, clear_href=home if filtered else ""
-            )
-        else:
-            reader = render_skills_overview(in_state, key, q=q, sk_state=sk_state)
+        reset = f'<a class="clear-skills" href="{escape(home)}">清除筛选</a>' if filtered else ""
+        overview = render_skills_overview(in_state, key, q=q, sk_state=sk_state, cat=cat, desktop=desktop)
+        search = search_box(link_base, q, "技能", desktop=desktop)
+        reader = f"""
+          <section class="skills-collection" aria-label="技能浏览">
+            <div class="skill-filter">{search}
+              <nav class="skill-states" aria-label="技能状态">{source_tabs}</nav>
+            </div>
+            <div class="skill-category">
+              <nav aria-label="技能类别">{overview}</nav>
+              <div class="result-count"><h2>技能 · {count}</h2>{reset}</div>
+            </div>
+            {listing}
+          </section>"""
 
-    detail_submeta += '<p class="detail-path">启用状态仅保存在本机。自定义技能不自动提交，请自行用 Git 管理源码和资源。</p>'
+    if key == "primary":
+        detail_submeta += '<p class="detail-path">启用状态仅保存在本机。自定义技能不自动提交，请自行用 Git 管理源码和资源。</p>'
+    if skill_slug:
+        back = escape(query(**link_base))
+        detail_toolbar = f'<a class="btn btn-secondary btn-compact skill-back" href="{back}">{chrome.glyph("return", 15)}技能列表</a>' + detail_toolbar
     feedback = ""
     if error:
         feedback = f'<p class="message error" id="feedback" role="alert" tabindex="-1">{escape(error)}</p>'
@@ -268,10 +281,6 @@ def render_skills_tab(
         f'<a class="mode-tab" href="{escape(query(library=key))}">记忆库</a>'
         f'<a class="mode-tab" href="{escape(query(**link_base))}"{CUR_ATTR}>技能</a>'
     )
-    search = search_box(link_base, q, "技能", desktop=desktop)
-    if desktop and not skill_slug:
-        reader = f'<section class="memory-browser">{search}{reader}</section>'
-    clear_search = f'<a class="btn btn-ghost btn-compact" href="{escape(home)}">清除筛选</a>' if filtered else ""
     navigation = desktop_navigation(
         key, "skills", back_href=query(**link_base) if skill_slug else "",
         back_label="技能", current_label=heading if skill_slug else "",
@@ -280,6 +289,9 @@ def render_skills_tab(
 
     return assets.load_template().substitute(
         **navigation,
+        app_bar=chrome.header(key, library, "skill" if skill_slug else "skills",
+                              parent_href=query(**link_base)),
+        mobile_nav=chrome.extras(key, "skills"),
         work_rail=workbench.rail(libraries, key, environment_scope.current_environment_id(), section="skills",
                                  desktop=desktop, token=token),
         web_dialog=workbench.WEB_DIALOG.substitute(),
@@ -295,13 +307,11 @@ def render_skills_tab(
         reading_back="",
         index_link=escape(query(library=key, view="index")),
         web_navigation=web_navigation(key),
-        list_controls=(search + f'<nav class="layer-pills" aria-label="技能类别">{"".join(cat_tabs)}</nav>'
-                       f'<nav class="segment-row-3" aria-label="技能状态">{source_tabs}</nav>'
-                       f'<div class="list-header">技能列表 · {count} 条 {clear_search}</div>'),
+        list_controls="",
         index_path=escape(str(library.index)),
         skills_path=escape(str(library.root / "skills")),
         folder=escape(str(library.folder)),
-        agent_panel="" if desktop else render_agent_panel(token, key, tab="skills", agent_home=agent_home, library=library),
+        agent_panel="",
         detail_badges=detail_badges,
         detail_submeta=detail_submeta,
         detail_toolbar=detail_toolbar,
@@ -312,7 +322,7 @@ def render_skills_tab(
         feedback=feedback,
         list_feedback="",
         unreadable="",
-        listing=listing,
+        listing="",
         count=count,
         q=escape(q),
     )

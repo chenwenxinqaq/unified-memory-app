@@ -90,6 +90,7 @@ from memory_entries import (  # noqa: E402
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
+from ui.chrome import BRAND, glyph  # noqa: E402
 from ui.clients import can_batch_connect  # noqa: E402
 from ui.review_actions import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
@@ -99,7 +100,6 @@ from views import (  # noqa: E402
     CUR_ATTR,
     IMPORT_INSTRUCTIONS,
     LAYER_SHORT,
-    NAV_ICONS,
     SKILL_CATS,
     VERSION_REASONS,
     _LINT_CHECK_LABELS,
@@ -534,6 +534,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/style.css":
             self.respond(HTTPStatus.OK, load_style(), "text/css; charset=utf-8")
             return
+        if url.path == "/appearance.js":
+            self.respond(HTTPStatus.OK, (APP / "js" / "appearance.js").read_bytes(),
+                         "application/javascript; charset=utf-8")
+            return
         if url.path == "/app.js":
             self.respond(HTTPStatus.OK, load_script(), "application/javascript; charset=utf-8")
             return
@@ -764,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             result = agent_quota.refresh_agy(home=getattr(self.server, "agent_home", None),
                                              manual=fields.get("manual") == "1")
             self.respond_json(HTTPStatus.OK, {"refresh": result,
-                                             "state": self._quota_service().status_payload(scan=False)})
+                                             "state": self._quota_service().status_payload(chart_period=True, scan=False)})
             return
         if self.path == "/api/quotas/refresh":
             self.handle_quota_refresh(fields)
@@ -902,12 +906,20 @@ class Handler(BaseHTTPRequestHandler):
                 if self.wants_editor_reply():
                     self.respond_json(HTTPStatus.OK, {"preview_html": html, "preview_digest": digest})
                 else:
-                    self.respond(HTTPStatus.OK, (
-                        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
-                        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                        '<title>修订预览 · UniMem</title><link rel="stylesheet" href="/style.css">'
-                        '<body><main class="l0-review-panel"><a href="/?view=l0_review">返回待审批</a>'
-                        + html + '</main></body></html>'))
+                    back_url = escape(query(library=key, view="l0_review"))
+                    self.respond(HTTPStatus.OK, f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>修订预览 · Unified Memory</title><script src="/appearance.js"></script>
+  <link rel="stylesheet" href="/style.css"></head>
+<body class="standalone-task">
+  <main class="l0-review-panel revision-page">
+    <header class="task-heading"><div>{BRAND}<h1>修订预览</h1></div>
+      <a class="btn btn-secondary" href="{back_url}">返回待审批</a></header>
+    <p class="task-caption">本次修订尚未生效。请先核对下方差异，再决定是否批准。</p>
+    {html}
+  </main>
+</body></html>""")
                 return
             if fields["op"] == "approve":
                 notice = "l0_approved"
@@ -979,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
     def handle_quota_refresh(self, fields):
         svc = self._quota_service()
         result = svc.trigger_refresh(manual=fields.get("auto", "") != "1")
-        state = svc.status_payload(scan=False)
+        state = svc.status_payload(chart_period=True, scan=False)
         if self._wants_json():
             self.respond_json(HTTPStatus.OK, {"ok": True, "refresh": result, "state": state})
             return
@@ -1026,7 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
             providers=providers,
             home=agent_home,
         )
-        state = svc.status_payload(scan=bool(cfg["enabled"]))
+        state = svc.status_payload(chart_period=True, scan=bool(cfg["enabled"]))
         if self._wants_json():
             self.respond_json(HTTPStatus.OK, {"ok": True, "config": cfg, "state": state})
             return
@@ -1037,7 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
         agent_home = getattr(self.server, "agent_home", None)
         cleared = agent_quota.clear_cache(home=agent_home)
         if self._wants_json():
-            self.respond_json(HTTPStatus.OK, {"ok": True, "cleared": cleared, "state": self._quota_service().status_payload(scan=False)})
+            self.respond_json(HTTPStatus.OK, {"ok": True, "cleared": cleared, "state": self._quota_service().status_payload(chart_period=True, scan=False)})
             return
         key = fields.get("library", "primary")
         self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_cleared") + "#feedback")
@@ -1254,6 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="refresh" content="2;url={progress_url}">
+  <script src="/appearance.js"></script>
   <link rel="stylesheet" href="/style.css">
   <title>{title} · Unified Memory</title>
 </head>
@@ -1261,14 +1274,16 @@ class Handler(BaseHTTPRequestHandler):
   <main class="sync-progress">
     <section class="sync-progress-card" aria-labelledby="sync-progress-title">
       <header class="sync-progress-header">
-        <span class="reicon sync-progress-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{NAV_ICONS['sync']}</svg></span>
+        <span class="sync-progress-icon">{glyph('sync', 23)}</span>
         <div>
           <h1 id="sync-progress-title">{title}</h1>
+          <p class="task-caption">正在连接远端仓库，本页会自动刷新。</p>
         </div>
       </header>
       <div class="sync-progress-track" role="progressbar" aria-labelledby="sync-progress-title"></div>
       <aside class="sync-progress-help" aria-labelledby="sync-auth-title">
-        <h2 id="sync-auth-title">GitHub 授权</h2>
+        <h2 id="sync-auth-title">{glyph('shield', 18)} GitHub 授权</h2>
+        <p>如果浏览器打开了授权页，请在该页面完成确认。返回工作台后可以继续查看同步状态。</p>
       </aside>
       <div class="sync-progress-actions">
         <a class="btn btn-ghost" href="{progress_url}">查看最新状态</a>
@@ -2040,15 +2055,19 @@ def main():
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port 必须在 0 到 65535 之间。")
     launch_dir = Path.cwd()
+    # A local UI preview runs alongside the installed app. User-initiated form
+    # submissions still use the selected library, including its normal policies.
+    preview = os.environ.get("UNIFIED_MEMORY_UI_PREVIEW") == "1"
     also_root = args.also_root.resolve() if args.also_root else None
     if args.desktop:
         DESKTOP = True
         PAGE_TEMPLATE = Template((APP / "desktop.html").read_text(encoding="utf-8"))
         configure_ui(desktop=True, template=PAGE_TEMPLATE)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(data_root(args.memory_root))
-        import memoryctl
-        memoryctl.initialize_library()
-        memoryctl.ensure_stable_shims()  # keep client launchers pointing at this app's runtime
+        if not preview:
+            import memoryctl
+            memoryctl.initialize_library()
+            memoryctl.ensure_stable_shims()  # keep client launchers pointing at this app's runtime
     try:
         primary = data_root(args.memory_root).resolve(strict=True)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(primary)
@@ -2063,9 +2082,10 @@ def main():
             async_scheduler=async_scheduler,
             mount_states=mount_states,
         )
-        for lib in libraries.values():
-            if lib.mode == "rw" and (lib.sync_config or {}).get("auto_push"):
-                async_scheduler.recover_stale(lib.root, sync_config=lib.sync_config, mode=lib.mode)
+        if not preview:
+            for lib in libraries.values():
+                if lib.mode == "rw" and (lib.sync_config or {}).get("auto_push"):
+                    async_scheduler.recover_stale(lib.root, sync_config=lib.sync_config, mode=lib.mode)
         try:
             server = ManagerServer(("127.0.0.1", 8765 if args.port is None else args.port), Handler)
         except OSError as exc:
