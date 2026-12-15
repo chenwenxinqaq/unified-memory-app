@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 import tempfile
 
@@ -141,6 +142,46 @@ def compare(results, baseline):
     return regressions, gains
 
 
+def compare_both(results, baseline, previous=None):
+    """Protect both a fixed floor and any progress since it was frozen."""
+    failures, gains = compare(results, baseline)
+    if previous is None:
+        return failures, gains
+    # Older releases may only support the curated-memory lane. Omitted
+    # lanes still run under the frozen baseline for the candidate.
+    subset = {k: v for k, v in results.items() if k not in LANES or k in previous["cases"]}
+    extra, better = compare(subset, previous)
+    for current, additions in ((failures, extra), (gains, better)):
+        known = {serialize(row) for row in current}
+        current.extend({**row, "reason": "相对上版 · " + row["reason"]} for row in additions
+                       if serialize(row) not in known)
+    return failures, gains
+
+
+def previous_snapshot(source, lanes, baseline):
+    """Load the other implementation in a fresh process with the same harness and fixtures."""
+    if not (source / "mcp/server.py").is_file() or not (source / "VERSION").is_file():
+        raise ValueError("--against must point to a trusted Unified Memory source tree")
+    supported = list(lanes)
+    if "sessions" in supported and not (source / "scripts/session_recall.py").is_file():
+        supported.remove("sessions")
+    if not supported:
+        raise ValueError("The comparison source predates session tools. Run --suite all or memory.")
+    with tempfile.TemporaryDirectory(prefix="unimem-reference-") as tmp:
+        command = [sys.executable, "-B", str(Path(__file__).resolve()), "--source", str(source),
+                   "--suite", supported[0] if len(supported) == 1 else "all",
+                   "--baseline", str(baseline), "--output", tmp]
+        # A baseline failure on the *previous* version should not prevent testing a fix.
+        result = subprocess.run(command, stdout=subprocess.DEVNULL, timeout=600)
+        path = Path(tmp) / "candidate.json"
+        if result.returncode not in (0, 1) or not path.is_file() or not (Path(tmp) / "index.html").is_file():
+            raise RuntimeError("Previous-source measurement failed. No comparison was accepted.")
+        prior = json.loads(path.read_bytes())
+        if set(prior.get("cases", {})) != set(supported) or not all(prior["cases"].values()):
+            raise RuntimeError("Incomplete comparison data")
+        return prior
+
+
 def summary(results):
     stats = {}
     if "memory" in results:
@@ -243,6 +284,7 @@ def run(source, lanes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=HERE.parent, help="Trusted source tree to execute.")
+    parser.add_argument("--against", type=Path, help="Also guard gains over a previous trusted source tree.")
     parser.add_argument("--suite", choices=("all", *LANES), default="all")
     parser.add_argument("--baseline", type=Path, default=BASELINE, help="Read-only reference snapshot.")
     parser.add_argument("--output", type=Path, default=HERE.parent / "dist" / "quality")
@@ -252,12 +294,23 @@ def main():
            for f in ("results.json", "candidate.json", "REPORT.md", "index.html")):
         parser.error("Output must not replace a baseline.")
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
-    results = run(args.source.resolve(), LANES if args.suite == "all" else (args.suite,))
-    results["baseline"] = baseline["version"]
-    results["summary"] = summary(results)
-    results["regressions"], results["gains"] = compare(results, baseline)
-    report = markdown(results)
+    lanes = LANES if args.suite == "all" else (args.suite,)
     output.mkdir(parents=True, exist_ok=True)
+    # A failed invocation must never leave an earlier success displayed as the current result.
+    (output / "REPORT.md").write_text("# 评测尚未完成，不能判定通过。\n", encoding="utf-8")
+    (output / "index.html").write_text('<meta charset="utf-8"><h1>评测尚未完成，不能判定通过。</h1>', encoding="utf-8")
+    for filename in ("candidate.json", "results.json"):
+        write_json(output / filename, {"status": "incomplete"})
+    previous = previous_snapshot(args.against.resolve(), lanes, args.baseline.resolve()) if args.against else None
+    results = run(args.source.resolve(), lanes)
+    results["baseline"] = baseline["version"]
+    if previous:
+        count = sum(map(len, previous["cases"].values()))
+        results["previous"] = previous
+        results["baseline"] += f" · 上版 {previous['version']}（{count} 题）"
+    results["summary"] = summary(results)
+    results["regressions"], results["gains"] = compare_both(results, baseline, previous)
+    report = markdown(results)
     write_json(output / "results.json", results)
     write_snapshot(output / "candidate.json", snapshot(results))
     (output / "REPORT.md").write_text(report, encoding="utf-8")

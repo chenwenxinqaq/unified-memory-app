@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parents[1] / "benchmarks"
 sys.path.insert(0, str(HERE))
@@ -69,6 +70,42 @@ class QualityGates(unittest.TestCase):
             out = Path(tmp) / "snapshot.json"
             quality.write_snapshot(out, self.baseline)
             self.assertEqual(json.loads(out.read_bytes()), baseline)
+
+    def test_preserves_gains_since_freeze_and_keeps_the_floor(self):
+        previous = copy.deepcopy(self.baseline)
+        previous["cases"]["memory"]["miss"] = [1, 1, 0]
+        failures, _ = quality.compare_both(self.data, self.baseline, previous)
+        self.assertEqual([x["id"] for x in failures], ["miss"])
+        self.assertIn("上版", failures[0]["reason"])
+        # A defect shared with the previous commit still violates the frozen reference.
+        self.data["memory"][0].update(rank=0, top=[])
+        prior_defect = quality.snapshot(self.data)
+        failures, _ = quality.compare_both(self.data, self.baseline, prior_defect)
+        self.assertEqual([x["id"] for x in failures], ["hit"])
+        self.assertEqual(quality.compare_both(self.data, self.baseline, self.baseline), self.check())
+
+    def test_pre_session_source_still_checks_current_session_safety(self):
+        old = copy.deepcopy(self.baseline)
+        del old["cases"]["sessions"]
+        old.pop("token_p95")
+        self.assertEqual(quality.compare_both(self.data, self.baseline, old), ([], []))
+        self.data["isolation"]["no_replay"] = False
+        failures, _ = quality.compare_both(self.data, self.baseline, old)
+        self.assertEqual([x["id"] for x in failures], ["safety/no_replay"])
+
+    def test_interrupted_run_cannot_leave_a_stale_passing_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name in ("REPORT.md", "index.html", "candidate.json", "results.json"):
+                (out / name).write_text("previous success")
+            with patch.object(sys, "argv", ["quality.py", "--output", tmp]), \
+                    patch.object(quality, "run", side_effect=RuntimeError("interrupted")), \
+                    self.assertRaisesRegex(RuntimeError, "interrupted"):
+                quality.main()
+            for name in ("REPORT.md", "index.html"):
+                self.assertIn("尚未完成", (out / name).read_text())
+            for name in ("candidate.json", "results.json"):
+                self.assertEqual(json.loads((out / name).read_bytes()), {"status": "incomplete"})
 
     def test_real_baseline_is_complete_and_the_original_fixtures_are_pinned(self):
         baseline = json.loads(quality.BASELINE.read_bytes())

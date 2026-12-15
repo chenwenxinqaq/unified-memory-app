@@ -14,7 +14,7 @@ python3 -B benchmarks/run.py
 python3 -B benchmarks/quality.py
 ```
 
-一次运行在临时 HOME 里重建 4 组记忆库和 4 个客户端的合成对话。不会读取个人库、真实会话或网络。默认以 `benchmarks/quality_v1.json` 为只读基线，新出现的退化令进程返回 1。现有 GitHub Actions 的 Linux / Python 3.13 步骤也会执行这条命令，并将摘要写进检查结果。可以在不安装应用的情况下直接评测源码。
+一次运行在临时 HOME 里重建 4 组记忆库和 4 个客户端的合成对话。不会读取个人库、真实会话或网络。默认以 `benchmarks/quality_v1.json` 为只读基线，新出现的退化令进程返回 1。GitHub Actions 的 Linux / Python 3.13 步骤同时用 `--against` 测量第一父提交，并将摘要写进检查结果。可以在不安装应用的情况下直接评测源码。
 
 打开 `dist/quality/index.html`，可按退化、缺证据、无答案有候选筛选，然后逐题切换检索策略。`REPORT.md` 适合代码审查，`results.json` 记录每道题的预期、实际名次、返回片段或候选路径、耗时与失败原因。`candidate.json` 是本次测量的独立快照，生成它不会认可新的退化。
 
@@ -33,6 +33,18 @@ python3 -B benchmarks/quality.py
 - 按题号查看 `results.json`，用 `--suite memory` 或 `--suite sessions` 快速复跑一类。需要验证另一份可信源码时加 `--source /absolute/path`，老版本只运行它支持的类别。使用 `--baseline path/to/candidate.json` 可与上次同口径测量比较，`--output` 能指定独立输出目录。默认基线是固定质量下限，值得长期保留的改善应单独审查后更新基线。
 - 冻结题库文件和展开后的问题都有 SHA-256 校验。评测脚本不改基线。新增场景或改变指标时，先在同一批输入上对照上一稳定版和候选版，保留旧结果并单独评审差异。升级基线应附逐题原因，在独立提交中完成。不可把失败报告直接覆盖到基线上。
 - 快照中 `memory` 每行依次保存名次（0 表示未找到）、候选数、弱提示标志。`sessions` 依次保存只查记忆、只查原话、组合路径的结果，每项包含证据是否齐全、是否返回候选、实际找到的目标事实序号。初始会话基线来自本功能的第一版合成评测，旧版 v0.1.44 没有会话工具。
+
+## 同时保留上一版新达成的改善
+
+```sh
+prior=$(mktemp -d)
+git archive origin/main | tar -x -C "$prior"
+python3 -B benchmarks/quality.py --against "$prior"
+```
+
+在开发分支上用同一批题重测上版源码与当前实现。`--against` 只传入可信的源码目录，程序会在另一个进程中执行它。推荐用上述命令对比本地跟踪的主分支，或者在未提交时将 `origin/main` 换成 `HEAD`。初版之前的源码没有会话工具，只对比已有的记忆检索题，当前版本仍执行全部用例。对照数据在 `results.json` 的 `previous` 中。
+
+CI 在 PR 上使用待合并提交的第一父提交，即未合入修改的目标分支。在 main 上使用当前提交的第一父提交。低于固定基线或上版任一项都会失败。对照版本自身有已知退化，完整测得的逐题结果仍可用于验证修复。缺少上版测量结果、运行中断或旧报告残留均不能视为通过。
 
 ## 大会话与扫描上限
 

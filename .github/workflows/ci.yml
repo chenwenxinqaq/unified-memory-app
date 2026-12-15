@@ -30,6 +30,8 @@ jobs:
             python: "3.13"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -42,7 +44,10 @@ jobs:
       - name: Check retrieval, transcript evidence and privacy against frozen cases
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
         run: |
-          python -B benchmarks/quality.py
+          # For a pull_request checkout, the first parent is the unmodified base.
+          prior=$(mktemp -d)
+          git archive HEAD^1 | tar -x -C "$prior"
+          python -B benchmarks/quality.py --against "$prior"
       - name: Show the quality report even on regression
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.13' && hashFiles('dist/quality/REPORT.md') != ''
         run: cat dist/quality/REPORT.md >> "$GITHUB_STEP_SUMMARY"
