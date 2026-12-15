@@ -31,7 +31,7 @@ _MAX_BATCH_SECONDS = 4.0
 _WORD = re.compile(r"[a-z0-9_]+")
 _ALNUM = re.compile(r"[\W_]+", re.UNICODE)
 _SCHEMA = """
-CREATE TABLE logs(fid BLOB PRIMARY KEY, source TEXT, stamp BLOB, project BLOB, warnings TEXT, seal BLOB) WITHOUT ROWID;
+CREATE TABLE logs(fid BLOB PRIMARY KEY, source TEXT, stamp BLOB, project BLOB, warnings TEXT, seal BLOB, checkpoint BLOB) WITHOUT ROWID;
 CREATE TABLE turns(id INTEGER PRIMARY KEY, fid BLOB NOT NULL, line INTEGER, anchor BLOB,
                   role TEXT, stamp TEXT, size INTEGER, pos INTEGER, tokens BLOB, UNIQUE(fid,line));
 CREATE VIRTUAL TABLE terms USING fts5(words, content='', detail=none, columnsize=0, tokenize='ascii');
@@ -203,17 +203,19 @@ def _stamp(item):
     return blake2b(repr(fields).encode(), digest_size=16).digest()
 
 
-def _seal(grant, fid, stamp, project):
+def _seal(grant, fid, stamp, project, checkpoint):
     # Offsets may only be used against the exact file revision whose full
     # project metadata was validated during indexing.
-    return blake2b(fid + stamp + (project or b""), key=bytes.fromhex(grant.key),
+    return blake2b(fid + stamp + (project or b"") + checkpoint, key=bytes.fromhex(grant.key),
                    digest_size=16, person=b"bound").digest()
 
 
-def _replace(db, grant, item, fid, stamp, project, rows, warnings, check_time, positions):
+def _replace(db, scan, item, fid, stamp, rows):
+    grant, project, positions = scan.grant, scan.project, scan.positions
+    check_time = scan._check_time
     from session_recall import _anchor
     key = bytes.fromhex(grant.key)
-    old = {line: (digest, pos) for line, digest, pos in db.execute(
+    old = {} if scan.extended else {line: (digest, pos) for line, digest, pos in db.execute(
         "SELECT line,anchor,pos FROM turns WHERE fid=?", (fid,))}
     keep, inserts = set(), []
     for msg in rows:
@@ -226,9 +228,11 @@ def _replace(db, grant, item, fid, stamp, project, rows, warnings, check_time, p
             inserts.append((fid, msg.line, anchor, msg.role, msg.timestamp, len(msg.text), positions[msg.line], tokens))
     if len(old) != len(keep):
         _delete(db, fid, keep)
-    project_id = project_key(grant, project) if rows else None
-    db.execute("INSERT OR REPLACE INTO logs VALUES(?,?,?,?,?,?)",
-               (fid, item.source, stamp, project_id, ",".join(sorted(warnings)), _seal(grant, fid, stamp, project_id)))
+    project_id = project_key(grant, project) if rows or scan.extended else None
+    checkpoint = scan.checkpoint if project_id and not scan.warnings else b""
+    db.execute("INSERT OR REPLACE INTO logs VALUES(?,?,?,?,?,?,?)",
+               (fid, item.source, stamp, project_id, ",".join(sorted(scan.warnings)),
+                _seal(grant, fid, stamp, project_id, checkpoint), checkpoint))
     for data in inserts:
         check_time()
         cursor = db.execute("INSERT INTO turns(fid,line,anchor,role,stamp,size,pos,tokens) VALUES(?,?,?,?,?,?,?,?)", data)
@@ -243,13 +247,15 @@ def _refresh(db, scan, sources, *, explicit=False):
     else:
         scan.deadline = min(scan.deadline, time.monotonic() + _MAX_BATCH_SECONDS)
     files = {_identity(grant, f): f for f in scan.files(sources)}
-    cached = {fid: (stamp, project, warning, seal) for fid, source, stamp, project, warning, seal
-              in db.execute("SELECT fid,source,stamp,project,warnings,seal FROM logs") if source in sources}
+    cached = {fid: (stamp, project, warning, checkpoint, seal)
+              for fid, source, stamp, project, warning, seal, checkpoint
+              in db.execute("SELECT fid,source,stamp,project,warnings,seal,checkpoint FROM logs")
+              if source in sources}
     # An incomplete directory walk is not evidence of deletion.
     if not scan.warnings:
         for fid in cached.keys() - files.keys():
             _delete(db, fid)
-    active, changed = {}, []
+    active, changed, resume = {}, [], {}
     checked = skipped = updated = 0
     for fid, item in files.items():
         stamp = _stamp(item)
@@ -258,8 +264,14 @@ def _refresh(db, scan, sources, *, explicit=False):
             skipped += 1
             if fid in cached:
                 _delete(db, fid)
-        elif (fid not in cached or cached[fid][0] != stamp
-              or not hmac.compare_digest(cached[fid][3], _seal(grant, fid, stamp, cached[fid][1]))):
+        elif fid not in cached:
+            changed.append((fid, item, stamp))
+        elif not hmac.compare_digest(cached[fid][4],
+                                     _seal(grant, fid, cached[fid][0], cached[fid][1], cached[fid][3])):
+            _delete(db, fid)
+            changed.append((fid, item, stamp))
+        elif cached[fid][0] != stamp:
+            resume[fid] = cached[fid][3]
             changed.append((fid, item, stamp))
         else:
             checked += 1
@@ -279,6 +291,7 @@ def _refresh(db, scan, sources, *, explicit=False):
                 skipped += 1
             continue
         scan.warnings = set()
+        scan.resume = resume.get(fid, b"")
         rows = scan.messages(item)
         warnings.update(scan.warnings)
         if "budget" in scan.warnings and (scan.remaining <= 0 or time.monotonic() >= scan.deadline):
@@ -297,7 +310,7 @@ def _refresh(db, scan, sources, *, explicit=False):
             continue
         db.execute("SAVEPOINT log")
         try:
-            _replace(db, grant, item, fid, stamp, scan.project, rows, scan.warnings, scan._check_time, scan.positions)
+            _replace(db, scan, item, fid, stamp, rows)
         except SkipFile:
             db.execute("ROLLBACK TO log")
             break
@@ -305,7 +318,7 @@ def _refresh(db, scan, sources, *, explicit=False):
             db.execute("RELEASE log")
         updated += 1
         checked += 1
-        if rows:
+        if rows or scan.extended:
             active[fid] = (item, project_key(grant, scan.project))
     scan.warnings = warnings
     pending = len(files) - checked - skipped

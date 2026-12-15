@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fnmatch
+from hashlib import sha256
+import struct
 import io
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -25,6 +28,7 @@ MAX_BYTES = 160 * MIB
 MAX_LINE = 4 * MIB
 MAX_DECODED = 24 * MIB
 MAX_SECONDS = 6
+_CHECKPOINT = struct.Struct(">QI32s")  # complete bytes, last physical line, SHA-256
 PATTERNS = {
     "codex": (".codex/sessions/*/*/*/rollout-*.jsonl",),
     "claude": (".claude/projects/*/*.jsonl",),
@@ -224,6 +228,8 @@ class Scan:
         self.last_item = None
         self.positions = None  # populated only while indexing an entire file
         self.slices = None     # verified lookup hints for a stable, previously checked file
+        self.resume = self.checkpoint = b""
+        self.extended = False
         self.warnings = set()
         self.remaining = MAX_BYTES
         self.deadline = time.monotonic() + MAX_SECONDS
@@ -277,8 +283,8 @@ class Scan:
         if time.monotonic() >= self.deadline:
             raise SkipFile("budget")
 
-    def _lines(self, stream):
-        for number in range(1, 50001):
+    def _lines(self, stream, start=1):
+        for number in range(start, 50001):
             self._check_time()
             if self.remaining <= 0:
                 raise SkipFile("budget")
@@ -292,6 +298,45 @@ class Scan:
                 self.positions[number] = stream.tell() - len(raw)
             yield number, raw
         raise SkipFile("budget")
+
+    def _indexed_codex(self, stream, item):
+        """Append fast path. Verify the entire old prefix, never only size or mtime.
+
+        Each new line still goes through the normal parser, including cwd checks.
+        Early termination (e.g. a conflicting turn_context) invalidates the prefix.
+        """
+        digest = sha256()
+        number = 0
+        complete = False
+        if self.resume and len(self.resume) == _CHECKPOINT.size:
+            end, previous, expected = _CHECKPOINT.unpack(self.resume)
+            if 0 < end < item.info.st_size and end < self.remaining and previous < 50000:
+                header = stream.readline(min(end, MAX_LINE))
+                digest.update(header)
+                todo = end - len(header)
+                while todo:
+                    self._check_time()
+                    chunk = stream.read(min(MIB, todo))
+                    if not chunk:
+                        raise SkipFile("unavailable")
+                    digest.update(chunk)
+                    todo -= len(chunk)
+                self.remaining -= end
+                if (digest.digest() == expected and header.endswith(b"\n") and header.strip()
+                        and json.loads(header).get("type") == "session_meta"):
+                    number = previous
+                    yield 1, header
+                else:
+                    digest = sha256()
+                    stream.seek(0)
+        resumed = bool(number)
+        for number, raw in self._lines(stream, number+1):
+            digest.update(raw)
+            complete = raw.endswith(b"\n")
+            yield number, raw
+        self.extended = resumed
+        if complete and number and item.info.st_size >= 256 * 1024:
+            self.checkpoint = _CHECKPOINT.pack(item.info.st_size, number, digest.digest())
 
     def _selected_lines(self, stream, item):
         # The native header identifies the workspace. For Claude it is on
@@ -315,6 +360,8 @@ class Scan:
     def _read(self, item):
         self.project = ""
         self.last_item = None
+        self.checkpoint = b""
+        self.extended = False
         if self.positions is not None:
             self.positions.clear()
         wide = self.grant.project == ALL
@@ -347,7 +394,12 @@ class Scan:
                 raw = f.read(item.info.st_size)
                 self.remaining -= len(raw)
                 stream = _unpack(raw, self.deadline)
-            lines = self._selected_lines(stream, item) if self.slices else self._lines(stream)
+            if self.slices:
+                lines = self._selected_lines(stream, item)
+            elif self.positions is not None and item.source == "codex":
+                lines = self._indexed_codex(stream, item)
+            else:
+                lines = self._lines(stream)
             rows = formats.parse(item.source, lines, bind if wide else self.grant.project,
                                  self.warnings.add, check_time=self._check_time, **self.selection)
             if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):

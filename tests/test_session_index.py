@@ -318,6 +318,52 @@ class CrossProjectTests(unittest.TestCase):
             os.environ["UNIFIED_MEMORY_ZSTD_NODE"] = "/trusted/explicit"
             self.assertEqual(sources._codec_runtime(), "/trusted/explicit")
 
+    def test_verified_append_reuses_existing_postings_but_detects_prefix_edits(self):
+        self.enable(excluded=(str(self.b),))
+        path = self.seed(self.a, "big", ("user", "雪山 冬季"))
+        raw = {"type": "response_item", "payload": {"type": "function_call_output", "output": "X" * 300000}}
+
+        def append(row):
+            with path.open("a") as fp:
+                fp.write(json.dumps(row) + "\n")
+
+        append(raw)
+        self.assertTrue(self.search()["hits"])
+        # A machine event alone must not lose the previous hits.
+        append({"type": "event_msg", "payload": {"type": "heartbeat"}})
+        with patch.object(index, "_tokens", wraps=index._tokens) as tokens:
+            data = index.refresh(self.home)
+        self.assertEqual(tokens.call_count, 0)
+        self.assertEqual(data["coverage"]["updated"], 1)
+        self.assertTrue(self.search()["hits"])
+        append(fixtures.codex("assistant", "新的海岛安排", fixtures.stamp("2026-06-20")))
+        with patch.object(index, "_tokens", wraps=index._tokens) as tokens:
+            index.refresh(self.home)
+        self.assertEqual(tokens.call_count, 1)
+        self.assertTrue(self.search("海岛")["hits"])
+        self.assertTrue(self.search()["hits"])
+        # It grew, but the old prefix is different. Reparse from the start.
+        path.write_text(path.read_text().replace("雪山", "晨雾"))
+        append(fixtures.codex("user", "再读一遍", fixtures.stamp("2026-06-21")))
+        self.assertFalse(self.search()["hits"])
+        self.assertTrue(self.search("晨雾")["hits"])
+        append({"type": "turn_context", "payload": {"cwd": str(self.b)}})
+        self.assertFalse(self.search("晨雾")["hits"])
+        self.assertFalse(self.search("海岛")["hits"])
+
+    def test_incomplete_tail_can_never_preserve_old_evidence_after_conflict(self):
+        self.enable()
+        path = self.seed(self.a, "big", ("user", "雪山 试验"))
+        with path.open("a") as f:
+            f.write(json.dumps({"type": "event_msg", "padding": "X" * 300000}) + "\n")
+        self.assertTrue(self.search()["hits"])
+        with path.open("a") as f:
+            f.write('{"type":"turn_context","payload":')
+        self.assertFalse(self.search()["hits"])
+        with path.open("a") as f:
+            f.write(json.dumps({"cwd": str(self.b)}) + "}\n")
+        self.assertFalse(self.search()["hits"])
+
     def test_two_cold_readers_do_not_build_twice(self):
         self.enable()
         self.seed(self.a, "one")
