@@ -93,7 +93,6 @@
       }
       rail.dispatchEvent(new Event('railshown'));
       one('.rail-close',rail).focus({preventScroll:true});
-      one('.wb-rail-scroll a[aria-current]',rail)?.scrollIntoView({block:'nearest'});
     } else {
       rail.removeAttribute('role');rail.removeAttribute('aria-modal');
       for(const el of backgrounds) el.inert=false;
@@ -146,7 +145,24 @@
     mark.className='nav-indicator';
     mark.setAttribute('aria-hidden','true');
     railActive.append(mark);
-    requestAnimationFrame(()=>railActive.scrollIntoView({block:'nearest'}));
+    // Compact mode changes both section headings and the footer height. Keep
+    // the selected link inside the scrollable part without moving the page.
+    const scroller=railActive.closest('.wb-rail-scroll');
+    function revealCurrent() {
+      // Labels briefly wrap mid-transition. Measure at the final width only.
+      if (!scroller.clientHeight || rail.getAnimations().some(a=>a.transitionProperty==='width')) return;
+      const bounds=scroller.getBoundingClientRect();
+      const link=railActive.getBoundingClientRect();
+      if (link.bottom>bounds.bottom) scroller.scrollTop+=Math.ceil(link.bottom-bounds.bottom);
+      else if (link.top<bounds.top) scroller.scrollTop-=Math.ceil(bounds.top-link.top);
+    }
+    rail.addEventListener('railshown',revealCurrent);
+    rail.addEventListener('transitionend',event=>{
+      if (event.target===rail && event.propertyName==='width') revealCurrent();
+    });
+    const layout=new ResizeObserver(revealCurrent);
+    layout.observe(scroller);
+    for (const group of all('nav',scroller)) layout.observe(group);
   }
   // Keep an orientation cue when the page title scrolls under the sticky bar.
   const crumbs = one('.app-bar .trail');

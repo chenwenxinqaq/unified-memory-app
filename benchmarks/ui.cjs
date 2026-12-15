@@ -744,6 +744,37 @@ class Scenario {
         tests[view + "_selected"] = await active.count() === 1 &&
           new URL(await active.getAttribute("href"), this.base).searchParams.get("view") ===
             (view === "upkeep" ? "activity" : view);
+        if (view === "quotas" && this.size.type === "desktop" && this.size.width === 730) {
+          // An active item can be in the viewport but clipped by the fixed footer.
+          // Check both the actual scroll area and its hit target after a toggle.
+          const fullyVisible = () => active.evaluate(async link => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const rail = link.closest(".wb-rail");
+            await Promise.all(rail.getAnimations().map(a => a.finished.catch(() => {})));
+            const area = link.closest(".wb-rail-scroll").getBoundingClientRect();
+            const r = link.getBoundingClientRect();
+            return r.top >= area.top - 1 && r.bottom <= area.bottom + 1 &&
+              link.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+          });
+          try {
+            await page.setViewportSize({width: 750, height: 555});
+            tests.quota_nav_short = await fullyVisible();
+            const start = await active.evaluate(el => el.closest(".wb-rail-scroll").scrollTop);
+            await page.emulateMedia({reducedMotion:"no-preference"});
+            for (const mode of ["small", "full"]) {
+              await page.locator(".nav-trigger").click();
+              tests["quota_nav_" + mode] = await page.locator("html").getAttribute("data-rail") === mode &&
+                await fullyVisible();
+            }
+            const end = await active.evaluate(el => el.closest(".wb-rail-scroll").scrollTop);
+            tests.quota_nav_stable = end <= start + 10;
+            await page.setViewportSize({width: 730, height: 502});
+            tests.quota_nav_resized = await fullyVisible();
+          } finally {
+            await page.emulateMedia({reducedMotion:"reduce"});
+            await page.setViewportSize({width: this.size.width, height: this.size.height});
+          }
+        }
         if (view === "upkeep") {
           const approvals = page.locator(".l0-review-panel .review-pending");
           tests.daily_title = await page.locator(".l0-review-panel h3").count() === 0 &&
