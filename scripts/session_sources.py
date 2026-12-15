@@ -169,9 +169,8 @@ def _unpack(compressed, deadline):
 
 
 class Scan:
-    def __init__(self, grant, home=None, *, matches=None, within=None):
-        self.matches = matches
-        self.within = within
+    def __init__(self, grant, home=None, *, matches=None, limit=None, within=None, focus=None):
+        self.selection = dict(matches=matches, limit=limit, within=within, focus=focus)
         self.home = (Path(home) if home else Path.home()).resolve()
         self.config_home = home
         self.grant = grant
@@ -263,7 +262,7 @@ class Scan:
                     self.remaining -= len(raw)
                     stream = _unpack(raw, self.deadline)
                 rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add,
-                                     matches=self.matches, within=self.within, check_time=self._check_time)
+                                     check_time=self._check_time, **self.selection)
                 if not rows:
                     return []
                 if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):

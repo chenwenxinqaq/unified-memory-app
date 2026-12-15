@@ -43,6 +43,8 @@ _SENSITIVE = re.compile(
 )
 _SPACE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 MAX_TEXT = 48 * 1024
+MAX_BEFORE = 3
+MAX_AFTER = 4
 
 
 def sensitive(text):
@@ -142,15 +144,60 @@ def _location(cwd, project):
     return isinstance(cwd, str) and cwd.rstrip("/") == project
 
 
-def parse(source, lines, project, warn, *, matches=None, within=None, check_time=None):
+def _select(rows, *, matches=None, limit=None, focus=None, check_time=None):
+    """Vet only turns that can affect the response, after checking all project headers."""
+    def take(items, count=None):
+        result = []
+        for row in items:
+            if check_time:
+                check_time()
+            text = _safe(row.text)
+            if text:
+                result.append(Message(row.line, row.role, row.timestamp, text))
+                if len(result) == count:
+                    break
+        return result
+
+    if focus is not None:
+        index = next((i for i, m in enumerate(rows) if m.line == focus), None)
+        if index is None:
+            return []
+        chosen = take([rows[index]])
+        if not chosen:
+            return []
+        # One extra visible turn in either direction is enough for has_earlier / has_later.
+        before = take(reversed(rows[:index]), MAX_BEFORE + 1)
+        after = take(rows[index + 1:], MAX_AFTER + 1)
+        chosen = before[::-1] + chosen + after
+        last = chosen[-1].line
+    elif matches and limit:
+        def candidates():
+            for row in rows:
+                if check_time:
+                    check_time()
+                if matches(row.role, row.timestamp, row.text):
+                    yield row
+
+        ranked = sorted(candidates(), key=lambda row: (row.timestamp, row.line), reverse=True)
+        # A file cannot supply more than K hits plus one to show that more exist.
+        # Take K+1 *after* vetting, so rejected turns never displace valid evidence.
+        chosen = take(ranked, limit + 1)
+        if not chosen:
+            return []
+        last = max((m.line for m in chosen if m.role == "user"), default=min(m.line for m in chosen))
+    else:
+        return take(rows)
+    # Search needs the latest visible user turn even if it uses different words.
+    later = take((m for m in reversed(rows) if m.line > last and m.role == "user"), 1)
+    return sorted(chosen + later, key=lambda m: m.line)
+
+
+def parse(source, lines, project, warn, *, within=None, **selection):
     """Verify native project fields before retaining turns. Conflicting metadata fails closed."""
     adapter = {"codex": _codex, "claude": _claude, "antigravity": _agy, "deepseek": _deepseek}[source]
     bound = source == "antigravity"  # its companion workspace record was already checked
     messages = []
-    # A later user turn can change the meaning of a match. Keep only the
-    # untested tail since the last matching user. Nothing escapes unfiltered.
-    later_users = []
-    seen = set()
+    seen = {}
     for line, raw in lines:
         if not raw.strip():
             continue
@@ -209,36 +256,19 @@ def parse(source, lines, project, warn, *, matches=None, within=None, check_time
             continue
         if not isinstance(content, str) or not content or len(content) > MAX_TEXT:
             continue
-        # AGY deduplicates by step *after* vetting a turn. Preserve that ordering.
-        if source != "antigravity":
-            if within and not within(ts):
-                continue
-            if matches and not matches(role, ts, content):
-                if role == "user" and messages:
-                    later_users.append((line, ts, content))
-                continue
-        text = _safe(content)
-        if not text:
-            continue
         if source == "antigravity":
             step = row.get("step_index")
             if type(step) is int:
-                if (role, step) in seen:
+                # The first safe copy wins, even for repeated steps outside
+                # the date window. Avoid vetting a unique step twice.
+                key = (role, step)
+                if key in seen and (seen[key] is None or _safe(seen[key])):
+                    seen[key] = None
                     continue
-                seen.add((role, step))
-            if within and not within(ts):
-                continue
-        if role == "user":
-            later_users.clear()
-        messages.append(Message(line, role, ts, text))
-    for line, ts, content in reversed(later_users):
-        if check_time:
-            check_time()
-        text = _safe(content)
-        if text:
-            messages.append(Message(line, "user", ts, text))
-            break
-    return messages
+                seen[key] = content
+        if not within or within(ts):
+            messages.append(Message(line, role, ts, content))
+    return _select(messages, **selection)
 
 
 # Antigravity's transcript has no project key. Accept only a single unambiguous

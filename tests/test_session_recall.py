@@ -291,6 +291,38 @@ class TranscriptTests(unittest.TestCase):
         self.assertTrue(all(h["later_user"] for h in self.search(until="2026-06-15")["hits"]))
         self.assertFalse(any(h["later_user"] for h in self.search(role="assistant", until="2026-06-15")["hits"][:4]))
 
+    def test_per_file_selection_vets_before_limiting_and_skips_hidden_neighbors(self):
+        self.enable()
+        turns = [("user", f"雪山 {i}") for i in range(40)]
+        turns += [("user", "雪山 password=hidden")] * 8 + [("assistant", "可见回复")]
+        self.seed(*turns)
+        hits = self.search(limit=3)
+        self.assertEqual([h["snippet"] for h in hits["hits"]], ["雪山 39", "雪山 38", "雪山 37"])
+        self.assertTrue(hits["has_more"])
+        self.assertFalse(hits["hits"][0]["later_user"])
+        with patch.object(formats, "_safe", wraps=formats._safe) as vet:
+            result = self.read(hits["hits"][0]["ref"], before=3, after=4, follow_up=True)
+            self.assertLess(vet.call_count, 20)
+        self.assertTrue(result["has_earlier"])
+        self.assertFalse(result["has_later"])
+        self.assertEqual([m["text"] for m in result["messages"]],
+                         ["雪山 36", "雪山 37", "雪山 38", "雪山 39", "可见回复"])
+        early = self.read(self.ref(query="雪山 10"), before=3, after=4, follow_up=True)
+        self.assertTrue(early["has_earlier"] and early["has_later"])
+        self.assertEqual(len(early["messages"]), 9)
+        self.assertEqual(early["messages"][-1]["text"], "雪山 39")
+        self.assertEqual(early["messages"][-1]["relation"], "later_user")
+
+    def test_duplicated_agy_step_requires_first_safe_turn_before_date_filtering(self):
+        self.enable("antigravity")
+        file = self.seed(("user", "雪山 password=hidden"), source="antigravity")
+        with file.open("a") as stream:
+            for i, day in enumerate(("2026-06-16", "2026-06-17", "2026-06-18")):
+                stream.write(json.dumps(dict(type="USER_INPUT", step_index=0, content="雪山版本 " + str(i),
+                                             created_at=fixture.stamp(day))) + "\n")
+        self.assertEqual([h["snippet"] for h in self.search()["hits"]], ["雪山版本 0"])
+        self.assertEqual(self.search(since="2026-06-17")["hits"], [])
+
     def test_top_k_pruning_keeps_has_more_ties_and_validates_the_entire_file(self):
         self.enable()
         def file(name, day, order):

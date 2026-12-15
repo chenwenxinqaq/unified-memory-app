@@ -11,7 +11,7 @@ import time
 import unicodedata
 
 from session_access import authorize, SessionError, DENIED, STALE
-from session_formats import sensitive
+from session_formats import MAX_BEFORE, MAX_AFTER, sensitive
 from session_sources import MAX_FILES, Scan, WARNINGS
 
 SCOPE_CONTRACT_VERSION = 1
@@ -176,7 +176,7 @@ def search(project, query, *, source="", role="user", since="", until="", limit=
             return False
         return (role == "all" or role == speaker) and _match(patterns, text) is not None
 
-    scan = Scan(grant, home, matches=matches, within=_window(dates))
+    scan = Scan(grant, home, matches=matches, limit=limit, within=_window(dates))
     for index, item in enumerate(scan.files((source,) if source else grant.sources)):
         if index >= MAX_FILES or scan.remaining <= 0 or time.monotonic() >= scan.deadline:
             scan.warnings.add("budget")
@@ -205,12 +205,12 @@ def search(project, query, *, source="", role="user", since="", until="", limit=
 
 def read(project, ref, *, before=1, after=2, follow_up=False, mcp=False, home=None):
     grant = authorize(project, mcp=mcp, home=home)
-    _number(before, 0, 3)
-    _number(after, 0, 4)
+    _number(before, 0, MAX_BEFORE)
+    _number(after, 0, MAX_AFTER)
     if type(follow_up) is not bool:
         raise SessionError("后续追问选项应为布尔值。")
     source, line, position, dates, fid, digest = _unpack(grant, ref, mcp)
-    scan = Scan(grant, home, within=_window(dates))
+    scan = Scan(grant, home, focus=line, within=_window(dates))
     for item in scan.files((source,)):
         if not hmac.compare_digest(_identity(grant, item), fid):
             continue
