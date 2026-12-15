@@ -216,6 +216,12 @@ BENCHMARK_FILES = (
     "tests/test_session_recall.py",
     "tests/test_session_interfaces.py",
     "benchmarks/session_fixtures.py",
+    "benchmarks/quality.py",
+    "benchmarks/quality_cases.py",
+    "benchmarks/quality_view.html",
+    "benchmarks/quality_v1.json",
+    "benchmarks/session_cases.json",
+    "tests/test_quality_gate.py",
     "tests/test_layer_benchmark.py",
     "tests/test_sync_benchmark.py",
 )

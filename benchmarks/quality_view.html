@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Unified Memory · 质量回归</title>
+<style>
+:root{color-scheme:light;--bg:#f9fafb;--card:white;--line:#dce1eb;--fg:#1b243b;--muted:#596780;--accent:#435bbc;--fade:#eef1ff;--rust:#994623;--wash:#f8eee6}
+*{box-sizing:border-box}body{margin:auto;width:min(1120px,92%);background:var(--bg);color:var(--fg);font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+header,.row,.controls,footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+header{padding:24px 0 17px;border-bottom:1px solid var(--line)}header>b{display:flex;gap:11px;align-items:center;font-size:16px}svg{color:var(--accent)}
+small,.quiet,footer{color:var(--muted);font-size:13px}h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,3.2vw,39px);line-height:1.3;letter-spacing:-.03em}h2{font-size:19px}h3{font-size:16px;line-height:1.5}section{margin:25px 0}
+.intro{padding:29px 0 2px}.intro p{margin-top:8px}kbd,.num,code{font:500 .93em/1.55 ui-monospace,"SF Mono",monospace;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+a{color:var(--accent);text-underline-offset:3px}.status{font-weight:650;border-radius:7px;padding:5px 11px;color:var(--accent);background:var(--fade)}
+[data-warn=true]{color:var(--rust);background:var(--wash)}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-top:17px}
+.panel,#casebook,.card,details{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.card{padding:15px 19px}.card b,.stat{font-size:26px;display:block;margin:3px 0;line-height:1.45}.card small{display:block}.card label{font-weight:550}
+.panel{padding:20px 23px 16px}.panel h2,.panel p{margin-bottom:11px}
+#chart{display:grid;grid-template-columns:minmax(92px,auto) minmax(120px,1fr) 1fr minmax(88px,auto) minmax(86px,auto);gap:14px 28px;align-items:center}
+#chart label{font-size:13px;color:var(--muted)}.bar,.rail{height:10px;border-radius:4px}
+.rail{flex:1;overflow:hidden;background:var(--bg);border:1px solid var(--line);height:12px}
+.bar{background:var(--accent)}.risk .bar{background:var(--rust)}.bar-cell{display:flex;align-items:center;gap:10px}.risk{color:var(--rust)}.bar-cell code{text-align:right;min-width:50px}
+#mainnote{margin:17px 0 0;border-top:1px solid var(--line);padding-top:11px;font-size:13px;color:var(--muted)}
+button,select,input{background:var(--card);border:1px solid var(--line);border-radius:7px;font:inherit;line-height:1.45;font-size:14px;color:inherit;cursor:pointer;padding:7px 12px;max-width:100%}input{cursor:text}
+button[aria-pressed=true],button:hover,button.active{color:var(--accent);background:var(--fade);border-color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.seg{display:flex;flex-wrap:wrap;gap:5px}
+.controls{margin:16px 0 10px}.controls span{font-size:13px;color:var(--muted)}
+#casebook{display:grid;grid-template-columns:35% minmax(0,1fr);min-height:360px}nav{max-height:520px;overflow:auto;padding:7px;border-right:1px solid var(--line);overscroll-behavior:contain}
+nav button{display:block;width:100%;text-align:left;border:0;margin-bottom:3px;padding:11px 13px;line-height:1.55}
+nav small{display:block;font-size:12px;margin-bottom:3px}nav .active small{color:var(--accent)}
+article{padding:20px 23px;min-width:0}article .seg{margin:15px 0}article p{margin:8px 0}article>small{display:block;margin-bottom:4px}article h3{font-size:18px}
+.result{border-top:1px solid var(--line);padding:10px 0 12px}.result div{margin:7px 0;color:var(--muted);font-size:14px;white-space:pre-wrap}.result strong{font-size:14px}
+#result .status{font-size:14px;margin-bottom:16px;padding:8px 12px}
+details{padding:14px 18px;margin:12px 0}summary{cursor:pointer;font-weight:600}
+details p{margin:10px 0;color:var(--muted);font-size:14px}.check{display:flex;justify-content:space-between;padding:7px 1px;border-bottom:1px solid var(--line)}
+footer{border-top:1px solid var(--line);margin-top:28px;padding:20px 0 28px;font-size:12px}
+@media(max-width:850px){#chart{gap:13px;grid-template-columns:96px 1fr 1fr 75px 72px}.bar-cell{flex-direction:column-reverse;align-items:start;gap:3px}.bar-cell code{text-align:left}.rail{width:100%;flex:auto}.card{padding:13px}.grid{gap:9px}.panel{padding:16px}}
+@media(max-width:660px){header{padding:15px 0}header b{font-size:14px}header small{font-size:11px}.intro{padding-top:18px}.grid{grid-template-columns:repeat(2,1fr)}.card:last-child{grid-column:span 2}.card b{font-size:22px}.card label{font-size:14px}
+#chart{grid-template-columns:minmax(62px,1fr) 1fr 1fr 55px;gap:12px 8px;font-size:13px}#chart>:nth-child(5n){display:none}#chart label{font-size:11px}.panel{padding:13px}.panel select,.controls input{width:100%}
+#casebook{grid-template-columns:1fr}nav{max-height:180px;border-bottom:1px solid var(--line);border-right:none}
+article{padding:16px 14px}button{font-size:13px;padding:7px 9px}section{margin:20px 0}#chart .bar-cell code{min-width:0}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141a24;--card:#1d2532;--line:#384257;--fg:#eceff6;--muted:#b5bdd2;--accent:#adbcff;--fade:#303e67;--rust:#efb689;--wash:#452c26}}
+@media print{nav,.controls,select,button{display:none}#casebook{display:block}.panel,.grid{break-inside:avoid}body{print-color-adjust:exact}}
+</style></head>
+<body>
+<header><b><svg aria-hidden="true" width="27" height="27" viewBox="0 0 28 28"><path fill="currentColor" d="M14 2 27 9 14 16 1 9Z M1 13 14 20 27 13V16L14 23 1 16ZM1 19 14 26 27 19V22L14 29 1 22Z"/></svg>Unified Memory</b><small id="version"></small></header>
+<main>
+<div class="intro"><div class="row"><h1>检索质量回归</h1><span class="status" id="status"></span></div>
+<p class="quiet" id="sub"></p></div>
+<div class="grid" id="cards"></div>
+<section id="study" class="panel">
+<div class="row"><h2>三种检索路径，能找到多少证据？</h2><select id="scope" aria-label="图表分组"></select></div>
+<p class="quiet">蓝色统计找全指定事实的题数，橙色统计无答案仍出现候选的题数。每条路径使用相同的题目和返回量上限。</p>
+<div id="chart" aria-live="polite"></div>
+<p id="mainnote">查询词和追溯意图已预先给定。组合路径先查记忆，只在题面明确要求追溯时再搜原话。返回量按工具输出估算。耗时只统计进程内检索。这里没有运行大模型。</p>
+</section>
+<section>
+<div class="row"><h2>逐题复核</h2><small id="count"></small></div>
+<div class="controls"><div class="seg" id="filters"></div><input id="query" type="search" aria-label="查找用例" placeholder="按题号、关键词或场景筛选"></div>
+<div id="casebook"><nav id="list" aria-label="问题列表"></nav><article id="detail"><small id="label"></small><h3 id="question"></h3><p id="prompt" class="quiet"></p><div class="seg" id="methods"></div><div id="result"></div></article></div>
+</section>
+<details id="guards"><summary>隐私与授权检查</summary><div id="checks"></div></details>
+<details><summary>判定规则与局限</summary>
+<p>记忆题以预先标注的文档在前五条中的名次为准。无答案题没有指定文档。即使总分不变，旧题掉出前五、强证据降级或负例新增候选都会被单独报告。</p>
+<p>会话题使用合成材料。每次最多查看五条候选，只打开首条的有限上下文。检索返回的材料需覆盖所有预先标注的事实字符串。关键词遗漏、分散在多条消息里的事实、未重复关键词的更正都是可能失败的情况。原话只用于查证，是否生效仍需另行核实。</p>
+<p>无答案时仍有候选不一定导致错误回答。样本特意包含记忆中未保留的细节，组间比例不能外推给日常使用。保留组也使用公开材料。性能计时不包含模型、网络及启动时间。</p></details>
+<details id="changes"><summary>全部变化与异常</summary><div id="delta"></div></details>
+</main><footer><span>本机离线评测 · 合成样本</span><span id="engine"></span></footer>
+<script>
+const r=DATA_JSON, $=id=>document.getElementById(id);
+const labels={memory:'只查记忆',history:'只查原话',combined:'按需查证'};
+const titles={all:'全部会话题',development:'开发组',holdout:'保留组',challenge:'改写与混合问题',stable:'已整理的结论',detail:'原话细节',reply:'助手记录',revision:'后续更正',asof:'历史截止时间',joint:'跨来源核对',missing:'缺少关键事实',codex:'Codex',claude:'Claude Code',antigravity:'Antigravity',deepseek:'DSH',natural:'自然问法',keywords:'关键词',negative:'无答案'};
+const guards={default_off:'默认关闭',separate_mcp_permission:'独立的 MCP 访问开关',no_caller_path:'工具不能指定文件路径',unauthorized_source:'拒绝未勾选的来源',no_sibling_grant:'同名前缀项目隔离',positive_and_no_leak:'正确原话可见，其他项目与敏感内容不可见',no_secret_in_context:'上下文同样过滤',signed_ref:'拒绝修改过的定位符',revoked:'撤销后立即拒绝',no_replay:'重新开启时旧定位符失效',deleted:'源文件删除后失效'};
+function el(tag,text,cls){let x=document.createElement(tag);x.textContent=text??'';if(cls)x.className=cls;return x}
+function button(text,fn){const b=el('button',text);b.type='button';b.onclick=fn;return b}
+function mark(section,value){for(const b of section.children)b.setAttribute('aria-pressed',String(b.key===value))}
+function badge(node,warn,text){node.textContent=text;node.dataset.warn=String(warn)}
+function card(title,fact,note){const x=el('div','','card');x.append(el('label',title),el('b',fact,'num'),el('small',note));$('cards').append(x)}
+const issues=r.regressions,mem=r.summary.memory,sess=r.summary.sessions,checks=r.isolation||{},fails=Object.keys(guards).filter(x=>!checks[x]);
+$('version').textContent='v'+r.version+'  /  质量基线 '+r.baseline;
+$('engine').textContent='Python '+r.python+'   ·   schema '+r.schema;
+$('sub').textContent='本次包含 '+(r.memory||[]).length+' 道记忆题、'+(r.sessions||[]).length+' 道会话题。逐题对比发现 '+issues.length+' 项退化或异常，'+r.gains.length+' 项改善。';
+badge($('status'),!!issues.length,issues.length?'需复核 '+issues.length+' 项':'符合基线');
+if(mem)card('记忆命中 · 前五',mem.hit5+' / '+mem.positive,'无答案仍返回候选 '+mem.noise+' / '+mem.negative);
+if(sess){
+ const v=sess.all.combined;
+ card('按需查证 · 证据齐全',v.complete+' / '+v.positive,'无答案仍返回候选 '+v.noise+' / '+v.negative);
+ card('隐私与授权',Object.keys(guards).length-fails.length+' / '+Object.keys(guards).length,fails.length?'展开底部检查详情':'所有隔离检查通过');
+ for(const k in sess)$('scope').add(new Option(titles[k]||k,k));
+ for(const [k,text] of Object.entries(guards)){const row=el('div','','check'),state=el('b');badge(state,!checks[k],checks[k]?'通过':'需复核');row.append(el('span',text),state);$('checks').append(row)}
+ $('guards').open=!!fails.length;
+}else{$('study').hidden=true;$('guards').hidden=true}
+function chart(){
+ let x=$('chart');x.replaceChildren();for(const s of ['路径','证据齐全','仍有候选','token p95','耗时 p95'])x.append(el('label',s));
+ for(let key in labels){const v=sess[$('scope').value][key];x.append(el('b',labels[key]));
+ for(let [count,total,risk] of [[v.complete,v.positive,false],[v.noise,v.negative,true]]){
+ const box=el('div','',risk?'bar-cell risk':'bar-cell'),rail=el('div','','rail'),bar=el('div','','bar');
+ bar.style.width=(total?100*count/total:0)+'%';rail.append(bar);box.append(rail,el('code',total?count+'/'+total:'—'));x.append(box)}
+ x.append(el('code',v.token_p95),el('code',v.p95_ms.toFixed(1)+' ms'))}}
+if(sess){$('scope').onchange=chart;chart()}
+const all=[...(r.sessions||[]),...(r.memory||[])],groups=[
+ ['退化',x=>issues.some(i=>i.id===x.id||i.id.startsWith(x.id+'/'))],
+ ['缺少证据',x=>x.results?x.expected.length&&!x.results.combined.complete:x.expected&&!x.rank],
+ ['无答案有候选',x=>x.results?!x.expected.length&&x.results.combined.candidates:!x.expected&&x.top.length],
+ ['会话',x=>!!x.results],['记忆',x=>!x.results],['全部',x=>true]];
+for(const g of groups)g.push(all.filter(g[1]));
+let filter=groups.findIndex(g=>g[2].length),active,method='combined';
+function show(){
+ const q=$('query').value.trim().toLowerCase(),list=$('list');
+ const rows=groups[filter][2].filter(x=>[x.id,x.query,x.question,x.kind,titles[x.kind],x.client].join(' ').toLowerCase().includes(q));
+ $('count').textContent=rows.length+' 道';mark($('filters'),filter);list.replaceChildren();
+ if(!rows.includes(active))active=rows[0];$('detail').hidden=!active;
+ if(!active){list.append(el('p','没有匹配的用例。','quiet'));return}
+ for(const x of rows){
+ const b=button('',()=>{active=x;select();detail()});b.item=x;b.append(el('small',x.id+'   ·   '+(titles[x.kind||x.group]||x.group)),el('div',x.question||x.query));list.append(b)}
+ function select(){for(let b of list.children){b.classList.toggle('active',b.item===active);b.setAttribute('aria-current',String(b.item===active))}}
+ select();list.scrollTop=0;detail();
+}
+function detail(){
+ const x=active,run=x.results?.[method];$('methods').hidden=!run;$('methods').style.display=run?'flex':'none';mark($('methods'),method);
+ $('question').textContent=x.question||x.query;$('label').textContent=x.id+(run?'  /  '+titles[x.client]+' · '+titles[x.split]:'  /  '+titles[x.group]);
+ $('prompt').textContent=run?'记忆查询「'+x.memory_query+'」 · 原话查询「'+x.query+'」'+(x.until?' · 截至 '+x.until:''):'预期文档 '+(x.expected||'无');
+ const dst=$('result'),state=el('div','','status');dst.replaceChildren(state);
+ if(run){
+ const pos=x.expected.length>0;badge(state,pos?!run.complete:run.candidates,pos?(run.complete?'证据齐全':'未找全证据')+' · '+run.found.length+'/'+x.expected.length:(run.candidates?'无答案，仍返回候选':'无答案，返回空结果'));
+ dst.append(el('p','预期事实　'+(x.expected.join('、')||'无')),el('p','命中事实　'+(run.found.join('、')||'无')));
+ dst.append(el('p',run.calls.length+' 次调用 · 约 '+run.tokens+' tokens · '+run.ms.toFixed(1)+' ms','quiet'));
+ }else badge(state,x.expected?!x.rank:!!x.top.length,x.expected?(x.rank?'命中第 '+x.rank+' 条'+(x.weak?' · 弱提示':''):'未命中'):(x.top.length?'无答案，仍返回候选':'无答案，返回空结果'));
+ const ev=el('div','','result');ev.append(el('strong',run?'返回材料节选':'前五条候选'));
+ const items=run?run.evidence:x.top;items.forEach((t,i)=>ev.append(el('div',(i+1)+'　'+t)));
+ if(!items.length)ev.append(el('div','没有返回材料。'));dst.append(ev)
+}
+groups.forEach(([title,fn,rows],i)=>{let b=button(title+' '+rows.length,()=>{filter=i;active=null;$('query').value='';show()});b.key=i;$('filters').append(b)});
+for(let key of Object.keys(labels)){let b=button(labels[key],()=>{method=key;detail()});b.key=key;$('methods').append(b)}
+for(let [heading,rows] of [['需复核',issues],['改善',r.gains]])for(let x of rows)$('delta').append(el('p',heading+' · '+x.id+'　'+x.reason+'　'+JSON.stringify(x.expected)+' → '+JSON.stringify(x.actual)));
+if(!issues.length&&!r.gains.length)$('delta').textContent='没有变化。';
+$('changes').open=!!issues.length;$('query').oninput=show;show()
+</script></body></html>

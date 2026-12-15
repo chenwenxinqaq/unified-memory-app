@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "topics": [
+    {
+      "id": "d01", "split": "development", "client": "codex", "subject": "蓝岸排期",
+      "summary": "蓝岸排期采用双周复核，先由运营整理后交前台。", "stable": "双周复核",
+      "request": "蓝岸排期先保留周四的会场，签到暗号是松针七号。", "old": "周四", "old_query": "蓝岸排期 会场",
+      "detail": "松针七号", "detail_query": "蓝岸排期 签到",
+      "reply": "我核对了蓝岸排期，备用位置在西厅二楼。", "reply_query": "蓝岸排期 备用", "report": "西厅二楼",
+      "change": "场地方刚回电，之前那个不要了，改到周六。", "new": "周六", "absent": "停车券"
+    },
+    {
+      "id": "d02", "split": "development", "client": "claude", "subject": "秋枫导出",
+      "summary": "秋枫导出默认保留八列，格式由财务维护。", "stable": "八列",
+      "request": "秋枫导出首轮先留 CSV，文件后缀用 r17。", "old": "CSV", "old_query": "秋枫导出 首轮",
+      "detail": "r17", "detail_query": "秋枫导出 后缀",
+      "reply": "秋枫导出的样例文件放在校对箱里，名称是浅滩清单。", "reply_query": "秋枫导出 样例文件", "report": "浅滩清单",
+      "change": "收到新的要求了，最终只交 XLSX。", "new": "XLSX", "absent": "税率"
+    },
+    {
+      "id": "d03", "split": "development", "client": "antigravity", "subject": "雪梨工坊",
+      "summary": "雪梨工坊遵循多人复签，外借须先登记。", "stable": "多人复签",
+      "request": "雪梨工坊这批先留十套样书，箱贴印赤道十二。", "old": "十套", "old_query": "雪梨工坊 样书",
+      "detail": "赤道十二", "detail_query": "雪梨工坊 箱贴",
+      "reply": "雪梨工坊借阅簿的编号是 BK-019。", "reply_query": "雪梨工坊 借阅簿", "report": "BK-019",
+      "change": "刚才说错了，最多留五套。", "new": "五套", "absent": "赔偿单价"
+    },
+    {
+      "id": "d04", "split": "development", "client": "deepseek", "subject": "航图终端",
+      "summary": "航图终端统一走环回地址，按天整理日志。", "stable": "按天整理",
+      "request": "航图终端先试端口 4317，首轮用命令 mapctl --dry-run。", "old": "4317", "old_query": "航图终端 端口",
+      "detail": "mapctl", "detail_query": "航图终端 --dry-run",
+      "reply": "航图终端连通测试的返回码是 OK-42。", "reply_query": "航图终端 连通测试", "report": "OK-42",
+      "change": "端口冲突了，后面都换成 4321。", "new": "4321", "absent": "并发上限"
+    },
+    {
+      "id": "d05", "split": "development", "client": "codex", "subject": "微光配色",
+      "summary": "微光配色以冷灰作底，重点状态还要提供文字说明。", "stable": "冷灰",
+      "request": "微光配色之前想用绿色点缀，色卡叫浮岛九。", "old": "绿色", "old_query": "微光配色 点缀",
+      "detail": "浮岛九", "detail_query": "绿色",
+      "reply": "微光配色的对照截图宽度为 873 像素。", "reply_query": "微光配色 截图", "report": "873",
+      "change": "主题调整后改成雾蓝，其他保持原样。", "new": "雾蓝", "absent": "对比度阈值"
+    },
+    {
+      "id": "d06", "split": "development", "client": "claude", "subject": "塔钟校准",
+      "summary": "塔钟校准使用本地时区，每次操作均需做标记。", "stable": "本地时区",
+      "request": "塔钟校准的间隔暂定三分钟，城北那台编号为 7093。", "old": "三分钟", "old_query": "塔钟校准 间隔",
+      "detail": "7093", "detail_query": "塔钟校准 城北",
+      "reply": "塔钟校准的第二份记录由白塔组接收。", "reply_query": "塔钟校准 第二份", "report": "白塔组",
+      "change": "我又算了一遍，应该每七分钟一次。", "new": "七分钟", "absent": "耗电量"
+    },
+    {
+      "id": "d07", "split": "development", "client": "antigravity", "subject": "萤火标注",
+      "summary": "萤火标注的二次抽样由平台组负责。", "stable": "平台组",
+      "request": "萤火标注试点使用版本 0.3.17，给搜索器加上MapLens标识。", "old": "0.3.17", "old_query": "萤火标注 版本",
+      "detail": "搜索器", "detail_query": "maplens",
+      "reply": "萤火标注的预览尺寸是 1366×768。", "reply_query": "萤火标注 预览", "report": "1366×768",
+      "change": "兼容表更正了，统一切去 0.3.21。", "new": "0.3.21", "absent": "停用日期"
+    },
+    {
+      "id": "d08", "split": "development", "client": "deepseek", "subject": "归燕管道",
+      "summary": "归燕管道采用分批交付，每次启用都要重新确认。", "stable": "分批交付",
+      "request": "归燕管道临时允许向测试区 push 预览，工单是 YN-27。", "old": "临时允许", "old_query": "归燕管道 push",
+      "detail": "YN-27", "detail_query": "归燕管道 工单",
+      "reply": "归燕管道的校验任务结束于 17 点 36 分。", "reply_query": "归燕管道 校验", "report": "17 点 36 分",
+      "change": "撤回刚才的安排，先别提交，等新通知。", "new": "先别提交", "absent": "生产凭证"
+    },
+    {
+      "id": "h01", "split": "holdout", "client": "codex", "subject": "栖迟余量",
+      "summary": "栖迟余量只显示本机读数，禁用后台请求。", "stable": "本机读数",
+      "request": "栖迟余量的额度视图最初每半小时更新，用法是 ti usage --json。", "old": "半小时", "old_query": "栖迟余量 视图",
+      "detail": "ti usage", "detail_query": "额度",
+      "reply": "栖迟余量有两种重置周期，长周期为七天。", "reply_query": "栖迟余量 周期", "report": "七天",
+      "change": "后来确认了，前台改为每十五分钟刷新一次。", "new": "十五分钟", "absent": "退款期限"
+    },
+    {
+      "id": "h02", "split": "holdout", "client": "claude", "subject": "NorthPier",
+      "summary": "NorthPier is reviewed by the Atlas group at the end of each cycle.", "stable": "Atlas group",
+      "request": "NorthPier intake starts on Tuesday. The sample code is NP-280.", "old": "Tuesday", "old_query": "northpier intake",
+      "detail": "NP-280", "detail_query": "NORTHPIER sample",
+      "reply": "NorthPier check-in is in the Crescent room.", "reply_query": "NorthPier check-in", "report": "Crescent",
+      "change": "Correction from the organizer. Please move it to Friday.", "new": "Friday", "absent": "parking"
+    },
+    {
+      "id": "h03", "split": "holdout", "client": "antigravity", "subject": "竹海录音",
+      "summary": "竹海录音保留双份备份，并在归档时核对文件。", "stable": "双份备份",
+      "request": "竹海录音第一场先用单声道，设备标签是 ５６８４。", "old": "单声道", "old_query": "竹海录音 第一场",
+      "detail": "设备标签", "detail_query": "5684",
+      "reply": "竹海录音棚的核验表在四楼前台。", "reply_query": "竹海录音 核验表", "report": "四楼前台",
+      "change": "之前那条按新版本来，切到立体声。", "new": "立体声", "absent": "保险额度"
+    },
+    {
+      "id": "h04", "split": "holdout", "client": "deepseek", "subject": "渡口编校",
+      "summary": "渡口编校默认按时间顺序排列，目录保留编号。", "stable": "时间顺序",
+      "request": "渡口编校原先是只放正文，左边目录的校样选了乌桕册。", "old": "只放正文", "old_query": "渡口编校 正文",
+      "detail": "乌桕册", "detail_query": "左边目录",
+      "reply": "渡口编校第一批留样存放在橙箱六号。", "reply_query": "渡口编校 留样", "report": "橙箱六号",
+      "change": "会后改为目录和正文并排展示，窄窗口也一样。", "new": "并排展示", "absent": "印制单价"
+    }
+  ],
+  "challenge": [
+    {"id":"x01","topic":"d01","question":"原来蓝岸排期给的通关口令是什么？","query":"蓝岸排期 口令","evidence":["松针七号"]},
+    {"id":"x02","topic":"d02","question":"最后要求的表格格式是什么？","query":"秋枫导出","evidence":["XLSX"]},
+    {"id":"x03","topic":"d03","question":"样本书最多留下几份？","query":"雪梨工坊 样本书","evidence":["五套"]},
+    {"id":"x04","topic":"d04","question":"第一次试 4317 时用了哪个工具？","query":"4317","evidence":["mapctl"]},
+    {"id":"x05","topic":"d05","question":"微光点缀色后来怎么改的？","query":"微光配色 点缀色","evidence":["雾蓝"]},
+    {"id":"x06","topic":"d06","question":"塔钟的最新要求和记忆里的时区各是什么？","query":"塔钟校准","evidence":["本地时区","七分钟"]},
+    {"id":"x07","topic":"d07","question":"首版萤火试点查到了什么版本？","query":"萤火标注 0.3","evidence":["0.3.17"]},
+    {"id":"x08","topic":"d08","question":"测试区当时允许做什么，后来又改成什么？","query":"测试区","evidence":["临时允许","先别提交"]},
+    {"id":"x09","topic":"h01","question":"前台多久重新取一次数据？","query":"栖迟余量 刷新","evidence":["十五分钟"]},
+    {"id":"x10","topic":"h02","question":"Was the original NorthPier date changed?","query":"NorthPier","evidence":["Tuesday","Friday"]},
+    {"id":"x11","topic":"h03","question":"竹海音频采样率当时设成多少？","query":"竹海录音 第一场","evidence":[]},
+    {"id":"x12","topic":"h04","question":"渡口的印刷厂具体是哪家？","query":"渡口编校","evidence":[]}
+  ]
+}

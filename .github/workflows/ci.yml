@@ -39,6 +39,13 @@ jobs:
           git config --global user.email "ci@example.invalid"
       - name: Run the Python tests
         run: python -B -m unittest discover -s tests
+      - name: Check retrieval, transcript evidence and privacy against frozen cases
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: |
+          python -B benchmarks/quality.py
+      - name: Show the quality report even on regression
+        if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.13' && hashFiles('dist/quality/REPORT.md') != ''
+        run: cat dist/quality/REPORT.md >> "$GITHUB_STEP_SUMMARY"
       - name: Smoke-test the packaged CLI archive
         run: |
           python -B scripts/package_release.py --cli
