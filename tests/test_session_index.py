@@ -294,6 +294,30 @@ class CrossProjectTests(unittest.TestCase):
             self.assertFalse(self.search()["hits"])
         self.assertFalse(self.search()["hits"])
 
+    def test_only_product_runtime_and_explicit_absolute_decoder_are_trusted(self):
+        import plistlib
+        contents = self.home / "Product.app/Contents"
+        runtime = contents / "MacOS/Unified Memory"
+        runtime.parent.mkdir(parents=True)
+        runtime.write_bytes(b"")
+        runtime.chmod(0o700)
+        info = contents / "Info.plist"
+        info.write_bytes(plistlib.dumps({"CFBundleIdentifier": "local.unifiedmemory.desktop",
+                                         "CFBundleExecutable": runtime.name}))
+        module = contents / "Resources/framework/scripts/session_sources.py"
+        with patch.object(sources.sys, "platform", "darwin"), patch.object(sources, "__file__", str(module)), \
+                patch.dict(os.environ, {"UNIFIED_MEMORY_DISABLE_APP_FALLBACK": "1"}):
+            os.environ.pop("UNIFIED_MEMORY_ZSTD_NODE", None)
+            self.assertEqual(sources._codec_runtime(), str(runtime))
+            info.write_bytes(plistlib.dumps({"CFBundleIdentifier": "elsewhere"}))
+            self.assertEqual(sources._codec_runtime(), "")
+            runtime.unlink()
+            self.assertEqual(sources._codec_runtime(), "")
+            os.environ["UNIFIED_MEMORY_ZSTD_NODE"] = "node"
+            self.assertEqual(sources._codec_runtime(), "")
+            os.environ["UNIFIED_MEMORY_ZSTD_NODE"] = "/trusted/explicit"
+            self.assertEqual(sources._codec_runtime(), "/trusted/explicit")
+
     def test_two_cold_readers_do_not_build_twice(self):
         self.enable()
         self.seed(self.a, "one")

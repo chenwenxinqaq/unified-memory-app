@@ -5,10 +5,12 @@ from dataclasses import dataclass
 import fnmatch
 import io
 import os
+import plistlib
 from pathlib import Path
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 
 import session_formats as formats
@@ -136,6 +138,42 @@ def _frames(data):
             raise SkipFile("zstd")
 
 
+def _codec_runtime():
+    """Prefer an explicit absolute runtime, then this product's own macOS bundle.
+
+    A standalone CLI may use the standard application installed on the same Mac.
+    Never discover a decoder through PATH, cwd, a log path or arbitrary applications.
+    """
+    configured = os.environ.get("UNIFIED_MEMORY_ZSTD_NODE")
+    if configured is not None:
+        return configured if os.path.isabs(configured) else ""
+    if sys.platform != "darwin":
+        return ""
+    root = Path(__file__).resolve().parents[1]
+    contents = root.parents[1]
+    if root.parts[-3:] != ("Contents", "Resources", "framework"):
+        if (os.environ.get("UNIFIED_MEMORY_DISABLE_APP_FALLBACK") == "1"
+                or not (root / ".unimem-cli.sha256").is_file()):
+            return ""
+        contents = Path("/Applications/Unified Memory.app/Contents")
+    exe = contents / "MacOS" / "Unified Memory"
+    try:
+        if exe.resolve(strict=True) != exe or not os.access(exe, os.X_OK):
+            return ""
+        for part in (contents.parent, contents, exe.parent, exe):
+            info = part.lstat()
+            if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o002:
+                return ""
+        with (contents / "Info.plist").open("rb") as stream:
+            info = plistlib.load(stream)
+        if (info.get("CFBundleIdentifier") != "local.unifiedmemory.desktop"
+                or info.get("CFBundleExecutable") != exe.name):
+            return ""
+        return str(exe)
+    except (OSError, ValueError, RuntimeError, plistlib.InvalidFileException):
+        return ""
+
+
 def _unpack(compressed, deadline):
     """Use a standard library when available, otherwise an explicitly trusted local Node."""
     _frames(compressed)
@@ -148,7 +186,7 @@ def _unpack(compressed, deadline):
             with zstd.open(io.BytesIO(compressed), "rb") as reader:
                 result = reader.read(MAX_DECODED + 1)
         else:
-            executable = os.environ.get("UNIFIED_MEMORY_ZSTD_NODE", "")
+            executable = _codec_runtime()
             if not os.path.isabs(executable):
                 raise SkipFile("zstd")
             # Never search a workspace's PATH or inherit NODE_OPTIONS, auth or proxy settings.
