@@ -221,7 +221,11 @@ TOOLS = [
 
 # The process launch directory is controlled by the host, never by model arguments.
 # A missing grant keeps the schemas out of normal tools/list results.
-SESSION_PROJECT = os.getcwd()
+try:
+    SESSION_PROJECT = os.getcwd()
+except OSError:
+    # A vanished launch directory must not disable ordinary memory tools.
+    SESSION_PROJECT = ""
 SESSION_TOOLS = [
     {
         "name": "session_search",

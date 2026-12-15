@@ -55,6 +55,11 @@ class TranscriptTests(unittest.TestCase):
                 self.search()
         self.assertFalse(access.config_path(self.home).exists())
 
+    def test_unknown_launch_directory_cannot_resolve_to_a_grant(self):
+        self.enable(allow_mcp=True)
+        for project in ("", None, ".", [], str(Path(self.project).parent)):
+            self.assertFalse(access.mcp_enabled(project, self.home))
+
     def test_local_ui_and_agent_are_separate_permissions(self):
         self.seed(("user", "雪山"), ("assistant", "雪山助手"))
         self.enable()

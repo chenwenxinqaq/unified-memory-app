@@ -160,6 +160,8 @@ def change(project, sources=(), *, allow_mcp=False, remove=False, revision=None,
 
 
 def authorize(project, *, mcp=False, home=None):
+    if not _valid_location(project):
+        raise SessionError(DENIED)
     grant = _load(home)[0].get(project)
     if (not grant or (mcp and (not grant.allow_mcp or os.environ.get("UNIFIED_MEMORY_ORIGIN") == "hook"))
             or not grant.active()):
