@@ -241,35 +241,46 @@ class Scan:
             yield number, raw
         raise SkipFile("budget")
 
+    def _read(self, item):
+        if item.source == "antigravity":
+            folder = item.path.parents[2]
+            meta = item.path.parents[4] / "conversations" / (folder.name + ".db")
+            try:
+                prior = _safe_stat(meta)
+                workspace = formats.agy_workspace(meta)
+            except (OSError, ValueError, sqlite3.Error):
+                raise SkipFile("workspace") from None
+            if workspace != self.grant.project:
+                return []
+        with _open(item, self.home) as f:
+            stream = f
+            if item.path.suffix == ".zstd":
+                if item.info.st_size > min(16 * MIB, self.remaining):
+                    raise SkipFile("budget")
+                raw = f.read(item.info.st_size)
+                self.remaining -= len(raw)
+                stream = _unpack(raw, self.deadline)
+            rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add,
+                                 check_time=self._check_time, **self.selection)
+            if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):
+                raise SkipFile("unavailable")
+            if item.source == "antigravity" and not _same(prior, _safe_stat(meta)):
+                raise SkipFile("unavailable")
+            return rows
+
     def messages(self, item):
+        """Only an append to the same plain log warrants one full, budgeted retry."""
         try:
-            if item.source == "antigravity":
-                folder = item.path.parents[2]
-                meta = item.path.parents[4] / "conversations" / (folder.name + ".db")
-                try:
-                    prior = _safe_stat(meta)
-                    workspace = formats.agy_workspace(meta)
-                except (OSError, ValueError, sqlite3.Error):
-                    raise SkipFile("workspace") from None
-                if workspace != self.grant.project:
-                    return []
-            with _open(item, self.home) as f:
-                stream = f
-                if item.path.suffix == ".zstd":
-                    if item.info.st_size > min(16 * MIB, self.remaining):
-                        raise SkipFile("budget")
-                    raw = f.read(item.info.st_size)
-                    self.remaining -= len(raw)
-                    stream = _unpack(raw, self.deadline)
-                rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add,
-                                     check_time=self._check_time, **self.selection)
-                if not rows:
-                    return []
-                if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):
-                    raise SkipFile("unavailable")
-                if item.source == "antigravity" and not _same(prior, _safe_stat(meta)):
-                    raise SkipFile("unavailable")
-                return rows
+            try:
+                return self._read(item)
+            except SkipFile as exc:
+                if str(exc) != "unavailable" or item.path.suffix != ".jsonl":
+                    raise
+                info = _safe_stat(item.path)
+                if (not os.path.samestat(item.info, info) or info.st_size <= item.info.st_size):
+                    raise
+                self._check_time()
+                return self._read(File(item.source, item.path, info))
         except SkipFile as exc:
             self.warnings.add(str(exc))
         except (OSError, RuntimeError, ValueError):

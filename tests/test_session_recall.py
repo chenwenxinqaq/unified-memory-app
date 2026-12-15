@@ -296,6 +296,51 @@ class TranscriptTests(unittest.TestCase):
         self.assertTrue(all(h["later_user"] for h in self.search(until="2026-06-15")["hits"]))
         self.assertFalse(any(h["later_user"] for h in self.search(role="assistant", until="2026-06-15")["hits"][:4]))
 
+    def test_append_during_read_rechecks_same_file_and_latest_user(self):
+        self.enable()
+        path = self.seed(("user", "雪山"), ("assistant", "周四定稿"))
+        ref = self.ref()
+        original = formats.parse
+        calls = []
+
+        def append(*args, **kwargs):
+            data = original(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == 1:
+                with path.open("a") as stream:
+                    stream.write(json.dumps(fixture.codex("user", "改为周五", fixture.stamp("2026-06-17"))) + "\n")
+            return data
+
+        with patch.object(formats, "parse", append):
+            result = self.read(ref, follow_up=True)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(result["partial"])
+        self.assertEqual(result["messages"][-1]["text"], "改为周五")
+
+    def test_append_before_open_revalidates_project_and_caps_retries(self):
+        self.enable()
+        path = self.seed(("user", "雪山"))
+        original = sources._open
+        calls = []
+        extra = fixture.codex("user", "雪山新消息", fixture.stamp("2026-06-17"))
+
+        def growing(item, home):
+            calls.append(1)
+            with path.open("a") as stream:
+                stream.write(json.dumps(extra) + "\n")
+            return original(item, home)
+
+        with patch.object(sources, "_open", growing):
+            response = self.search()
+        self.assertTrue(response["partial"])
+        self.assertFalse(response["hits"])
+        self.assertEqual(len(calls), 2)
+        extra = {"type": "turn_context", "payload": {"cwd": self.other}}
+        calls.clear()
+        with patch.object(sources, "_open", lambda f, h: original(f, h) if calls else growing(f, h)):
+            self.assertFalse(self.search()["hits"])
+        self.assertFalse(self.search()["hits"])
+
     def test_disjoint_keywords_are_preserved_in_one_bounded_read(self):
         self.enable()
         words = ["雪山", "北坡", "南涧", "小屋", "站台", "尾声"]
