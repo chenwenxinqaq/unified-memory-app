@@ -331,6 +331,27 @@ class GeminiHookTests(unittest.TestCase):
         )
         self.assertEqual(blocked_state.read_text(encoding="utf-8"), "preserve")
 
+    def test_codex_wrapped_review_does_not_start_a_turn(self):
+        prompt = f'<hook_prompt hook_run_id="stop:4:test">{NUDGE_MARKER}review</hook_prompt>'
+        self.hook("UserPromptSubmit", {"session_id": "review", "prompt": prompt}, client="codex")
+        self.assertEqual(self.hook("Stop", {"session_id": "review"}, client="codex",
+                                   UNIFIED_MEMORY_NUDGE_MIN_SECONDS="0"), {})
+
+    def test_codex_quiet_mode_preserves_context_and_can_be_toggled_mid_turn(self):
+        session = {"session_id": "quiet"}
+        self.hook("UserPromptSubmit", dict(session, prompt="Synthetic"), client="codex")
+        flag = self.home / ".config" / "unified-memory" / "codex-no-nudge"
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+        start = self.hook("SessionStart", session, client="codex")
+        self.assertIn("additionalContext", start["hookSpecificOutput"])
+        self.assertEqual(self.hook("PostToolUse", dict(session, tool_name="Bash"), client="codex",
+                                   UNIFIED_MEMORY_CHECKPOINT_TOOLS="1"), {})
+        self.assertEqual(self.hook("Stop", session, client="codex", UNIFIED_MEMORY_NUDGE_MIN_SECONDS="0"), {})
+        flag.unlink()
+        result = self.hook("Stop", session, client="codex", UNIFIED_MEMORY_NUDGE_MIN_SECONDS="0")
+        self.assertEqual(result["decision"], "block")
+
     def test_existing_cursor_claude_and_codex_protocols_are_unchanged(self):
         for client, start_event, prompt_event, stop_event, stop_fields in (
             ("cursor", "sessionStart", "beforeSubmitPrompt", "stop",
