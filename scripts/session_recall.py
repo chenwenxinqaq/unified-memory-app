@@ -24,6 +24,7 @@ _LOCATOR = struct.Struct(">BBBIIII12s12s")
 _KEYS = ("codex", "antigravity", "claude", "deepseek")
 _PREFIX = "s1_"
 MAX_QUERY = 128
+READ_CHARS = 1400
 MAX_LIMIT = 8
 
 
@@ -40,14 +41,17 @@ def _anchor(grant, msg):
     return _mac(grant.key, b"turn", "\0".join((msg.timestamp, msg.role, msg.text)).encode())
 
 
-def _locator(grant, fid, source, msg, position, dates, mcp):
-    payload = _LOCATOR.pack(1, int(mcp), _KEYS.index(source), msg.line, position,
+def _locator(grant, fid, source, msg, offsets, dates, mcp):
+    payload = _LOCATOR.pack(1, int(mcp), _KEYS.index(source), msg.line, offsets[0],
                             *dates, fid, _anchor(grant, msg))
+    # Only long turns can need more focal points. Keep the query out of the reference.
+    if len(msg.text) > READ_CHARS:
+        payload += b"".join(struct.pack(">H", pos) for pos in offsets[1:])
     return _PREFIX + urlsafe_b64encode(payload + _mac(grant.key, b"locator", payload, 16)).decode().rstrip("=")
 
 
 def _unpack(grant, ref, mcp):
-    if not isinstance(ref, str) or not re.fullmatch(r"s1_[a-zA-Z0-9_-]{60,90}", ref):
+    if not isinstance(ref, str) or not re.fullmatch(r"s1_[a-zA-Z0-9_-]{60,92}", ref):
         raise SessionError(EXPIRED)
     try:
         raw = urlsafe_b64decode(ref[len(_PREFIX):] + "==")
@@ -55,11 +59,12 @@ def _unpack(grant, ref, mcp):
         if (not hmac.compare_digest(signature, _mac(grant.key, b"locator", payload, 16))
                 or _PREFIX + urlsafe_b64encode(raw).decode().rstrip("=") != ref):
             raise SessionError(EXPIRED)
-        version, origin, key, line, position, lo, hi, fid, anchor = _LOCATOR.unpack(payload)
+        version, origin, key, line, position, lo, hi, fid, anchor = _LOCATOR.unpack_from(payload)
+        offsets = [position] + [n for n, in struct.iter_unpack(">H", payload[_LOCATOR.size:])]
         source = _KEYS[key]
         if version != 1 or origin != int(mcp) or source not in grant.sources:
             raise SessionError(EXPIRED)
-        return source, line, position, (lo, hi), fid, anchor
+        return source, line, offsets, (lo, hi), fid, anchor
     except (IndexError, ValueError, struct.error):
         raise SessionError(EXPIRED) from None
 
@@ -123,18 +128,22 @@ def _match(patterns, text):
         if hit is None:
             return None
         positions.append(hit.start())
-    offset = min(positions)
+    positions = sorted(set(positions))
     if len(folded) == len(text):
-        return offset
-    # Translate an offset after case-fold expansion or width normalization back to the original.
-    lo, hi = 0, len(text)
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if len(_normalize(text[:mid])) <= offset:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
+        return positions
+
+    def original_offset(offset):
+        # Unicode case folding may change the length before a match.
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if len(_normalize(text[:mid])) <= offset:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    return [original_offset(n) for n in positions]
 
 
 def _clip(text, position, budget):
@@ -143,6 +152,24 @@ def _clip(text, position, budget):
     start = max(0, min(position - budget // 4, len(text) - budget))
     end = start + budget
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _excerpt(text, offsets):
+    if len(offsets) == 1 or offsets[-1] - offsets[0] <= READ_CHARS * 3 // 4 - MAX_QUERY:
+        return _clip(text, offsets[0], READ_CHARS)
+    # Preserve evidence for widely separated AND terms without presenting
+    # discontinuous parts of the same message as a single continuous quote.
+    separator = "\n[…]\n"
+    width = (READ_CHARS - (len(offsets) - 1) * len(separator)) // len(offsets)
+    spans = []
+    for offset in offsets:
+        start = max(0, min(offset - width // 4, len(text) - width))
+        if spans and start <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], start + width)
+        else:
+            spans.append((start, start + width))
+    return (("…" if spans[0][0] else "") + separator.join(text[a:b] for a, b in spans)
+            + ("…" if spans[-1][1] < len(text) else ""))
 
 
 def _finish(scan, mcp, data):
@@ -186,15 +213,15 @@ def search(project, query, *, source="", role="user", since="", until="", limit=
         for msg in rows:
             if role != "all" and role != msg.role:
                 continue
-            position = _match(patterns, msg.text)
-            if position is None:
+            offsets = _match(patterns, msg.text)
+            if offsets is None:
                 continue
             found += 1
             if len(hits) == limit and msg.timestamp < hits[-1][0]:
                 continue
-            ref = _locator(grant, _identity(grant, item), item.source, msg, position, dates, mcp)
+            ref = _locator(grant, _identity(grant, item), item.source, msg, offsets, dates, mcp)
             hit = dict(ref=ref, source=item.source, role=msg.role, timestamp=msg.timestamp,
-                       snippet=_clip(msg.text, position, 170), later_user=msg.line < last_user)
+                       snippet=_clip(msg.text, offsets[0], 170), later_user=msg.line < last_user)
             if item.variant != item.source:
                 hit["variant"] = item.variant
             hits.append((msg.timestamp, -index, msg.line, hit))
@@ -209,7 +236,7 @@ def read(project, ref, *, before=1, after=2, follow_up=False, mcp=False, home=No
     _number(after, 0, MAX_AFTER)
     if type(follow_up) is not bool:
         raise SessionError("后续追问选项应为布尔值。")
-    source, line, position, dates, fid, digest = _unpack(grant, ref, mcp)
+    source, line, offsets, dates, fid, digest = _unpack(grant, ref, mcp)
     scan = Scan(grant, home, focus=line, within=_window(dates))
     for item in scan.files((source,)):
         if not hmac.compare_digest(_identity(grant, item), fid):
@@ -227,7 +254,7 @@ def read(project, ref, *, before=1, after=2, follow_up=False, mcp=False, home=No
         messages = []
         for i in positions:
             m = rows[i]
-            text = _clip(m.text, position if i == at else 0, 1400 if i == at else 460)
+            text = _excerpt(m.text, offsets) if i == at else _clip(m.text, 0, 460)
             messages.append(dict(role=m.role, timestamp=m.timestamp, text=text, truncated=text != m.text,
                                  relation="match" if i == at else "later_user" if i >= end else "context"))
         return _finish(scan, mcp, {"source": source, "messages": messages, "has_earlier": start > 0,

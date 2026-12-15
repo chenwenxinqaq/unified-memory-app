@@ -291,6 +291,20 @@ class TranscriptTests(unittest.TestCase):
         self.assertTrue(all(h["later_user"] for h in self.search(until="2026-06-15")["hits"]))
         self.assertFalse(any(h["later_user"] for h in self.search(role="assistant", until="2026-06-15")["hits"][:4]))
 
+    def test_disjoint_keywords_are_preserved_in_one_bounded_read(self):
+        self.enable()
+        words = ["雪山", "北坡", "南涧", "小屋", "站台", "尾声"]
+        self.seed(("user", ("分隔文字" * 550).join(words)))
+        ref = self.ref(query=" ".join(reversed(words)))
+        self.assertLessEqual(len(ref), 95)
+        message = self.read(ref)["messages"][0]
+        self.assertTrue(message["truncated"])
+        self.assertLessEqual(len(message["text"]), 1402)
+        self.assertEqual(message["text"].count("\n[…]\n"), 5)
+        self.assertTrue(all(w in message["text"] for w in words))
+        with self.assertRaises(access.SessionError):
+            self.read(ref[:-16] + ("A" if ref[-16] != "A" else "B") + ref[-15:])
+
     def test_per_file_selection_vets_before_limiting_and_skips_hidden_neighbors(self):
         self.enable()
         turns = [("user", f"雪山 {i}") for i in range(40)]

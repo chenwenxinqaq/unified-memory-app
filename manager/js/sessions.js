@@ -217,7 +217,7 @@
         const head=node("div",null,"ev-turn-meta");
         head.append(node("strong",user(msg.role)),node("time",time(msg.timestamp)));
         if (msg.relation==="match") head.append(node("span","命中原话","ev-badge"));
-        if (msg.relation==="later_user") head.append(node("span","后续用户消息 · 省略中间轮次","ev-badge"));
+        if (msg.relation==="later_user") head.append(node("span","最后一条用户消息 · 省略中间轮次","ev-badge"));
         const p=node("p");highlight(p,msg.text);row.append(head,p);
         if (msg.truncated) row.append(node("small","仅显示片段"));
         pane.append(row);
