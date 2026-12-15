@@ -26,7 +26,19 @@
 
 ## 命令行
 
-跨项目示例中包含一项排除规则，开启后立即对之后新增的项目生效。下面只给本机手动查询授权。\n\n```sh\numem session enable --all-projects --source codex --source claude --exclude "$HOME/private"\numem session index\numem session search "青禾手册" --all-projects\numem session read "$REF" --all-projects --follow-up\numem session disable --all-projects\n```\n\n`index` 每次处理一批。检查 `coverage.pending` 确认待处理数量。只把 `search` 返回的 `project_id` 传给 `--project-id` 可缩小跨项目查询范围。\n\n单项目操作可在有权查阅的项目目录内运行。用 `umem session status` 可以查看本机授权，不扫描对话。以下例子使用当前物理工作目录。
+跨项目示例中包含一项排除规则，开启后立即对之后新增的项目生效。下面只给本机手动查询授权。
+
+```sh
+umem session enable --all-projects --source codex --source claude --exclude "$HOME/private"
+umem session index
+umem session search "青禾手册" --all-projects
+umem session read "$REF" --all-projects --follow-up
+umem session disable --all-projects
+```
+
+`index` 每次处理一批。检查 `coverage.pending` 确认待处理数量。只把 `search` 返回的 `project_id` 传给 `--project-id` 可缩小跨项目查询范围。
+
+单项目操作可在有权查阅的项目目录内运行。用 `umem session status` 可以查看本机授权，不扫描对话。以下例子使用当前物理工作目录。
 
 ```sh
 umem session status
