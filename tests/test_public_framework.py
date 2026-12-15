@@ -1913,8 +1913,17 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         bare = self.home / "team.git"
         subprocess.run([git, "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
         url = "https://github.com/example/team.git"
-        helper = core / "git-credential-manager"
-        helper.write_text("#!" + sys.executable + "\n" + r"""
+
+        def git_fixture(path, source):
+            # A desktop Python can live in "Unified Memory.app". A direct Python
+            # shebang would split that path and fail before the fake login starts.
+            script = path.with_suffix(".py")
+            script.write_text(source)
+            command = shlex.join([sys.executable, "-B", str(script)])
+            path.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+            path.chmod(0o755)
+
+        git_fixture(core / "git-credential-manager", r"""
 import os, subprocess, sys, time
 from pathlib import Path
 home = Path(os.environ["HOME"])
@@ -1939,8 +1948,7 @@ elif sys.argv[1] == "get":
             sys.exit(0)
     print("username=fixture\npassword=test-only")
 """)
-        wrapper = bindir / "git"
-        wrapper.write_text("#!" + sys.executable + "\n" + r"""
+        git_fixture(bindir / "git", r"""
 import os, subprocess, sys
 git = os.environ["REAL_GIT"]
 os.environ["GIT_EXEC_PATH"] = os.environ["REAL_GIT_CORE"]
@@ -1956,8 +1964,6 @@ if network is not None:
     args = ["-c", "url." + os.environ["TEST_BARE"] + ".insteadOf=" + os.environ["TEST_URL"], *args]
 os.execv(git, [git, *args])
 """)
-        helper.chmod(0o755)
-        wrapper.chmod(0o755)
         env = {**self.environment(), "REAL_GIT": git, "REAL_GIT_CORE": system_core,
                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(self.home / ".gitconfig"),
                "UNIFIED_MEMORY_GIT_HOME": str(bundle), "TEST_BARE": str(bare), "TEST_URL": url}
