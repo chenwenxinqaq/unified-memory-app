@@ -195,7 +195,7 @@ def _project(grant, path):
 
 def _diversify(groups, limit):
     """One representative per session. Prefer distinct projects, backfill when few exist."""
-    primary, reserve = [], []
+    primary, secondary, reserve = [], [], []
     seen, counts = set(), {}
     for _, hit in sorted(groups, key=lambda pair: pair[0], reverse=True):
         key = hit["project_id"]
@@ -203,10 +203,12 @@ def _diversify(groups, limit):
         counts[key] = counts.get(key, 0) + 1
         if copy in seen or counts[key] > 2:
             reserve.append(hit)
+        elif counts[key] == 2:
+            secondary.append(hit)
         else:
             primary.append(hit)
         seen.add(copy)
-    return (primary + reserve)[:limit]
+    return (primary + secondary + reserve)[:limit]
 
 
 def _search_all(grant, query, patterns, dates, source, role, limit, project_id, mcp, home):

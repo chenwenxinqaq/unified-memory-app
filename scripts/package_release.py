@@ -226,6 +226,7 @@ BENCHMARK_FILES = (
     "tests/test_session_web.py",
     "benchmarks/session_fixtures.py",
     "benchmarks/session_load.py",
+    "benchmarks/session_cross.py",
     "benchmarks/quality.py",
     "benchmarks/quality_cases.py",
     "benchmarks/quality_view.html",

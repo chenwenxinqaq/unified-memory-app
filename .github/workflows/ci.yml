@@ -51,6 +51,11 @@ jobs:
       - name: Show the quality report even on regression
         if: always() && matrix.os == 'ubuntu-latest' && matrix.python == '3.13' && hashFiles('dist/quality/REPORT.md') != ''
         run: cat dist/quality/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare cross-project rankings and check indexed results against linear search
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: |
+          set -o pipefail
+          python -B benchmarks/session_cross.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Smoke-test the packaged CLI archive
         run: |
           python -B scripts/package_release.py --cli
