@@ -45,6 +45,7 @@ SCRIPT_PARTS = (
     "motion.js",
     "plans.js",
     "quota.js",
+    "sessions.js",
     "reading-position.js",
     "workbench.js",
 )
@@ -73,7 +74,7 @@ def load_style(desktop=None):
     parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css", "quotas.css", "motion.css", "plans.css"))
     parts.extend(("chrome.css", "documents.css", "panels.css", "catalog.css", "clients.css",
                   "activity.css", "sharing.css", "approvals.css", "illustrations.css", "forms.css",
-                  "transitions.css"))
+                  "sessions.css", "transitions.css"))
     return b"\n".join((STYLES_DIR / name).read_bytes() for name in parts)
 
 

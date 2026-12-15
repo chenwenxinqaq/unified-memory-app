@@ -124,11 +124,15 @@ def _canonical(project, home=None):
         raise SessionError(message) from None
 
 
-def change(project, sources=(), *, allow_mcp=False, remove=False, revision=None, home=None):
+def change(project, sources=(), *, allow_mcp=False, remove=False, revision=None, home=None, operation=None):
     """Explicit local UI / CLI action only. Reissuing a grant invalidates earlier references."""
     if not remove:
         path = _canonical(project, home)
+        if operation == "save" and str(path) != project:
+            raise SessionError(STALE)
         project = str(path)
+        if not _valid_location(project):
+            raise SessionError(DENIED)
         if (not isinstance(sources, (list, tuple)) or not sources
                 or any(not isinstance(s, str) or s not in SOURCES for s in sources)
                 or type(allow_mcp) is not bool):
@@ -143,6 +147,10 @@ def change(project, sources=(), *, allow_mcp=False, remove=False, revision=None,
                 raise SessionError(STALE)
             del grants[project]
         else:
+            if operation == "add" and project in grants:
+                raise SessionError("该项目已添加，请在「管理访问」中修改。")
+            if operation == "save" and project not in grants:
+                raise SessionError(STALE)
             if project not in grants and len(grants) >= MAX_PROJECTS:
                 raise SessionError("项目数量已达上限，请先移除不再使用的项目。")
             grants[project] = Grant(project, _identity(path), tuple(s for s in SOURCES if s in sources),

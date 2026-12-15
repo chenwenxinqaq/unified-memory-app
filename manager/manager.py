@@ -50,6 +50,7 @@ import environment_scope  # noqa: E402
 import library_actions  # noqa: E402
 import memory_import  # noqa: E402
 import secret_guard  # noqa: E402
+import session_api  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
 import upkeep  # noqa: E402
@@ -574,7 +575,9 @@ class Handler(BaseHTTPRequestHandler):
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
                 or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
-                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas"}
+                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "sessions"}
+                or (view == "sessions" and (key != "primary" or self.libraries[key].role != "personal"
+                                            or tab != "memory" or topic_path or "entry" in params or raw_mode))
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or import_client not in memory_import.CLIENTS))
                 or (view == "l0_review" and (key != "primary" or tab != "memory"))
             ):
@@ -663,7 +666,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.known_host() or (origin and origin != expected_origin):
             self.respond(HTTPStatus.FORBIDDEN, "请求来源无效。", "text/plain; charset=utf-8")
             return
+        if self.path in session_api.ROUTES and (origin != expected_origin or not self._wants_json()):
+            self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请从本机工作台发起会话查证。"})
+            return
         allowed_routes = {
+            *session_api.ROUTES,
             "/save",
             "/save_index",
             "/archive_topic",
@@ -755,6 +762,13 @@ class Handler(BaseHTTPRequestHandler):
             })
         except InvalidEntry as exc:
             self.page(HTTPStatus.BAD_REQUEST, error=str(exc))
+            return
+        if self.path in session_api.ROUTES:
+            if fields.get("library") != "primary" or self.libraries["primary"].role != "personal":
+                self.respond_json(HTTPStatus.FORBIDDEN, {"error": "会话查证仅在个人工作台可用。"})
+                return
+            status, result = session_api.dispatch(self.path, fields, getattr(self.server, "agent_home", None))
+            self.respond_json(status, result)
             return
         self._draft_memory_scope = fields.get("memory_scope", "")
         if self.path == "/memory_import":

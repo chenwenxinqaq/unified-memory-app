@@ -116,10 +116,15 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
                       f'<b class="wb-tag layer-badge layer-{code}">{code}</b><span>{text}</span><small data-count="{code}">{count}</small></a>')
     links = []
     quota_badge = agent_quota.sidebar_alert_badge(home=agent_home)
-    for name, text, fields in (("activity", "读写动态", {"view": "activity"}), ("quotas", "Agent 用量", {"view": "quotas"}),
-                               ("skills", "技能", {"tab": "skills"}),
-                               ("clients", "客户端接入", {"view": "clients"}), ("sync_hub", "共享与同步", {"view": "sync_hub"}),
-                               ("index", "记忆规则与索引", {"view": "index"})):
+    workspace = [("activity", "读写动态", {"view": "activity"}),
+                 ("quotas", "Agent 用量", {"view": "quotas"}),
+                 ("skills", "技能", {"tab": "skills"})]
+    if key == "primary" and library.role == "personal":
+        workspace.insert(1, ("sessions", "会话查证", {"view": "sessions"}))
+    management = [("clients", "客户端接入", {"view": "clients"}),
+                  ("sync_hub", "共享与同步", {"view": "sync_hub"}),
+                  ("index", "记忆规则与索引", {"view": "index"})]
+    for name, text, fields in workspace + management:
         glyph = "sync" if name == "sync_hub" else name
         badge_html = ""
         if name == "quotas" and quota_badge:
@@ -157,8 +162,8 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
     <div class="wb-rail-scroll">
       <nav class="wb-views" aria-label="待处理事项"><h2>记忆库</h2>{"".join(rows)}</nav>
       <nav class="wb-layers" aria-label="记忆分层"><h2>记忆分层</h2>{"".join(layers)}</nav>
-      <nav class="wb-tools" aria-label="工作区"><h2>工作区</h2>{"".join(links[:3])}</nav>
-      <nav class="wb-manage" aria-label="管理"><h2>管理</h2>{"".join(links[3:])}</nav>
+      <nav class="wb-tools" aria-label="工作区"><h2>工作区</h2>{"".join(links[:len(workspace)])}</nav>
+      <nav class="wb-manage" aria-label="管理"><h2>管理</h2>{"".join(links[len(workspace):])}</nav>
     </div>
     <div class="wb-bottom">
       <div><a href="{escape(query(library=key, view='activity'))}" class="wb-status">{status}</a>{update}</div>

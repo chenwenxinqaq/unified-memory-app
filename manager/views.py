@@ -80,6 +80,7 @@ from ui.activity import (
     render_overview,
 )
 from ui.quotas import render_quotas_panel
+from ui.sessions import render as render_sessions
 
 from ui.skills import filter_skills, render_skills_overview, render_skills_tab
 from ui.navigation import (
@@ -491,6 +492,9 @@ def render(
             key, agent_home=agent_home, root=library.root, token=token, readonly=library.is_readonly, return_view="activity",
             store=library.store, filters=filters.params(), libraries=libraries,
         )
+    elif view == "sessions":
+        heading = "会话查证"
+        reader = render_sessions(token, agent_home)
     elif view == "quotas":
         heading = "Agent 用量"
         reader = render_quotas_panel(key, token, service=quota_service, agent_home=agent_home)
@@ -681,7 +685,7 @@ def render(
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)
-    settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas"}
+    settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas", "sessions"}
     reading = not (home or settings or editor_html)
     memory_tab = not settings and section != "index"
     mode_tabs = (

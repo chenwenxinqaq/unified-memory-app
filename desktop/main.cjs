@@ -375,6 +375,10 @@ function registerUpdateIpc() {
     return true;
   }));
   ipcMain.handle('umem:update-dismiss-notice', wrap(() => ensureUpdater().setNotice(null)));
+  ipcMain.handle('umem:choose-session-project', wrap(async () => {
+    const result = await dialog.showOpenDialog(win, { title: '选择查证项目', properties: ['openDirectory'] });
+    return result.canceled ? '' : (result.filePaths[0] || '');
+  }));
   ipcMain.handle('umem:copy-text', wrap((text) => {
     clipboard.writeText(String(text ?? ''));
     return true;

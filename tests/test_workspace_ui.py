@@ -129,7 +129,7 @@ class WorkspaceTemplates(IsolatedWorkspace):
         for desktop, template in [(False, "page.html"), (True, "desktop.html")]:
             manager.configure_ui(desktop=desktop, template=Template((ROOT / "manager" / template).read_text()))
             cases = [{}, {"tab": "skills"}, {"topic_path": "methods/demo.md"}]
-            cases += [dict(view=v) for v in ("activity", "quotas", "clients", "sync_hub", "conflicts",
+            cases += [dict(view=v) for v in ("activity", "sessions", "quotas", "clients", "sync_hub", "conflicts",
                                              "index", "edit_index", "l0_review", "upkeep", "new")]
             for args in cases:
                 with self.subTest(desktop=desktop, args=args):

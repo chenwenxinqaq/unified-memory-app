@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('umemDesktop', {
   openReleasePage: url => ipcRenderer.invoke('umem:update-open-page', url),
   openUpdateLog: () => ipcRenderer.invoke('umem:update-open-log'),
   dismissNotice: () => ipcRenderer.invoke('umem:update-dismiss-notice'),
+  chooseSessionProject: () => ipcRenderer.invoke('umem:choose-session-project'),
   copyText: text => ipcRenderer.invoke('umem:copy-text', String(text ?? '')),
   onUpdateState: listener => {
     if (typeof listener !== 'function') return () => {};

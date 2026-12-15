@@ -57,7 +57,7 @@ BRAND = """<svg class="symbol" width="34" height="34" viewBox="0 0 36 36" aria-h
 <path d="M17.9 1.46a4 4 0 0 1 1.9.44l13 6.7c1.5.8 1.5 2.7 0 3.5l-13 6.7a4 4 0 0 1-1.9.43Z" fill="#cdd8ff"/></svg>"""
 
 _NAMES = {
-    "library": "记忆库", "activity": "读写动态", "quotas": "Agent 用量", "skills": "技能",
+    "library": "记忆库", "activity": "读写动态", "sessions": "会话查证", "quotas": "Agent 用量", "skills": "技能",
     "skill": "技能文档", "clients": "客户端接入", "memory_import": "导入确认",
     "sync_hub": "共享与同步", "conflicts": "冲突处理", "index": "记忆规则与索引",
     "l0_review": "约束审批", "upkeep": "整理日报", "edit_index": "编辑索引",
@@ -109,7 +109,7 @@ def extras(key, screen="library"):
                               ("quotas", "用量", {"view": "quotas"}), ("skills", "技能", {"tab": "skills"})):
         state = ' aria-current="page"' if slug == section else ""
         dock.append(f'<a href="{escape(query(library=key, **opts))}"{state}>{glyph(slug, 20)}<span>{label}</span></a>')
-    state = ' aria-current="page"' if section in {"clients", "sync_hub", "index"} else ""
+    state = ' aria-current="page"' if section in {"clients", "sync_hub", "index", "sessions"} else ""
     dock.append(f'<button type="button" aria-controls="wb-rail" aria-expanded="false"{state}>{glyph("more", 20)}<span>更多</span></button>')
     return f"""<button class="wb-scrim" type="button" aria-label="收起导航" tabindex="-1"></button>
     <nav class="portable-nav" aria-label="常用页面">{''.join(dock)}</nav>

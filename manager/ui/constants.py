@@ -37,6 +37,7 @@ _EMPTY_ENTRY = Entry()
 NAV_ICONS = {
     "library": '<path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z"/><path d="M5 17a3 3 0 013-3h11"/>',
     "activity": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    "sessions": '<path d="M10 18H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v4M7 8h8M7 12h3"/><circle cx="16" cy="15" r="4"/><path d="m19 18 3 3"/>',
     "quotas": '<path d="M4 19h16"/><path d="M7 15v-4"/><path d="M12 15V6"/><path d="M17 15v-7"/>',
     "skills": '<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',
     "upkeep": '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/>',
