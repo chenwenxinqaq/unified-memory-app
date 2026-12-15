@@ -751,6 +751,8 @@ class Scenario {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const rail = link.closest(".wb-rail");
             await Promise.all(rail.getAnimations().map(a => a.finished.catch(() => {})));
+            // Animation.finished resolves before the transitionend handler adjusts scrollTop.
+            await new Promise(resolve => requestAnimationFrame(resolve));
             const area = link.closest(".wb-rail-scroll").getBoundingClientRect();
             const r = link.getBoundingClientRect();
             return r.top >= area.top - 1 && r.bottom <= area.bottom + 1 &&
