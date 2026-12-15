@@ -23,7 +23,7 @@ async function scenario(browser, url, width, height, dark) {
       return route.abort();
     }
     const text = decodeURIComponent(target.href);
-    if (["青禾", "白桦", "s1_", project].some(value => text.includes(value))) errors.push("Evidence in URL");
+    if (["青禾", "白桦", "s1_", "s2_", project].some(value => text.includes(value))) errors.push("Evidence in URL");
     if (target.pathname.startsWith("/api/sessions/")) {
       if (request.method() !== "POST") errors.push("Expected POST only");
       requests.push(target.pathname.split("/").pop());
@@ -44,7 +44,7 @@ async function scenario(browser, url, width, height, dark) {
     const clipped = await page.evaluate(() => {
       const nodes = [document.documentElement, ...document.querySelectorAll(
         "#session-evidence, .ev-header, .ev-settings, .ev-sources, .ev-source, .ev-filters, .ev-filter, " +
-        ".ev-turn, .ev-form-actions, .ev-directory, #ev-search, .ev-reader, .ev-board, .ev-matches, .ev-section-title"
+        ".ev-modes, .ev-index-row, .ev-turn, .ev-form-actions, .ev-directory, #ev-search, .ev-reader, .ev-board, .ev-matches, .ev-section-title"
       )];
       return nodes.filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 2)
                   .map(n => [n.id || n.className, n.clientWidth, n.scrollWidth]);
@@ -119,6 +119,59 @@ async function scenario(browser, url, width, height, dark) {
     check("revoked", await el("header").isHidden() && await el("find").isHidden());
     check("no stale grant UI", !await el("mcp").isChecked() && !(await page.locator(".ev-source input:checked").count())
           && await el("revoke").isHidden() && await el("save").isEnabled() && !(await el("path").inputValue()));
+    const indexCalls = requests.filter(x=>x==="index").length;
+    await el("path").fill(project);
+    await page.locator('.ev-source input[value="codex"]').check();
+    await click("save");
+    await el("widen").waitFor();
+    await click("widen");
+    check("no widening prefill", !await el("mcp").isChecked() &&
+      !await page.locator(".ev-source input:checked").count() && await el("path").isDisabled());
+    await page.locator('.ev-source input[value="codex"]').check();
+    await el("mcp").check();
+    check("range summary", (await el("scope-summary").textContent()).includes("对 Agent 开放"));
+    await capture("all-settings");
+    await click("save");
+    await el("index").waitFor();
+    check("agent scope", (await el("access").textContent())==="Agent 已授权" &&
+      await el("project").inputValue()==="*" && await el("role").inputValue()==="all");
+    check("not indexing on grant", requests.filter(x=>x==="index").length===indexCalls);
+    await click("index");
+    await el("coverage").getByText(/2 个项目/).waitFor();
+    await el("query").fill("青禾手册");
+    await click("submit");
+    await el("hits").locator("button").first().waitFor();
+    const both = await el("hits").textContent();
+    check("two named projects", both.includes("流光工作室") && both.includes("另一个项目"));
+    await el("hits").locator("button").filter({hasText:"流光工作室"}).click();
+    await el("only").waitFor();
+    check("match first", await el("thread").locator(".ev-turn").first().getAttribute("data-relation")==="match");
+    await capture("all-read");
+    await click("only");
+    await el("narrow").waitFor();
+    await el("hits").locator("button").first().waitFor();
+    check("narrow to hit", (await el("hits").locator("button").count())===1 &&
+      !(await el("hits").textContent()).includes("另一个项目"));
+    await click("narrow");
+    await el("hits").locator("button").nth(1).waitFor();
+    await click("manage");
+    await el("excluded").fill(project);
+    await click("save");
+    await el("query").waitFor();
+    await el("query").fill("青禾手册");
+    await click("submit");
+    await el("hits").locator("button").first().waitFor();
+    check("exclusion applied", !((await el("hits").textContent()).includes("流光工作室")));
+    await click("manage");
+    await click("revoke");await click("revoke");
+    await el("widen").waitFor();
+    check("revocation restores exact consent", await el("project").inputValue()===project &&
+      await el("role").inputValue()==="user" && await el("index").isHidden() && !await el("mcp").isChecked());
+    await click("manage");
+    await click("revoke");await click("revoke");
+    await el("off").waitFor();
+    check("cross-project ephemeral", !await page.evaluate(() => [localStorage,sessionStorage].some(store =>
+      ["青禾手册", "另一个项目", "s2_"].some(value => JSON.stringify(store).includes(value)))));
     assert.deepEqual(errors, []);
     checks.push("no remote requests or page errors");
     console.log(name, checks.length, "passed");

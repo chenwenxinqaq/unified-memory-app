@@ -65,6 +65,28 @@ def discard(grant, home=None):
         return False
 
 
+def summary(grant, home=None):
+    """Local dashboard counts only. Never start discovery or create an index here."""
+    path = _path(grant, home)
+    db = None
+    try:
+        if not path.exists():
+            return {}
+        _private(path.parent, directory=True)
+        _private(path)
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.05)
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
+            return {}
+        projects, files = db.execute("SELECT count(DISTINCT project),count(project) FROM logs").fetchone()
+        return dict(projects=projects, files=files, messages=db.execute("SELECT count(*) FROM turns").fetchone()[0])
+    except (OSError, sqlite3.Error, SessionError):
+        return {}
+    finally:
+        if db is not None:
+            db.close()
+
+
 def _open(grant, home):
     path = _path(grant, home)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

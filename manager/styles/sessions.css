@@ -171,3 +171,32 @@
   .ev-turn {animation:ev-in 155ms var(--ease) both}
   @keyframes ev-in {from {opacity:.2;transform:translateY(3px)} to {opacity:1;transform:none}}
 }
+
+/* Scoped access and local index status. */
+.ev-intro {color:var(--text-secondary);max-width:68em;text-wrap:pretty}
+.ev-modes {display:flex;gap:3px;padding:4px;background:var(--surface-subtle);border:1px solid var(--line);border-radius:10px}
+.ev-modes button,.ev-narrow {font:inherit;border:1px solid transparent;border-radius:7px;background:none;color:var(--text-secondary);padding:6px 10px}
+.ev-modes button {flex:1;font-weight:530}
+.ev-modes button[aria-pressed=true] {background:var(--surface);border-color:var(--line);box-shadow:var(--lift);color:var(--primary)}
+.ev-wide-fields {display:grid;gap:22px;min-width:0}
+#ev-excluded {resize:vertical;font:inherit;min-height:68px;background:var(--surface);color:var(--text);border:1px solid var(--line-strong);border-radius:8px;padding:9px 12px;min-width:0}
+#ev-excluded:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+.ev-consent-note {font-size:13px;padding:10px 13px;color:var(--primary);background:var(--primary-soft);border-radius:8px;overflow-wrap:anywhere}
+.ev-index-row,.ev-index-row>div {display:flex;gap:9px;align-items:center;min-width:0;color:var(--text-secondary);font-size:13px}
+.ev-index-row {justify-content:space-between;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:11px}
+.ev-index-row .glyph,.ev-index-row button {flex-shrink:0}
+.ev-index-row .glyph {color:var(--primary)}
+.ev-narrow {grid-column:1/-1;justify-self:start;max-width:100%;overflow-wrap:anywhere;font-size:13px;background:var(--primary-soft);color:var(--primary)}
+.ev-project-name,.ev-hit-project {font-weight:560;color:var(--primary);overflow-wrap:anywhere;font-size:13px}
+.ev-project-name {padding-top:7px}
+.ev-hit-project {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:100%;display:block}
+.ev-hit-meta {flex-wrap:wrap;gap:4px 8px}
+.ev-scope #ev-project {max-width:min(320px,65%)}
+.ev-scope {min-width:min(235px,100%)}
+@container (max-width:640px) {
+  .ev-actions .btn {white-space:nowrap;min-width:fit-content}
+  .ev-index-row>div {align-items:start}
+  .ev-index-row .glyph {margin-top:2px}
+  .ev-reader .ev-section-title {flex-wrap:wrap}
+  .ev-index-row {gap:5px}
+}

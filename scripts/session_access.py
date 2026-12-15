@@ -168,8 +168,10 @@ def status(home=None):
         projects.append(dict(project=g.project, sources=list(g.sources), allow_mcp=g.allow_mcp,
                              active=g.active() and not excluded, excluded=excluded))
     if wide:
+        from session_index import summary
         projects.insert(0, dict(project=ALL, sources=list(wide.sources), allow_mcp=wide.allow_mcp,
-                                active=wide.active(), exclusions=list(wide.excluded)))
+                                active=wide.active(), exclusions=list(wide.excluded),
+                                index=summary(wide, home) if wide.active() else {}))
     return {"revision": revision, "projects": projects, "enabled": any(p["active"] for p in projects)}
 
 

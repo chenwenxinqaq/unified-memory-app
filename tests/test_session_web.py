@@ -88,6 +88,40 @@ class SessionWebTests(unittest.TestCase):
         self.assertFalse(state["projects"][0]["allow_mcp"])
         self.defaults["revision"] = state["revision"]
 
+    def test_wide_grant_requires_separate_consent_and_supports_refresh_and_revocation(self):
+        other = self.home / "Other"
+        fixture.seed(self.home, other, "codex", "case", [("assistant", "查证样本在另一个项目")])
+        self.defaults["project"] = "*"
+        wide = {**self.options, "operation": "enable-all", "exclusions": ""}
+        self.post("change", 400, **wide)
+        self.post("change", 400, **self.options)
+        self.post("index", 400)
+        self.assertFalse(access.config_path(self.home).exists())
+        with patch.object(session_sources.Scan, "files", side_effect=AssertionError):
+            data = self.post("change", **wide, include_future="1")
+            self.assertFalse(data["projects"][0]["allow_mcp"])
+            self.post("index", 409)
+            self.defaults["revision"] = data["revision"]
+            self.post("index", 403, library="other")
+            self.post("index", 400, path="/")
+            self.assertIn("会话查证", self.request("/?view=sessions"))
+        indexed = self.post("index")
+        self.assertEqual(indexed["coverage"]["projects"], 1)
+        with patch.object(session_sources.Scan, "files", side_effect=AssertionError):
+            self.assertEqual(access.status(self.home)["projects"][0]["index"],
+                             {"messages": 1, "projects": 1, "files": 1})
+        data = self.post("search", query="查证样本")
+        hit = data["hits"][0]
+        self.assertEqual(hit["project"], "Other")
+        self.assertNotIn(str(other), str(data))
+        self.assertTrue(self.post("read", ref=hit["ref"])["messages"])
+        self.post("change", 400, confirm="1", operation="remove")
+        wide["exclusions"] = str(other)
+        self.defaults["revision"] = self.post("change", **wide, include_future="1")["revision"]
+        self.post("read", 400, ref=hit["ref"])
+        self.assertFalse(self.post("search", query="查证样本")["hits"])
+        self.assertFalse(self.post("change", confirm="1", operation="remove-all")["enabled"])
+
     def test_no_discovery_on_render_or_change_personal_only(self):
         with patch.object(session_sources.Scan, "files", side_effect=AssertionError):
             page = self.request("/?view=sessions")

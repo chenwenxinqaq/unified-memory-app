@@ -20,12 +20,14 @@ def render(token, home=None):
     data = escape(json.dumps(state, ensure_ascii=False))
     return f'''<section class="evidence" id="session-evidence" data-state="{data}"
           data-csrf="{escape(token)}" data-environment="{escape(environment_scope.current_environment_id())}">
+      <p class="ev-intro" id="ev-intro">让 Agent 从历史对话里找依据。选择可查的项目和客户端，也可只在本机手动搜索。</p>
       <div class="ev-header" id="ev-header" hidden>
         <div class="ev-scope">
           {glyph("folder", 18)}<select id="ev-project" aria-label="已授权项目"></select>
           <span class="ev-badge" id="ev-access"></span>
         </div>
         <div class="ev-actions">
+          <button class="btn btn-secondary btn-compact" id="ev-widen" type="button" hidden>{glyph("search",16)}设置跨项目搜索</button>
           <button class="btn btn-secondary btn-compact" id="ev-manage" aria-controls="ev-settings" aria-expanded="false" type="button">{glyph("preferences", 16)}管理访问</button>
           <button class="btn btn-ghost btn-compact" id="ev-add" type="button">{glyph("plus", 16)}添加项目</button>
         </div>
@@ -35,16 +37,27 @@ def render(token, home=None):
         <form id="ev-grant" method="post" autocomplete="off">
           <div class="ev-section-title"><h2 id="ev-grant-title">选择要查证的项目</h2>
             <span class="ev-badge" id="ev-off">{glyph("shield", 14)}默认关闭</span></div>
-          <label class="ev-field"><span>项目目录</span>
+          <div id="ev-modes" class="ev-modes" role="group" aria-label="访问范围">
+            <button id="ev-mode-one" type="button" aria-pressed="true">指定项目</button>
+            <button id="ev-mode-all" type="button" aria-pressed="false">所有项目</button>
+          </div>
+          <label class="ev-field" id="ev-one-field"><span>项目目录</span>
             <span class="ev-directory"><input type="text" id="ev-path" maxlength="2048" placeholder="输入项目文件夹的绝对路径" spellcheck="false" required>
             <button class="btn btn-secondary" id="ev-pick" type="button" hidden>选择文件夹</button></span>
           </label>
-          <p class="ev-help">只查工作目录完全一致的会话。无法确认所属项目的记录会跳过。</p>
+          <p class="ev-help" id="ev-one-help">只查工作目录与此路径完全一致的会话。</p>
+          <div class="ev-wide-fields" id="ev-wide-fields" hidden>
+            <label class="ev-field"><span>排除目录 <small>可选</small></span>
+              <textarea id="ev-excluded" rows="2" maxlength="16000" spellcheck="false" placeholder="每行一个绝对路径，包含子目录"></textarea>
+            </label>
+            <p class="ev-help">包含所选来源中已有及未来项目。排除规则也会暂停相关的单项目授权，直至移除排除规则或关闭跨项目搜索。</p>
+          </div>
           <fieldset><legend>允许读取的本机来源</legend><div class="ev-sources">{sources}</div></fieldset>
           <label class="ev-consent"><input type="checkbox" id="ev-mcp">
             <span><strong>允许 Agent 通过 MCP 查证</strong>
-            <small>若开启，从此项目目录启动的 MCP 客户端也可读取片段，内容可能随对话发送给所用模型。工具列表可能需要重连后更新。</small></span>
+            <small id="ev-agent-help">从此目录启动的 MCP 客户端可读取片段。内容可能随对话发送给所用模型。</small></span>
           </label>
+          <div id="ev-scope-summary" class="ev-consent-note" hidden></div>
           <div class="ev-form-actions">
             <button type="button" class="btn btn-danger-ghost" id="ev-revoke" hidden>撤销访问</button>
             <button type="button" class="btn btn-secondary" id="ev-cancel" hidden>取消</button>
@@ -61,17 +74,22 @@ def render(token, home=None):
             <circle cx="147" cy="50" r="15" stroke="currentColor" stroke-width="3" fill="var(--primary-soft)"/>
             <path d="m158 61 12 12" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
           </svg>
-          <h2>需要时，回到原话</h2>
-          <p>从当时的一句话找起，对照前后文和后续修改。历史消息不能作为新的操作授权。</p>
-          <ul><li>{glyph("search",16)}提交搜索后才读取</li><li>{glyph("eye",16)}仅显示用户和助手文本</li>
-          <li>{glyph("shield",16)}不建立持久索引，不同步到记忆库</li></ul>
-          <small>常见凭据会被过滤，仍请只选择允许查阅的项目与客户端。</small>
+          <h2>“上次为什么改了方案？”</h2>
+          <p>授权后，Agent 可以先找相关对话，再按需核对原话和后续更正。选择所有项目时，你无需记得在哪个项目聊过。</p>
+          <ul><li>{glyph("search",16)}用关键词找出处</li><li>{glyph("eye",16)}只返回用户和助手发言</li>
+          <li>{glyph("shield",16)}原话不会自动写入记忆库</li></ul>
+          <small id="ev-storage">单项目按需扫描，不建立持久索引。常见凭据会被过滤，仍请谨慎选择来源。</small>
         </aside>
       </div>
       <div id="ev-find" hidden>
+        <div class="ev-index-row" id="ev-index-row" hidden>
+          <div>{glyph("grid",16)}<span id="ev-coverage" role="status"></span></div>
+          <button type="button" id="ev-index" class="btn btn-ghost btn-compact">更新索引</button>
+        </div>
         <form id="ev-search" method="post" autocomplete="off">
+          <button id="ev-narrow" type="button" class="ev-narrow" hidden></button>
           <div class="ev-searchbar"><div>{glyph("search",20)}
-            <input type="search" aria-label="搜索会话原话" id="ev-query" required maxlength="128" spellcheck="false" placeholder="输入原话或关键词，用空格组合">
+            <input type="search" aria-label="搜索会话原话" id="ev-query" required maxlength="128" spellcheck="false" placeholder="搜当时用过的词、编号或命令">
           </div><button type="submit" class="btn btn-primary" id="ev-submit">查找原话</button></div>
           <button type="button" id="ev-filter-toggle" class="btn btn-ghost btn-compact"
                   aria-expanded="false" aria-controls="ev-filters">筛选条件 · 用户</button>
@@ -86,17 +104,18 @@ def render(token, home=None):
         <div id="ev-warnings" class="ev-feedback ev-warning" role="status" hidden></div>
         <div class="ev-empty" id="ev-empty" role="status">
           <span class="ev-glyph">{glyph("search",24)}</span>
-          <h2 id="ev-empty-title">从记得的一句话找起</h2>
-          <p id="ev-empty-text">可以搜两个字的短词、命令或版本号。多个关键词须出现在同一条消息里。</p>
+          <h2 id="ev-empty-title">先搜关键词，再核对是谁说的</h2>
+          <p id="ev-empty-text">例如搜「交付日期」，查看当时的答复和后续更正。用空格分隔的词须出现在同一条消息里。</p>
         </div>
         <div class="ev-board" id="ev-board" hidden>
-          <div class="ev-matches"><div class="ev-section-title"><h2 id="ev-count"></h2><small>时间倒序</small></div>
+          <div class="ev-matches"><div class="ev-section-title"><h2 id="ev-count"></h2><small id="ev-order">时间倒序</small></div>
             <nav id="ev-hits" aria-label="会话匹配片段"></nav></div>
           <section class="ev-reader" aria-labelledby="ev-reader-title">
             <div class="ev-section-title">
               <button id="ev-back" type="button" class="btn btn-ghost btn-compact" aria-label="返回匹配列表">{glyph("return",16)}列表</button>
               <h2 id="ev-reader-title" tabindex="-1">原话与上下文</h2>
-              <button id="ev-more" type="button" class="btn btn-secondary btn-compact" hidden>展开更多</button></div>
+              <button id="ev-only" type="button" class="btn btn-ghost btn-compact" hidden>仅查此项目</button>
+              <button id="ev-more" type="button" class="btn btn-secondary btn-compact" hidden>展开前后文</button></div>
             <div id="ev-thread" aria-live="polite"></div>
             <p class="ev-caveat">{glyph("clock",15)}原话仅作历史证据。请核对后续更正与当前状态。</p>
           </section>
