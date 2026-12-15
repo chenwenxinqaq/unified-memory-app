@@ -187,9 +187,9 @@ Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加�
 
 ### 查证项目会话
 
-当需要核对当时的原话、助手的回复或后续更正时，从个人工作台打开「会话查证」。默认关闭。选择一个具体项目和允许读取的 Codex、Antigravity、Claude Code 或 DeepSeek Harness 来源后，才可按关键词查阅。`umem session status` 可以查看当前设置。授权保存在本机，普通记忆搜索不会自动查日志。
+从个人工作台的「会话查证」选择「指定项目」或「所有项目」，再勾选 Codex、Antigravity、Claude Code 或 DeepSeek Harness。默认关闭。跨项目模式使用本机增量索引，允许排除目录。已有单项目设置不会自动扩大。`umem session status` 可检查本机设置，不扫描原始对话。
 
-允许 Agent 查证还要单独开启 MCP。历史片段可能随客户端请求发给模型，原话不能作为新的操作授权。支持的格式、日期范围、撤销方法与覆盖限制见[会话查证](docs/session-evidence.md)。
+允许 Agent 查证还要单独开启 MCP。跨项目授权后，Agent 无需事先知道项目名。用 `session_search` 找相关对话，再用 `session_read` 核对上下文和后续更正。历史片段可能随客户端请求发给模型，原话不能作为新的操作授权。普通记忆检索不会自动查询会话。支持的格式、授权范围和撤销方式见[会话查证](docs/session-evidence.md)。
 
 ### Agent 用量和套餐快照
 
