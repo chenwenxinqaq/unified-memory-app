@@ -174,6 +174,16 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in self.read(self.ref(), after=4, follow_up=True)["messages"]],
                          ["雪山合法内容", "公开摘要"])
 
+    def test_codex_review_prompts_are_not_user_evidence(self):
+        self.enable()
+        question = "为什么会弹出【记忆沉淀检查】？雪山案例请帮我查一下"
+        self.seed(("user", "  【记忆沉淀检查】雪山内容应该写回吗？"),
+                  ("user", '<hook_prompt event="Stop">\n【记忆沉淀检查】雪山</hook_prompt>'),
+                  ("user", question), ("assistant", "可以。"))
+        result = self.search()
+        self.assertEqual([h["snippet"] for h in result["hits"]], [question])
+        self.assertEqual([m["text"] for m in self.read(self.ref(), before=3)["messages"]], [question, "可以。"])
+
     def test_machine_events_are_not_turns(self):
         self.enable(*access.SOURCES)
         ts = fixture.stamp("2026-01-01")

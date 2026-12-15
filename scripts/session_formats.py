@@ -30,7 +30,8 @@ _WRAPPED = re.compile(
     r"environment_context|instructions|app-context|skill|skills_instructions|permissions|"
     r"subagent_notification|turn_aborted|task-notification|system-reminder|command-name|"
     r"local-command-stdout|agent-notification|attachments|user_instructions|additional_metadata|"
-    r"send_user_message_question_reply))\b|^#\s*(?:AGENTS\.md instructions|Files (?:mentioned|pasted) by the user)"
+    r"send_user_message_question_reply|hook_prompt))\b|^【记忆沉淀检查】|"
+    r"^#\s*(?:AGENTS\.md instructions|Files (?:mentioned|pasted) by the user)"
 )
 _SENSITIVE = re.compile(
     r"(?i)-----[ \t]*(?:BEGIN|END)[^\n]{0,50}PRIVATE KEY|"
