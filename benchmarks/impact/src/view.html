@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';object-src 'none';form-action 'none';base-uri 'none'">
+<title>UniMem 会话检索实验 · 任务质量和成本</title><style><!--style--></style></head>
+<body><a class="skip" href="#comparison">跳到实验对照</a>
+<header><div class="top box"><div class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M1 6 12 1 23 6 12 11Z"/><path opacity=".65" d="M1 9 12 14 23 9V13L12 18 1 13Z"/><path opacity=".4" d="M1 15 12 20 23 15V18L12 23 1 18Z"/></svg>UniMem <span>实验记录</span></div><nav aria-label="页面目录"><a href="#comparison">逐项对照</a><a href="#examples">逐题复核</a><a href="#controlled">速度</a><a href="#forms">交接单</a><a href="#notes">方法与数据</a></nav></div></header>
+<main class="box">
+<section class="hero"><div class="eyebrow" id="ver"></div><h1>从查到证据到答对问题</h1><p id="lead"></p><div class="summary" id="summary"></div></section>
+<section id="comparison" class="sheet"><div class="label">01　/　答题实验</div><h2>收益来自哪里</h2>
+<div id="tabs" class="tabs" role="group" aria-label="选择实验"></div><div id="context" class="text"></div>
+<div class="selectors"><label>基准<select id="left"></select></label><button id="switch" aria-label="交换基准和对照" title="交换基准和对照">⇄</button><label>对照<select id="right"></select></label><label>范围<select id="subset"></select></label></div>
+<div id="compare" aria-live="polite"></div><div id="composition"></div><details><summary>完整数字与按主题重采样区间</summary><div id="numbers"></div></details></section>
+<section class="sheet" id="examples"><div class="label">02　/　逐题审阅</div><h2>哪一题变了</h2>
+<p class="note" id="tasknote"></p><div class="filter"><label>筛选<select id="status"></select></label><label>搜索题号、问题或答案<input type="search" id="q" placeholder="例如更正、项目编号或题号"></label></div>
+<div id="cases"></div><div class="pages"><span id="pageinfo" aria-live="polite"></span><button id="prev">上一页</button><button id="next">下一页</button></div></section>
+<section class="sheet" id="controlled"><div class="label">03　/　分开计时</div><h2>查找快了多少，整项任务又快了多少</h2><div id="speed"></div></section>
+<section class="sheet" id="forms"><div class="label">04　/　可直接使用的交付物</div><h2>六个字段都填对了吗</h2><div id="formsummary"></div>
+<details><summary>抽查交接单原始输出</summary><div class="filter"><label>主题<select id="formtopic"></select></label><label>方案<select id="formlane"></select></label></div><div id="formreview"></div></details></section>
+<section class="sheet" id="token"><div class="label">05　/　计量偏差</div><h2>字符估算和模型分词的差距</h2><div id="calibrated"></div></section>
+<section class="sheet" id="notes"><div class="label">06　/　复现</div><h2>数据范围与实验条件</h2><div id="info"></div>
+<div class="links"><a href="trials.csv" download>逐题答卷 CSV</a><a href="plans.csv" download>模型选词 CSV</a><a href="handoffs.csv" download>交接单 CSV</a><a href="speed.csv" download>等输入计时 CSV</a><a href="tool-pairs.csv" download>检索计时 CSV</a><a href="token-check.csv" download>分词校准 CSV</a><a href="results.json" download>汇总 JSON</a><a href="benchmark-kit.zip" download>复现脚本 ZIP</a></div>
+</section><footer><span>UniMem · 本机离线评测</span><a href="#">回到顶部 ↑</a></footer></main>
+<script type="application/json" id="data"><!--data--></script><script><!--script--></script></body></html>

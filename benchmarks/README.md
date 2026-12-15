@@ -8,6 +8,19 @@ python3 -B benchmarks/run.py
 
 默认输出 `dist/benchmark/REPORT.md` 和 `after/*.json`。遇到运行错误、当前版本功能检查、分层行为检查或同步场景失败会返回非零。检索质量和延迟直接报告，不人为设定过关分数。JSON 保留未命中的合成问句、误命中的负例和同步分项，可用于定位退化。
 
+## 核对任务质量、耗时和 token
+
+[会话检索收益复测](impact/README.md)把“检索到证据”和“根据证据完成任务”分开计分。用 Python 3.12+ 可以从冻结的合成答卷重建交互报告，逐题查看答案、证据、输入与生成 token 以及耗时。复核不需要模型、网络或 Git 历史。请打开生成的 `report/index.html`，`src/view.html` 只是页面模板。
+
+```sh
+work=$(mktemp -d)
+cp -R benchmarks/impact/. "$work/"
+python3.12 -B "$work/src/replay.py" --only report
+printf '%s\n' "$work/report/index.html"
+```
+
+这份快照只描述记录中的两个提交和本地模型。若要衡量新版本，使用另一份干净副本，按[实验说明](impact/README.md)重新跑工具或模型。常规质量回归仍按下节执行。
+
 ## 每次改动先跑质量回归
 
 ```sh

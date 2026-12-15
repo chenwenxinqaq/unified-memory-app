@@ -1,0 +1,8 @@
+# Only this frozen, synthetic experiment is part of the reproducible suite.
+!/snapshot.zip
+/data/tasks.json
+/experiments/
+/logs/
+/report/
+/run/*
+!/run/model.json
