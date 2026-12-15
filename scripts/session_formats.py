@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import groupby
 import json
 from pathlib import Path
 import re
@@ -195,7 +196,30 @@ def _select(rows, *, matches=None, limit=None, focus=None, check_time=None):
     return sorted(chosen + later, key=lambda m: m.line)
 
 
-def parse(source, lines, project, warn, *, within=None, **selection):
+class ClaudeSegments:
+    """Claude records cwd per turn. A → B → A has three separate context windows."""
+
+    def __init__(self, includes):
+        self.includes = includes
+        self.previous = None
+        self.start = 0
+        self.by_line = {}
+
+    def accept(self, line, path):
+        if path != self.previous:
+            self.start = line
+            self.previous = path
+        if not self.includes(path):
+            return False
+        self.by_line[line] = (self.start, path)
+        return True
+
+    def groups(self, rows):
+        for (_, path), part in groupby(rows, key=lambda m: self.by_line[m.line]):
+            yield path, list(part)
+
+
+def parse(source, lines, project, warn, *, within=None, segments=None, **selection):
     """Verify native project fields before retaining turns. Conflicting metadata fails closed."""
     adapter = {"codex": _codex, "claude": _claude, "antigravity": _agy, "deepseek": _deepseek}[source]
     bound = source == "antigravity"  # its companion workspace record was already checked
@@ -229,7 +253,14 @@ def parse(source, lines, project, warn, *, within=None, **selection):
         elif source == "claude":
             if kind not in ("user", "assistant"):
                 continue
-            if not _location(row.get("cwd"), project):
+            cwd = row.get("cwd")
+            if segments is not None:
+                if not isinstance(cwd, str) or not cwd.rstrip("/"):
+                    warn("workspace")
+                    return []
+                if not segments.accept(line, cwd.rstrip("/")):
+                    continue
+            elif not _location(cwd, project):
                 return []
             bound = True
         elif source == "deepseek":
@@ -271,6 +302,10 @@ def parse(source, lines, project, warn, *, within=None, **selection):
                 seen[key] = content
         if not within or within(ts):
             messages.append(Message(line, role, ts, content))
+    if segments is not None:
+        # Apply limits, date cutoffs and the last-user check per contiguous
+        # directory. No context can travel through a skipped project.
+        return [row for _, part in segments.groups(messages) for row in _select(part, **selection)]
     return _select(messages, **selection)
 
 

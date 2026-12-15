@@ -228,32 +228,33 @@ def _search_all(grant, query, patterns, dates, source, role, limit, project_id, 
         if scan.remaining <= 0 or time.monotonic() >= scan.deadline:
             scan.warnings.add("candidates")
             break
-        rows = verify(scan, candidate)
-        matched = [(m, _match(patterns, m.text)) for m in rows if role == "all" or role == m.role]
-        matched = [(m, positions) for m, positions in matched if positions is not None]
-        if not matched:
-            continue
-        project = _project(grant, scan.project)
-        if project_id and project["project_id"] != project_id:
-            continue
-        # Prefer a recent, concise evidence turn. Neither recency nor the last
-        # user message alone is evidence of a correction.
-        msg, offsets = max(matched, key=lambda pair: (len(pair[0].text) <= 900, pair[0].timestamp, pair[0].line))
-        fid = _identity(grant, item)
-        later = any(m.role == "user" and m.line > msg.line for m in rows)
-        hit = dict(project, ref=_locator(grant, fid, item.source, msg, offsets, dates, mcp, scan.project),
-                   source=item.source, role=msg.role, timestamp=msg.timestamp,
-                   snippet=_clip(msg.text, offsets[0], 160), later_user=later, turns_hit=len(matched))
-        if len(matched) > 32:
-            hit["turns_capped"] = True
-        if item.variant != item.source:
-            hit["variant"] = item.variant
-        dialogue = len({m.role for m, _ in matched}) > 1
-        # A fresh copy of the user's question or a pasted summary should not
-        # bury an actual exchange. Keep it available if it is the only evidence.
-        rank = (dialogue, min(4, len(matched)), len(msg.text) <= 900,
-                msg.role != "user" or later, msg.timestamp, fid)
-        groups.append((rank, hit))
+        verified = verify(scan, candidate)
+        for path, rows in scan.groups(verified):
+            matched = [(m, _match(patterns, m.text)) for m in rows if role == "all" or role == m.role]
+            matched = [(m, positions) for m, positions in matched if positions is not None]
+            if not matched:
+                continue
+            project = _project(grant, path)
+            if project_id and project["project_id"] != project_id:
+                continue
+            # Prefer a recent, concise evidence turn. Neither recency nor the last
+            # user message alone is evidence of a correction.
+            msg, offsets = max(matched, key=lambda pair: (len(pair[0].text) <= 900, pair[0].timestamp, pair[0].line))
+            fid = _identity(grant, item)
+            later = any(m.role == "user" and m.line > msg.line for m in rows)
+            hit = dict(project, ref=_locator(grant, fid, item.source, msg, offsets, dates, mcp, path),
+                       source=item.source, role=msg.role, timestamp=msg.timestamp,
+                       snippet=_clip(msg.text, offsets[0], 160), later_user=later, turns_hit=len(matched))
+            if len(matched) > 32:
+                hit["turns_capped"] = True
+            if item.variant != item.source:
+                hit["variant"] = item.variant
+            dialogue = len({m.role for m, _ in matched}) > 1
+            # A fresh copy of the user's question or a pasted summary should not
+            # bury an actual exchange. Keep it available if it is the only evidence.
+            rank = (dialogue, min(4, len(matched)), len(msg.text) <= 900,
+                    msg.role != "user" or later, msg.timestamp, fid)
+            groups.append((rank, hit))
     return _finish(scan, mcp, dict(hits=_diversify(groups, limit), has_more=len(groups) > limit,
                                    coverage=coverage, scope="all_projects"))
 

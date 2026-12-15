@@ -228,6 +228,7 @@ class Scan:
         self.last_item = None
         self.positions = None  # populated only while indexing an entire file
         self.slices = None     # verified lookup hints for a stable, previously checked file
+        self.segments = None
         self.resume = self.checkpoint = b""
         self.extended = False
         self.warnings = set()
@@ -357,6 +358,12 @@ class Scan:
                 raise SkipFile("budget")
             yield line, raw
 
+    def groups(self, rows):
+        if self.segments is not None:
+            yield from self.segments.groups(rows)
+        elif rows or self.extended:
+            yield self.project, rows
+
     def _read(self, item):
         self.project = ""
         self.last_item = None
@@ -365,6 +372,8 @@ class Scan:
         if self.positions is not None:
             self.positions.clear()
         wide = self.grant.project == ALL
+        self.segments = (formats.ClaudeSegments(self.grant.includes)
+                         if wide and item.source == "claude" else None)
 
         def bind(path):
             if not wide:
@@ -401,7 +410,11 @@ class Scan:
             else:
                 lines = self._lines(stream)
             rows = formats.parse(item.source, lines, bind if wide else self.grant.project,
-                                 self.warnings.add, check_time=self._check_time, **self.selection)
+                                 self.warnings.add, check_time=self._check_time,
+                                 segments=self.segments, **self.selection)
+            if self.segments is not None and rows:
+                # A focused read only ever returns messages from one segment.
+                self.project = self.segments.by_line[rows[0].line][1]
             if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):
                 raise SkipFile("unavailable")
             if item.source == "antigravity" and not _same(prior, _safe_stat(meta)):

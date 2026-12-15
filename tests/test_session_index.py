@@ -364,6 +364,33 @@ class CrossProjectTests(unittest.TestCase):
             f.write(json.dumps({"cwd": str(self.b)}) + "}\n")
         self.assertFalse(self.search()["hits"])
 
+    def test_claude_crosses_directories_without_stitching_neighbors_or_dates(self):
+        self.enable(sources=["claude"])
+        path = self.seed(self.a, "work", ("user", "雪山甲"), ("assistant", "甲方向"),
+                         ("user", "雪山乙"), ("assistant", "乙方向"), ("user", "雪山丙"), source="claude")
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        events[2]["cwd"] = events[3]["cwd"] = str(self.b)
+        fixtures.write(path, events)
+        result = self.search()
+        self.assertEqual(result["coverage"]["projects"], 2)
+        self.assertEqual(len(result["hits"]), 3)
+        for hit in result["hits"]:
+            data = self.read(hit["ref"], before=3, after=4, follow_up=True)
+            self.assertEqual(data["project"], hit["project"])
+            self.assertEqual(sum("雪山" in row["text"] for row in data["messages"]), 1)
+            self.assertFalse(data["later_user"])
+            self.assertFalse(data["has_earlier"])
+            self.assertFalse(data["has_later"])
+        b = next(h for h in result["hits"] if h["project"] == self.b.name)
+        self.assertEqual(len(self.search(project_id=b["project_id"])["hits"]), 1)
+        self.enable(sources=["claude"], excluded=[str(self.b)])
+        self.assertFalse(self.search("乙方向")["hits"])
+        self.assertEqual(len(self.search()["hits"]), 2)
+        ref = self.search("雪山甲")["hits"][0]["ref"]
+        self.assertNotIn("雪山丙", str(self.read(ref, follow_up=True)))
+        with self.assertRaises(access.SessionError):
+            self.read(b["ref"])
+
     def test_two_cold_readers_do_not_build_twice(self):
         self.enable()
         self.seed(self.a, "one")

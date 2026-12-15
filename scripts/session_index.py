@@ -78,7 +78,8 @@ def summary(grant, home=None):
         db.execute("PRAGMA trusted_schema=OFF")
         if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
             return {}
-        projects, files = db.execute("SELECT count(DISTINCT project),count(project) FROM logs").fetchone()
+        keys = [r[0] for r in db.execute("SELECT project FROM logs WHERE project IS NOT NULL")]
+        projects, files = len({part for key in keys for part in _project_ids(key)}), len(keys)
         return dict(projects=projects, files=files, messages=db.execute("SELECT count(*) FROM turns").fetchone()[0])
     except (OSError, sqlite3.Error, SessionError):
         return {}
@@ -152,6 +153,10 @@ def project_key(grant, project):
     return blake2b(project.encode(), key=bytes.fromhex(grant.key), digest_size=8, person=b"project").digest()
 
 
+def _project_ids(blob):
+    return (blob[i:i+8] for i in range(0, len(blob), 8))
+
+
 def _tokens(value, query=False):
     """An over-approximation of the literal matcher, verified again on read.
 
@@ -211,7 +216,7 @@ def _seal(grant, fid, stamp, project, checkpoint):
 
 
 def _replace(db, scan, item, fid, stamp, rows):
-    grant, project, positions = scan.grant, scan.project, scan.positions
+    grant, positions = scan.grant, scan.positions
     check_time = scan._check_time
     from session_recall import _anchor
     key = bytes.fromhex(grant.key)
@@ -228,7 +233,7 @@ def _replace(db, scan, item, fid, stamp, rows):
             inserts.append((fid, msg.line, anchor, msg.role, msg.timestamp, len(msg.text), positions[msg.line], tokens))
     if len(old) != len(keep):
         _delete(db, fid, keep)
-    project_id = project_key(grant, project) if rows or scan.extended else None
+    project_id = b"".join(sorted({project_key(grant, p) for p, _ in scan.groups(rows)})) or None
     checkpoint = scan.checkpoint if project_id and not scan.warnings else b""
     db.execute("INSERT OR REPLACE INTO logs VALUES(?,?,?,?,?,?,?)",
                (fid, item.source, stamp, project_id, ",".join(sorted(scan.warnings)),
@@ -237,6 +242,7 @@ def _replace(db, scan, item, fid, stamp, rows):
         check_time()
         cursor = db.execute("INSERT INTO turns(fid,line,anchor,role,stamp,size,pos,tokens) VALUES(?,?,?,?,?,?,?,?)", data)
         db.execute("INSERT INTO terms(rowid,words) VALUES(?,?)", (cursor.lastrowid, _words(data[-1])))
+    return project_id
 
 
 def _refresh(db, scan, sources, *, explicit=False):
@@ -310,7 +316,7 @@ def _refresh(db, scan, sources, *, explicit=False):
             continue
         db.execute("SAVEPOINT log")
         try:
-            _replace(db, scan, item, fid, stamp, rows)
+            project_id = _replace(db, scan, item, fid, stamp, rows)
         except SkipFile:
             db.execute("ROLLBACK TO log")
             break
@@ -318,14 +324,14 @@ def _refresh(db, scan, sources, *, explicit=False):
             db.execute("RELEASE log")
         updated += 1
         checked += 1
-        if rows or scan.extended:
-            active[fid] = (item, project_key(grant, scan.project))
+        if project_id:
+            active[fid] = (item, project_id)
     scan.warnings = warnings
     pending = len(files) - checked - skipped
     if pending:
         warnings.add("pending")
     return active, dict(discovered=len(files), checked=checked, updated=updated, pending=pending,
-                        skipped=skipped, projects=len({p for _, p in active.values()}))
+                        skipped=skipped, projects=len({k for _, p in active.values() for k in _project_ids(p)}))
 
 
 def _candidates(db, grant, query, active, role, within, project_id, warnings):
@@ -346,7 +352,7 @@ def _candidates(db, grant, query, active, role, within, project_id, warnings):
         if i >= MAX_MATCH_ROWS:
             warnings.add("candidates")
             break
-        if fid not in active or (project_id and active[fid][1].hex() != project_id):
+        if fid not in active or (project_id and bytes.fromhex(project_id) not in _project_ids(active[fid][1])):
             continue
         if within and not within(stamp):
             continue
@@ -382,7 +388,9 @@ def verify(scan, candidate):
     """Offsets only save parsing. Never use cached text or trust a row number."""
     from session_recall import _anchor
     item, project, sample, truncated = candidate
-    if item.path.suffix != ".jsonl":
+    # A Claude context boundary can occur on a non-matching turn. Recheck
+    # the complete run structure, even for an unchanged multi-directory log.
+    if item.path.suffix != ".jsonl" or item.source == "claude":
         return scan.messages(item)
     scan.slices = sorted((line, loc[0]) for line, loc in sample.items())
     try:
