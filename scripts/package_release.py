@@ -172,6 +172,7 @@ BENCHMARK_FILES = (
     "benchmarks/run.py",
     "benchmarks/ui.py",
     "benchmarks/ui.cjs",
+    "benchmarks/session_ui.cjs",
     "tests/test_engine_parity.py",
     "tests/test_entry_fields.py",
     "tests/test_metadata_rollout.py",

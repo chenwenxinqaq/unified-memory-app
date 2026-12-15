@@ -111,8 +111,11 @@ python3 -B benchmarks/longmemeval.py --data /path/to/longmemeval_s_cleaned.json
 
 ```sh
 python3 -B benchmarks/ui.py
+python3 -B benchmarks/ui.py --sessions
 python3 -B benchmarks/ui.py --source /path/to/unpacked/framework --output dist/benchmark-installed
 ```
+
+`--sessions` 单独使用虚构的项目和四种来源，检查授权、按需搜索、后续更正、前后文、日期、清空与撤销。检查 6 种宽度下选中原话的位置、窄屏返回列表、纯文本展示及拒绝对外请求。输出在 `dist/benchmark-ui/sessions`，包括截图和 `summary.json`。桌面视图使用浏览器模拟 Electron 桥接，不能代替真实安装包检查。
 
 默认使用当前源码，在临时 HOME 中创建个人库、只读库、共写库、空库和另一环境的样本。测试程序以合成的客户端名称启动本地 MCP，先核对环境编号与库根，再生成真实读写事件和待审批提议。无需运行外部 AI 服务。可用 `--browser` 指定本机浏览器可执行文件。只传入可信任的程序目录。
 

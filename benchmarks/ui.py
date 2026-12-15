@@ -128,6 +128,36 @@ def seed(source, directory, env):
         cli("mount", "add", key, "--path", path, "--label", label, "--mode", mode)
 
 
+def seed_sessions(source, directory, env):
+    """Use known fictional projects even when checking an unpacked CLI."""
+    from session_fixtures import seed as transcript
+    subprocess.run([sys.executable, "-B", source / "bin/umem", "init"], cwd=directory, env=env,
+                   check=True, timeout=30, stdout=subprocess.DEVNULL)
+    project = directory / "流光工作室"
+    other = directory / "另一个项目"
+    project.mkdir()
+    other.mkdir()
+    home = Path(env["HOME"])
+    turns = [("user", "先看看试用组的反馈，清单有需要调整的地方吗？"),
+             ("assistant", "校对完了，还缺封面与目录。"),
+             ("user", "把青禾手册的封面定在周四交，先用靛蓝色的版本。"),
+             ("assistant", "封面选了靛蓝色，目录单独送审。"),
+             ("user", "目录保留页码和章节名。"),
+             ("assistant", "明白，按这个版本排版。"),
+             ("user", "更正一下，交付日改到周五，颜色照旧。")]
+    transcript(home, project, "codex", "cover", turns)
+    for i, (client, idea) in enumerate([("antigravity", "青禾手册里加一张纸张样本对照表。"),
+                                        ("claude", "青禾手册的校对用纸质稿，方便批注。"),
+                                        ("deepseek", "青禾手册第二版，要保留旧的章节编号。")]):
+        transcript(home, project, client, "draft", [("user", idea)], day=f"2026-06-1{4-i}")
+    transcript(home, project, "codex", "adversarial", [
+        ("user", '白桦原稿 <img src=x onerror="window.bad=1">'),
+        ("user", "白桦原稿 password=sample"),
+    ])
+    transcript(home, other, "codex", "private", [("user", "青禾手册不应串到这个项目")])
+    return str(project)
+
+
 @contextmanager
 def manager(source, output, env, mode):
     if mode == "desktop":
@@ -159,11 +189,14 @@ def manager(source, output, env, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sessions", action="store_true", help="Run only the isolated transcript UI scenarios")
     parser.add_argument("--source", type=Path, default=HERE.parent, help="Trusted source or unpacked CLI directory")
     parser.add_argument("--output", type=Path, default=HERE.parent / "dist/benchmark-ui")
     parser.add_argument("--browser", type=Path, help="Chrome or Chromium executable (default: system browser)")
     args = parser.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
+    if args.sessions:
+        output = output / "sessions"
     if not all((source / file).is_file() for file in ("bin/umem", "manager/manager.py", "mcp/server.py")):
         parser.error("--source must contain bin/umem, manager/manager.py and mcp/server.py")
     node = shutil.which("node")
@@ -179,13 +212,19 @@ def main():
     with tempfile.TemporaryDirectory(prefix="unimem-ui-") as tmp:
         directory = Path(tmp).resolve()
         env = environment(directory)
-        seed(source, directory, env)
+        if args.sessions:
+            project = seed_sessions(source, directory, env)
+        else:
+            seed(source, directory, env)
         with manager(source, output, env, "desktop") as desktop, manager(source, output, env, "web") as web:
             node_env = env.copy()
             for key in ("NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH"):
                 if key in os.environ:
                     node_env[key] = os.environ[key]
-            command = [node, HERE / "ui.cjs", output, desktop, web, browser or ""]
+            script = "session_ui.cjs" if args.sessions else "ui.cjs"
+            command = [node, HERE / script, output, desktop, web, browser or ""]
+            if args.sessions:
+                command.append(project)
             result = subprocess.run(command, env=node_env, timeout=240)
             raise SystemExit(result.returncode)
 

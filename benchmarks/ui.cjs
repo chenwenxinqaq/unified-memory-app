@@ -293,7 +293,13 @@ class Scenario {
       const bounds = container.getBoundingClientRect();
       const links = [...container.querySelectorAll("a")];
       const initial = container.scrollTop;
-      const allFit = links.length === 15 && links.every(e => {
+      const routes = links.map(link => {
+        const q = new URL(link.href).searchParams;
+        return q.get("view") || q.get("tab") || q.get("layer") || q.get("lens") || "all";
+      });
+      const expected = ["all", "attention", "hits", "L0", "L1", "L2", "L3", "L4",
+        "activity", "sessions", "quotas", "skills", "clients", "sync_hub", "index", "l0_review"];
+      const allFit = expected.length === routes.length && expected.every(route => routes.includes(route)) && links.every(e => {
         e.scrollIntoView({block:"nearest"});
         const r = e.getBoundingClientRect();
         return r.top >= bounds.top - 1 && r.bottom <= bounds.bottom + 1 &&
@@ -321,19 +327,20 @@ class Scenario {
       await page.setViewportSize({width: size.width, height: size.height});
       await openRail();
     }
+    const navCount = await nav.locator("a").count();
     const last = nav.locator("a").last();
     const lastHit = () => last.evaluate(e => {
       const r = e.getBoundingClientRect();
       return e === document.activeElement && e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     });
     await nav.locator("a").first().focus();
-    for (let i = 1; i < 15; i++) await page.keyboard.press("Tab");
+    for (let i = 1; i < navCount; i++) await page.keyboard.press("Tab");
     tests.nav_keyboard = await lastHit();
     const fontSize = value => nav.locator("a").evaluateAll((nodes, px) => nodes.forEach(e => { e.style.fontSize = px; }), value);
     await fontSize("26px");
     try {
       await nav.locator("a").first().focus();
-      for (let i = 1; i < 15; i++) await page.keyboard.press("Tab");
+      for (let i = 1; i < navCount; i++) await page.keyboard.press("Tab");
       tests.large_text = await lastHit();
     } finally {
       await fontSize("");
@@ -722,7 +729,7 @@ class Scenario {
       await this.capture("skills");
       tests.skill_search = await page.locator('input#filter-q[aria-label="搜索技能"]').isVisible();
     });
-    for (const view of ["activity", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
+    for (const view of ["activity", "sessions", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
       await this.step(view, async () => {
         await this.go({ view });
         await page.mouse.move(1, 1);
