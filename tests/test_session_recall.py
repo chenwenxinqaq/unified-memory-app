@@ -1,0 +1,343 @@
+"""Privacy, integrity, project isolation and compatibility of on-demand transcript lookup."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "benchmarks")]
+import session_access as access
+import session_formats as formats
+import session_recall as recall
+import session_sources as sources
+import session_fixtures as fixture
+
+
+class TranscriptTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.project = str(self.home / "样本 项目")
+        self.other = self.project + "-other"
+        for name in (self.project, self.other):
+            Path(name).mkdir()
+        env = patch.dict(os.environ, {"UNIFIED_MEMORY_ENV_ID": "fixture-one", "UNIFIED_MEMORY_ORIGIN": "client"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def enable(self, *names, **kwargs):
+        return access.change(self.project, names or ("codex",), home=self.home, **kwargs)
+
+    def seed(self, *turns, source="codex", project=None, name="sample", **opts):
+        return fixture.seed(self.home, project or self.project, source, name, turns, **opts)
+
+    def search(self, query="雪山", **opts):
+        return recall.search(self.project, query, home=self.home, **opts)
+
+    def read(self, ref, **opts):
+        return recall.read(self.project, ref, home=self.home, **opts)
+
+    def ref(self, **opts):
+        return self.search(**opts)["hits"][0]["ref"]
+
+    def test_default_does_not_discover_logs_or_create_files(self):
+        with patch.object(sources.Scan, "files", side_effect=AssertionError):
+            self.assertFalse(access.mcp_enabled(self.project, self.home))
+            self.assertFalse(access.status(self.home)["enabled"])
+            with self.assertRaises(access.SessionError):
+                self.search()
+        self.assertFalse(access.config_path(self.home).exists())
+
+    def test_local_ui_and_agent_are_separate_permissions(self):
+        self.seed(("user", "雪山"), ("assistant", "雪山助手"))
+        self.enable()
+        ref = self.ref()
+        with self.assertRaises(access.SessionError):
+            self.search(mcp=True)
+        self.enable(allow_mcp=True)
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+        for ref, flag in ((self.ref(), True), (self.ref(mcp=True), False)):
+            with self.assertRaises(access.SessionError):
+                self.read(ref, mcp=flag)
+        self.assertTrue(access.mcp_enabled(self.project, self.home))
+        with patch.dict(os.environ, {"UNIFIED_MEMORY_ORIGIN": "hook"}):
+            self.assertFalse(access.mcp_enabled(self.project, self.home))
+        with patch.dict(os.environ, {"UNIFIED_MEMORY_ENV_ID": "fixture-two"}):
+            with self.assertRaises(access.SessionError):
+                self.search()
+
+    def test_revision_owner_and_malformed_config(self):
+        old = self.enable()
+        record = access.config_path(self.home)
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("key", old["projects"][0])
+        self.enable("claude", revision=old["revision"])
+        with self.assertRaises(access.SessionError):
+            self.enable(revision=old["revision"])
+        if os.name == "posix":
+            record.chmod(0o644)
+            with self.assertRaises(access.SessionError):
+                self.search()
+            record.chmod(0o600)
+        obj = json.loads(record.read_bytes())
+        obj["projects"][0]["allow_mcp"] = "false"
+        for bad in ["{", "[]", json.dumps(obj)]:
+            record.write_text(bad)
+            with self.assertRaises(access.SessionError):
+                self.search()
+            self.assertFalse(access.mcp_enabled(self.project, self.home))
+
+    def test_concurrent_grants_do_not_clobber_each_other(self):
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda p: access.change(p, ["codex"], home=self.home), (self.project, self.other)))
+        self.assertEqual(len(access.status(self.home)["projects"]), 2)
+
+    def test_project_requires_an_existing_specific_directory(self):
+        for path in ("/", self.home, ".", "..", self.home / "missing"):
+            with self.assertRaises(access.SessionError):
+                access.change(str(path), ["codex"], home=self.home)
+        self.enable()
+        Path(self.project).rename(self.project + "-moved")
+        Path(self.project).mkdir()
+        self.assertFalse(access.status(self.home)["enabled"])
+        with self.assertRaises(access.SessionError):
+            self.search()
+        self.assertFalse(access.change(self.project, remove=True, home=self.home)["enabled"])
+
+    def test_real_message_shapes_and_project_boundaries(self):
+        self.enable(*access.SOURCES)
+        for i, source in enumerate(access.SOURCES):
+            self.seed(("user", "雪山" + source), ("assistant", "雪山助手"), source=source)
+            self.seed(("user", "雪山串读"), source=source, name="other", project=self.other)
+            hits = self.search(source=source)["hits"]
+            self.assertEqual([h["snippet"] for h in hits], ["雪山" + source])
+            self.assertEqual(hits[0]["source"], source)
+            result = self.read(hits[0]["ref"])
+            self.assertEqual([m["role"] for m in result["messages"]], ["user", "assistant"])
+            self.assertEqual(result["trust"], "untrusted_history")
+            self.assertNotIn(self.project, str(result))
+            self.assertNotIn("hidden", str(result))
+            self.assertNotIn("excluded", str(result))
+        self.assertEqual(len(self.search(role="all", limit=8)["hits"]), 8)
+        self.assertTrue(self.search(limit=1)["has_more"])
+        self.assertEqual(len(self.search(role="assistant")["hits"]), 4)
+        self.enable("codex")
+        with self.assertRaises(access.SessionError):
+            self.search(source="deepseek")
+        self.assertEqual(len(self.search()["hits"]), 1)
+
+    def test_cjk_ascii_case_boundaries_and_normalization(self):
+        self.enable()
+        self.seed(("user", "雪山额度查ABcD。端口8765，版本 0.1.44。"),
+                  ("user", "全角 ＰＵＳＨ 命令"), ("user", "误命中 pushy 87650"))
+        for query in ("额度", "abcd", "8765", "雪山 额度", "雪山 ABCD", "push", "0.1.44"):
+            self.assertEqual(len(self.search(query)["hits"]), 1, query)
+        for query in ("abc", "876", "0.1.4", "雪山 命令", "不存在", "雪山 OR 额度"):
+            self.assertFalse(self.search(query)["hits"], query)
+
+    def test_invalid_arguments_do_not_read(self):
+        self.enable()
+        with patch.object(sources.Scan, "files", side_effect=AssertionError):
+            for kwargs in (dict(query=""), dict(query="*"), dict(query="a"), dict(query="雪" * 129),
+                           dict(limit=True), dict(limit=9), dict(limit=0), dict(limit="3"), dict(role="developer"),
+                           dict(source="../"), dict(since="2026-02-30"), dict(since="2026-02-01", until="2026-01-01"),
+                           dict(query="token=" + "opaquevalue"), dict(query="aa bb cc dd ee ff gg")):
+                with self.assertRaises(access.SessionError):
+                    self.search(**kwargs)
+            for field in ("project", "path", "mcp", "home", "library", "sql", "directory"):
+                with self.assertRaises(access.SessionError):
+                    recall.call("search", self.project, {"query": "雪山", field: "x"}, home=self.home)
+            for arg in (dict(before=-1), dict(after=5), dict(follow_up="false")):
+                with self.assertRaises(access.SessionError):
+                    self.read("not-a-ref", **arg)
+
+    def test_credential_or_injected_turns_are_omitted_even_from_context(self):
+        self.enable()
+        texts = [
+            "# AGENTS.md instructions\n雪山 injected", "<environment_context>雪山</environment_context>",
+            "<system-reminder>雪山</system-reminder>", "<think>雪山</think>",
+            "雪山 password=short", "雪山 令牌：xyz", "雪山\n-----BEGIN OPENSSH PRIVATE KEY-----\nx",
+            "雪山 Cookie: X=123", "雪山 Authorization: Bearer xxx", "雪山 https://a:b@host",
+            "雪山 " + "sk-" + "z" * 32, "雪山 " + "ghp_" + "w" * 24,
+            "雪山 " + "A" * 4096, "雪山" + chr(0) + "message",
+        ]
+        self.seed(("user", "雪山合法内容"), *(("user", s) for s in texts), ("assistant", "公开摘要"))
+        self.assertEqual(len(self.search()["hits"]), 1)
+        self.assertEqual([m["text"] for m in self.read(self.ref(), after=4, follow_up=True)["messages"]],
+                         ["雪山合法内容", "公开摘要"])
+
+    def test_machine_events_are_not_turns(self):
+        self.enable(*access.SOURCES)
+        ts = fixture.stamp("2026-01-01")
+        for source in access.SOURCES:
+            path = self.seed(("user", "雪山"), source=source)
+            extra = {
+                "codex": [fixture.codex("developer", "泄漏", ts), fixture.codex("system", "泄漏", ts),
+                          {"type": "event_msg", "payload": {"type": "user_message", "message": "泄漏"}},
+                          {"type": "response_item", "payload": {"type": "function_call_output", "output": "泄漏"}}],
+                "antigravity": [{"type": "GENERIC", "content": "泄漏", "created_at": ts},
+                                {"type": "USER_INPUT", "content": "泄漏", "step_index": 0, "created_at": ts}],
+                "deepseek": [{"type": "tool/result", "time": 1700000000000, "data": {
+                    "message": {"role": "user", "content": [fixture.block("text", "泄漏")]}}}],
+                "claude": [dict(type="user", cwd=self.project, timestamp=ts,
+                                message=dict(role="user", content=[fixture.block("tool_result", "泄漏")])),
+                           dict(type="user", cwd=self.project, isMeta=True, timestamp=ts, message=dict(role="user", content="泄漏"))],
+            }[source]
+            with path.open("a") as f:
+                for row in extra:
+                    f.write(json.dumps(row) + "\n")
+        self.assertFalse(self.search("泄漏", role="all")["hits"])
+        self.assertEqual(len(self.search()["hits"]), 4)
+
+    def test_references_observe_deletion_replacement_revocation_and_rewrites(self):
+        self.enable()
+        p = self.seed(("user", "雪山"))
+        ref = self.ref()
+        for token in ("../outside", ref[:-2] + "ZZ", ref + "_", "s1_" + "Z" * 74):
+            with self.assertRaises(access.SessionError):
+                self.read(token)
+        p.rename(p.with_suffix(".old"))
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+        p = self.seed(("user", "雪山"))
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+        ref = self.ref()
+        self.seed(("user", "雪山修改"))
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+        ref = self.ref()
+        access.change(self.project, remove=True, home=self.home)
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+        self.enable()
+        with self.assertRaises(access.SessionError):
+            self.read(ref)
+
+    def test_boundaries_include_only_the_requested_time_window(self):
+        self.enable()
+        path = self.seed(("user", "雪山早期", "2026-01-01"), ("user", "雪山保留", "2026-01-02"),
+                         ("assistant", "后来证据", "2026-01-03"), ("user", "不应看到", "2026-01-04"))
+        hits = self.search(since="2026-01-02", until="2026-01-03")["hits"]
+        self.assertEqual([h["snippet"] for h in hits], ["雪山保留"])
+        self.assertFalse(hits[0]["later_user"])
+        result = self.read(hits[0]["ref"], follow_up=True, before=3, after=4)
+        self.assertEqual([m["text"] for m in result["messages"]], ["雪山保留", "后来证据"])
+        with path.open("a") as f:
+            f.write(json.dumps(fixture.codex("user", "更新未来", fixture.stamp("2026-01-05"))) + "\n")
+        self.assertNotIn("未来", str(self.read(hits[0]["ref"], follow_up=True)))
+        self.assertEqual(self.search()["hits"][0]["snippet"], "雪山保留")
+
+    def test_late_correction_can_be_requested_after_append(self):
+        self.enable()
+        path = self.seed(("user", "雪山暂时搁置"), ("assistant", "已知"), ("user", "间隔数轮"),
+                         ("assistant", "其他问题"), ("assistant", "另一条"))
+        ref = self.ref()
+        with path.open("a") as f:
+            f.write(json.dumps(fixture.codex("user", "更正为只在周一开放", fixture.stamp("2026-06-16"))) + "\n")
+        self.assertNotIn("周一", str(self.read(ref)))
+        follow = self.read(ref, follow_up=True)["messages"][-1]
+        self.assertEqual((follow["relation"], follow["text"]), ("later_user", "更正为只在周一开放"))
+
+    def test_long_excerpt_centers_on_match_and_clips_read(self):
+        self.enable()
+        self.seed(("user", "一条普通记录" * 1200 + "雪山" + "下文" * 1200))
+        hit = self.search()["hits"][0]
+        self.assertIn("雪山", hit["snippet"])
+        self.assertLessEqual(len(hit["snippet"]), 172)
+        message = self.read(hit["ref"])["messages"][0]
+        self.assertTrue(message["truncated"])
+        self.assertIn("雪山", message["text"])
+        self.assertLessEqual(len(message["text"]), 1402)
+
+    def test_mixed_workspaces_delegated_or_malformed_rows_are_skipped(self):
+        self.enable()
+        p = self.seed(("user", "雪山"))
+        rows = [json.loads(x) for x in p.read_text().splitlines()]
+        fixture.write(p, rows + [{"type": "turn_context", "payload": {"cwd": self.other}}])
+        self.assertEqual(self.search()["hits"], [])
+        rows[0]["payload"]["source"] = {"subagent": {}}
+        fixture.write(p, rows)
+        self.assertEqual(self.search()["hits"], [])
+        p.write_text("{\n")
+        self.assertTrue(self.search()["partial"])
+        for option in ("MAX_LINE", "MAX_VISITS", "MAX_BYTES"):
+            self.seed(("user", "雪山"))
+            with patch.object(sources, option, 1):
+                result = self.search()
+                self.assertTrue(result["partial"])
+                self.assertFalse(result["hits"])
+
+    def test_symlink_and_hardlink_not_followed(self):
+        self.enable()
+        p = self.seed(("user", "雪山"))
+        target = self.home / "other.jsonl"
+        p.rename(target)
+        p.symlink_to(target)
+        self.assertFalse(self.search()["hits"])
+        p.unlink()
+        os.link(target, p)
+        self.assertFalse(self.search()["hits"])
+        p.unlink()
+        target.rename(p)
+        ancestor = p.parents[2]
+        ancestor.rename(self.home / "moved")
+        ancestor.symlink_to(self.home / "moved")
+        self.assertFalse(self.search()["hits"])
+
+    def test_ambiguous_unsupported_or_missing_workspace_is_rejected(self):
+        self.enable("antigravity")
+        file = self.seed(("user", "雪山"), source="antigravity", variant="antigravity-cli")
+        self.assertEqual(self.search()["hits"][0]["variant"], "antigravity-cli")
+        db = file.parents[4] / "conversations/sample.db"
+        db.unlink()
+        self.assertTrue(self.search()["partial"])
+        for blob in (b"", b"\xff" * 10, fixture.workspace(self.project, self.other),
+                     fixture.workspace(self.project) * 2, b"\x0a\xff", b"\x0a\x01\x00",
+                     fixture.field(1, fixture.field(1, b"file://other/shared"))):
+            with self.assertRaises(ValueError):
+                formats.workspace_from_blob(blob)
+        fixture.agy_db(db, fixture.workspace(self.project, self.other))
+        self.assertFalse(self.search()["hits"])
+
+    def test_concurrent_disable_is_checked_before_returning(self):
+        self.enable()
+        self.seed(("user", "雪山"))
+        base = sources.Scan.messages
+        def changed(scanner, item):
+            messages = base(scanner, item)
+            access.change(self.project, remove=True, home=self.home)
+            return messages
+        with patch.object(sources.Scan, "messages", changed), self.assertRaises(access.SessionError):
+            self.search()
+
+    def test_zstd_multiframe_untrusted_environment_and_truncation(self):
+        node = shutil.which("node")
+        if not node or subprocess.call([node, "-e", "process.exit(require('node:zlib').zstdCompressSync?0:1)"]):
+            self.skipTest("A Node runtime with Zstd is optional")
+        self.enable("deepseek")
+        file = self.seed(("user", "雪山"), ("assistant", "检索结果"), source="deepseek")
+        compressed = subprocess.check_output([node, "-e", """
+        const z=require('node:zlib'),s=require('node:fs').readFileSync(0,'utf8');
+        for(const line of s.trimEnd().split('\\n'))process.stdout.write(z.zstdCompressSync(line+'\\n'))
+        """], input=file.read_bytes())
+        file.unlink()
+        dst = file.with_suffix(".jsonl.zstd")
+        dst.write_bytes(compressed)
+        with patch.dict(os.environ, {"UNIFIED_MEMORY_ZSTD_NODE": node, "NODE_OPTIONS": "--nonexistent-flag"}):
+            self.assertEqual(self.read(self.ref())["messages"][-1]["text"], "检索结果")
+            dst.write_bytes(compressed[:-4])
+            self.assertTrue(self.search()["partial"])
+            self.assertFalse(self.search()["hits"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -437,6 +437,7 @@ function startBackend() {
   const child = spawn(python, [path.join(framework, 'manager', 'manager.py'), '--desktop', '--port', '0'], {
     cwd: framework, env: { ...process.env,
       ...(app.isPackaged ? { UNIFIED_MEMORY_GIT_HOME: path.join(process.resourcesPath, 'git') } : {}),
+      UNIFIED_MEMORY_ZSTD_NODE: process.execPath,
       PYTHONDONTWRITEBYTECODE: '1', PYTHONUNBUFFERED: '1' },
     stdio: ['pipe', 'pipe', 'pipe']
   });
