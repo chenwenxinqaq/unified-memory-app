@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,6 +107,20 @@ class QualityGates(unittest.TestCase):
                 self.assertIn("尚未完成", (out / name).read_text())
             for name in ("candidate.json", "results.json"):
                 self.assertEqual(json.loads((out / name).read_bytes()), {"status": "incomplete"})
+
+    def test_session_load_writes_a_machine_readable_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, "-B", str(HERE / "session_load.py"), "--scenario", "common",
+                 "--repeats", "1", "--output", tmp],
+                cwd=tmp, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads((Path(tmp) / "results.json").read_bytes())
+            self.assertIs(report["passed"], True)
+            self.assertEqual(report["repeats"], 1)
+            self.assertEqual([r["shape"] for r in report["rows"]], ["common"])
+            self.assertEqual(len(report["rows"][0]["signatures"]), 1)
 
     def test_real_baseline_is_complete_and_the_original_fixtures_are_pinned(self):
         baseline = json.loads(quality.BASELINE.read_bytes())

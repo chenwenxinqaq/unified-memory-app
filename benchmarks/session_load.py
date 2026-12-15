@@ -135,7 +135,7 @@ def main():
                   f"   read {read:7.2f} ms   {row['errors'] or 'ok'}", flush=True)
     passed = not any(row["errors"] for row in rows)
     report = dict(passed=passed, python=sys.version.split()[0], repeats=args.repeats, rows=rows)
-    target.write_text(json.dumps(report, indent=2) + "\\n")
+    target.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if not passed:
         raise SystemExit(1)
 
