@@ -3461,6 +3461,48 @@ def approve_skill_plan(plan):
     return sys.stdin.readline().strip() == "approve"
 
 
+def _session_parser(sub):
+    from session_access import SOURCES
+    parser = sub.add_parser("session", help="Manage local, per-project access to historical conversation evidence.")
+    actions = parser.add_subparsers(dest="session_cmd", required=True)
+    actions.add_parser("status", help="Show grants, without scanning logs.")
+    enable = actions.add_parser("enable", help="Replace this directory's grant. Prior result references are invalidated.")
+    enable.add_argument("--project", required=True, help="Absolute path to an existing project directory.")
+    enable.add_argument("--source", choices=list(SOURCES), action="append", required=True, help="Repeat to authorize multiple sources.")
+    enable.add_argument("--allow-mcp", action="store_true", help="Allow MCP clients launched in this exact directory to receive excerpts.")
+    disable = actions.add_parser("disable", help="Revoke access and invalidate all result references for a project.")
+    disable.add_argument("--project", required=True, help="Exact project path returned by status.")
+    search = actions.add_parser("search", help="Search authorized local text, all terms required. Never put secrets in queries.")
+    search.add_argument("query", help="1–6 terms, each with at least two characters.")
+    search.add_argument("--source", choices=list(SOURCES))
+    search.add_argument("--role", choices=["user", "assistant", "all"], default="user")
+    search.add_argument("--since", help="First local date (YYYY-MM-DD, inclusive).")
+    search.add_argument("--until", help="Last local date (YYYY-MM-DD, inclusive).")
+    search.add_argument("--limit", type=int, choices=range(1, 9), default=5)
+    read = actions.add_parser("read", help="Read bounded context around a search result.")
+    read.add_argument("ref", help="Opaque result reference from session search.")
+    read.add_argument("--before", type=int, choices=range(4), default=1)
+    read.add_argument("--after", type=int, choices=range(5), default=2)
+    read.add_argument("--follow-up", action="store_true", help="Also return the last later user message inside the date window.")
+    for item in (search, read):
+        item.add_argument("--project", help="Authorized absolute directory. Defaults to the exact current directory.")
+
+
+def _session_action(args):
+    import session_access
+    action = args.session_cmd
+    if action == "status":
+        return session_access.status()
+    if action == "enable":
+        return session_access.change(args.project, args.source, allow_mcp=args.allow_mcp)
+    if action == "disable":
+        return session_access.change(args.project, remove=True)
+    import session_recall
+    options = {k: v for k, v in vars(args).items()
+               if k not in ("command", "session_cmd", "project") and v is not None}
+    return session_recall.call(action, args.project or os.getcwd(), options)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="umem", description=__doc__,
                                      epilog="Run 'umem web' to open the local memory library in your browser.")
@@ -3649,6 +3691,7 @@ def main():
     p_usage = sub.add_parser("usage", help="Report how much memory context clients received and used.")
     p_usage.add_argument("--days", type=float, default=7, help="Look back this many days (default 7).")
 
+    _session_parser(sub)
     p_quota = sub.add_parser("quota", help="Inspect local usage and quota snapshots. Foreground AGY queries are configured in the workbench.")
     quota_sub = p_quota.add_subparsers(dest="quota_cmd", required=True)
     p_q_status = quota_sub.add_parser("status", help="Show local agent token usage and local quota snapshots.")
@@ -3707,7 +3750,15 @@ def main():
         return
     args = parser.parse_args()
 
-    if args.command == "web":
+    if args.command == "session":
+        import session_access
+        try:
+            print(json.dumps(_session_action(args), ensure_ascii=False, indent=2))
+        except session_access.SessionError as exc:
+            parser.exit(1, f"{exc}\n")
+        except (OSError, ValueError, RuntimeError):
+            parser.exit(1, "会话查证未完成，请检查本机设置和文件权限。\n")
+    elif args.command == "web":
         launch_web(args, parser)
     elif args.command == "metadata":
         from unimem_engine import WorkspaceStore

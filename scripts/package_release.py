@@ -214,6 +214,7 @@ BENCHMARK_FILES = (
     "benchmarks/near_miss.json",
     "tests/test_memory_benchmark.py",
     "tests/test_session_recall.py",
+    "tests/test_session_interfaces.py",
     "benchmarks/session_fixtures.py",
     "tests/test_layer_benchmark.py",
     "tests/test_sync_benchmark.py",
