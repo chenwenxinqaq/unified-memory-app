@@ -142,11 +142,14 @@ def _location(cwd, project):
     return isinstance(cwd, str) and cwd.rstrip("/") == project
 
 
-def parse(source, lines, project, warn):
+def parse(source, lines, project, warn, *, matches=None, within=None, check_time=None):
     """Verify native project fields before retaining turns. Conflicting metadata fails closed."""
     adapter = {"codex": _codex, "claude": _claude, "antigravity": _agy, "deepseek": _deepseek}[source]
     bound = source == "antigravity"  # its companion workspace record was already checked
     messages = []
+    # A later user turn can change the meaning of a match. Keep only the
+    # untested tail since the last matching user. Nothing escapes unfiltered.
+    later_users = []
     seen = set()
     for line, raw in lines:
         if not raw.strip():
@@ -204,6 +207,16 @@ def parse(source, lines, project, warn):
         if not ts:
             warn("invalid")
             continue
+        if not isinstance(content, str) or not content or len(content) > MAX_TEXT:
+            continue
+        # AGY deduplicates by step *after* vetting a turn. Preserve that ordering.
+        if source != "antigravity":
+            if within and not within(ts):
+                continue
+            if matches and not matches(role, ts, content):
+                if role == "user" and messages:
+                    later_users.append((line, ts, content))
+                continue
         text = _safe(content)
         if not text:
             continue
@@ -213,7 +226,18 @@ def parse(source, lines, project, warn):
                 if (role, step) in seen:
                     continue
                 seen.add((role, step))
+            if within and not within(ts):
+                continue
+        if role == "user":
+            later_users.clear()
         messages.append(Message(line, role, ts, text))
+    for line, ts, content in reversed(later_users):
+        if check_time:
+            check_time()
+        text = _safe(content)
+        if text:
+            messages.append(Message(line, "user", ts, text))
+            break
     return messages
 
 

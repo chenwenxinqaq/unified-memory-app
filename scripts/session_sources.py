@@ -169,7 +169,9 @@ def _unpack(compressed, deadline):
 
 
 class Scan:
-    def __init__(self, grant, home=None):
+    def __init__(self, grant, home=None, *, matches=None, within=None):
+        self.matches = matches
+        self.within = within
         self.home = (Path(home) if home else Path.home()).resolve()
         self.config_home = home
         self.grant = grant
@@ -222,9 +224,14 @@ class Scan:
                     items.append(File(source, path, info))
         return sorted(items, key=lambda f: (-f.info.st_mtime_ns, f.source, f.path))
 
+    def _check_time(self):
+        if time.monotonic() >= self.deadline:
+            raise SkipFile("budget")
+
     def _lines(self, stream):
         for number in range(1, 50001):
-            if self.remaining <= 0 or time.monotonic() >= self.deadline:
+            self._check_time()
+            if self.remaining <= 0:
                 raise SkipFile("budget")
             raw = stream.readline(min(self.remaining, MAX_LINE) + 1)
             self.remaining -= len(raw)
@@ -255,7 +262,8 @@ class Scan:
                     raw = f.read(item.info.st_size)
                     self.remaining -= len(raw)
                     stream = _unpack(raw, self.deadline)
-                rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add)
+                rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add,
+                                     matches=self.matches, within=self.within, check_time=self._check_time)
                 if not rows:
                     return []
                 if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):

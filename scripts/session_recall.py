@@ -86,14 +86,15 @@ def _dates(since, until):
     return lo, hi
 
 
-def _window(rows, dates):
+def _window(dates):
     lo, hi = dates
     if not lo and not hi:
-        return rows
-    def inside(row):
-        local = datetime.fromisoformat(row.timestamp.replace("Z", "+00:00")).astimezone().date().toordinal()
+        return None
+
+    def inside(timestamp):
+        local = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone().date().toordinal()
         return (not lo or local >= lo) and (not hi or local <= hi)
-    return [row for row in rows if inside(row)]
+    return inside
 
 
 def _normalize(text):
@@ -163,14 +164,24 @@ def search(project, query, *, source="", role="user", since="", until="", limit=
         raise SessionError("请选择用户、助手或全部角色。")
     _number(limit, 1, MAX_LIMIT)
     patterns, dates = _patterns(query), _dates(since, until)
-    scan = Scan(grant, home)
+
     hits = []
     found = 0
+
+    def matches(speaker, timestamp, text):
+        # Once we know there are more than K valid matches, an older turn
+        # cannot affect the ranking. Still parse the entire file for project
+        # conflicts and check the last visible user turn for any surviving hit.
+        if found > limit and timestamp < hits[-1][0]:
+            return False
+        return (role == "all" or role == speaker) and _match(patterns, text) is not None
+
+    scan = Scan(grant, home, matches=matches, within=_window(dates))
     for index, item in enumerate(scan.files((source,) if source else grant.sources)):
         if index >= MAX_FILES or scan.remaining <= 0 or time.monotonic() >= scan.deadline:
             scan.warnings.add("budget")
             break
-        rows = _window(scan.messages(item), dates)
+        rows = scan.messages(item)
         last_user = next((m.line for m in reversed(rows) if m.role == "user"), 0)
         for msg in rows:
             if role != "all" and role != msg.role:
@@ -199,11 +210,11 @@ def read(project, ref, *, before=1, after=2, follow_up=False, mcp=False, home=No
     if type(follow_up) is not bool:
         raise SessionError("后续追问选项应为布尔值。")
     source, line, position, dates, fid, digest = _unpack(grant, ref, mcp)
-    scan = Scan(grant, home)
+    scan = Scan(grant, home, within=_window(dates))
     for item in scan.files((source,)):
         if not hmac.compare_digest(_identity(grant, item), fid):
             continue
-        rows = _window(scan.messages(item), dates)
+        rows = scan.messages(item)
         at = next((i for i, m in enumerate(rows) if m.line == line and
                    hmac.compare_digest(_anchor(grant, m), digest)), None)
         if at is None:

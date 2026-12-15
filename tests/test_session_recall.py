@@ -268,6 +268,63 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn("雪山", message["text"])
         self.assertLessEqual(len(message["text"]), 1402)
 
+    def test_candidate_filter_matches_full_vetting_for_roles_dates_and_sensitive_tails(self):
+        self.enable(*access.SOURCES)
+        for source in access.SOURCES:
+            self.seed(("user", "雪山方案 10", "2026-06-12"), ("assistant", "雪山助手", "2026-06-13"),
+                      ("user", "另有补充"), ("user", "雪山 password=discard"),
+                      ("assistant", "雪山再补充"), ("user", "Cookie: anything"),
+                      ("user", "【记忆沉淀检查】秘密"), ("user", "更新下周", "2026-06-18"), source=source)
+        original = formats.parse
+
+        def full(*args, **kwargs):
+            return original(*args, **{**kwargs, "matches": None})
+
+        for role in recall.ROLES:
+            for until in ("", "2026-06-12", "2026-06-15"):
+                with self.subTest(role=role, until=until):
+                    result = self.search(role=role, until=until, limit=8)
+                    with patch.object(formats, "parse", full):
+                        self.assertEqual(self.search(role=role, until=until, limit=8), result)
+                    self.assertNotIn("discard", str(result))
+                    self.assertFalse(result["partial"])
+        self.assertTrue(all(h["later_user"] for h in self.search(until="2026-06-15")["hits"]))
+        self.assertFalse(any(h["later_user"] for h in self.search(role="assistant", until="2026-06-15")["hits"][:4]))
+
+    def test_top_k_pruning_keeps_has_more_ties_and_validates_the_entire_file(self):
+        self.enable()
+        def file(name, day, order):
+            path = self.seed(("user", "雪山" + name, day), name=name)
+            os.utime(path, (order, order))
+            return path
+        file("first", "2026-06-16", 500)
+        self.assertFalse(self.search(limit=1)["has_more"])
+        file("older", "2026-06-01", 400)
+        self.assertTrue(self.search(limit=1)["has_more"])
+        file("loser", "2026-05-01", 300)
+        file("tie", "2026-06-16", 200)
+        with patch.object(formats, "_safe", wraps=formats._safe) as vet:
+            self.assertEqual(self.search(limit=1)["hits"][0]["snippet"], "雪山first")
+            self.assertEqual(vet.call_count, 3)
+        late = file("latest", "2026-06-17", 100)
+        self.assertEqual(self.search(limit=1)["hits"][0]["snippet"], "雪山latest")
+        with late.open("a") as stream:
+            stream.write(json.dumps({"type": "turn_context", "payload": {"cwd": self.other}}) + "\n")
+        self.assertEqual(self.search(limit=1)["hits"][0]["snippet"], "雪山first")
+
+    def test_negative_probe_does_not_vet_unrelated_turns_but_all_returned_turns_are_checked(self):
+        self.enable()
+        self.seed(*[("user" if i % 2 else "assistant", "无关对话" * 5) for i in range(50)],
+                  ("user", "雪山 可以公开"), ("user", "尚待核实"), ("user", "password=hidden"))
+        with patch.object(formats, "_safe", wraps=formats._safe) as vet:
+            self.assertEqual(self.search("没有这条")["hits"], [])
+            self.assertEqual(vet.call_count, 0)
+            hit = self.search()["hits"][0]
+            self.assertEqual(vet.call_count, 3)
+            self.assertTrue(hit["later_user"])
+        texts = [m["text"] for m in self.read(hit["ref"], before=0, after=0, follow_up=True)["messages"]]
+        self.assertEqual(texts, ["雪山 可以公开", "尚待核实"])
+
     def test_mixed_workspaces_delegated_or_malformed_rows_are_skipped(self):
         self.enable()
         p = self.seed(("user", "雪山"))
