@@ -141,7 +141,10 @@ def _deepseek(row):
 
 def _location(cwd, project):
     # Never resolve a log-supplied path, including network mounts and symlinks.
-    return isinstance(cwd, str) and cwd.rstrip("/") == project
+    if not isinstance(cwd, str):
+        return False
+    value = cwd.rstrip("/")
+    return project(value) if callable(project) else value == project
 
 
 def _select(rows, *, matches=None, limit=None, focus=None, check_time=None):

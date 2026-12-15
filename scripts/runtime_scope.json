@@ -7,6 +7,7 @@
   "scripts/session_access.py",
   "scripts/session_sources.py",
   "scripts/session_formats.py",
+  "scripts/session_index.py",
   "scripts/session_recall.py",
   "scripts/memory_entries.py",
   "scripts/memory_library.py",

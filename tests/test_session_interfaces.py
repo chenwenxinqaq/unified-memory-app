@@ -114,6 +114,67 @@ class InterfaceTests(unittest.TestCase):
                 self.assertEqual(self.names(request), [])
                 self.assertTrue(request("tools/call", "session_search", query="薄暮")["isError"])
 
+    def test_cross_project_stdio_from_unknown_cwd_is_opt_in_and_revocable(self):
+        other, third = self.home / "design", self.home / "another"
+        third.mkdir()
+        fixtures.seed(self.home, other, "claude", "different", [
+            ("user", "薄暮客车有几张"), ("assistant", "薄暮客车现在有六张"), ("user", "改成八张")])
+        args = ("enable", "--all-projects", "--source", "codex", "--source", "claude")
+        self.cli(*args)
+        folders = self.home / "state" / "session-search"
+        self.assertFalse(folders.exists())
+        with self.mcp(third) as request:
+            self.assertEqual(self.names(request), [])
+            self.cli(*args, "--allow-mcp")
+            tools = request("tools/list")["tools"]
+            fields = next(t for t in tools if t["name"] == "session_search")["inputSchema"]["properties"]
+            self.assertEqual(fields["role"]["default"], "all")
+            self.assertIn("project_id", fields)
+            self.assertFalse(folders.exists())
+
+            def call(name, **values):
+                result = request("tools/call", name, **values)
+                self.assertFalse(result.get("isError"), result)
+                return json.loads(result["content"][0]["text"])
+
+            data = call("session_search", query="薄暮")
+            self.assertEqual([h["project"] for h in data["hits"]], ["design", "work"])
+            hit = data["hits"][0]
+            self.assertEqual(hit["role"], "assistant")
+            self.assertIn("八张", str(call("session_read", ref=hit["ref"])))
+            self.assertNotIn(str(self.home), str(data))
+            narrowed = call("session_search", query="薄暮", role="user", project_id=hit["project_id"])
+            self.assertEqual([h["project"] for h in narrowed["hits"]], ["design"])
+            for key in ("path", "project", "sources", "allow_mcp", "all_projects", "home", "scope"):
+                self.assertTrue(request("tools/call", "session_search", query="薄暮", **{key: "no"})["isError"])
+            cli_result = self.cli("search", "薄暮", "--all-projects", "--source", "claude")
+            self.assertTrue(request("tools/call", "session_read", ref=cli_result["hits"][0]["ref"])["isError"])
+            self.cli("read", hit["ref"], "--all-projects", ok=False)
+            self.cli(*args, "--allow-mcp", "--exclude", other)
+            self.assertEqual([h["project"] for h in call("session_search", query="薄暮")["hits"]], ["work"])
+            self.assertTrue(request("tools/call", "session_read", ref=hit["ref"])["isError"])
+            self.cli("disable", "--all-projects")
+            self.assertEqual(self.names(request), [])
+            self.assertFalse(list(folders.glob("*.sqlite3*")))
+            self.assertTrue(request("tools/call", "session_search", query="薄暮")["isError"])
+        logs = "".join(p.read_text() for p in (self.home / "state").rglob("*.jsonl"))
+        for marker in ("薄暮", "改成八张", hit["ref"], hit["project_id"], str(self.home)):
+            self.assertNotIn(marker, logs)
+
+    def test_cross_cli_from_any_directory_and_hook_denial(self):
+        self.cli("enable", "--all-projects", "--source", "codex", "--allow-mcp")
+        progress = self.cli("index")["coverage"]
+        self.assertEqual(progress["updated"], 1)
+        hit = self.cli("search", "处理", "--all-projects", cwd=self.home)["hits"][0]
+        self.assertEqual(hit["role"], "assistant")
+        text = self.cli("read", hit["ref"], "--all-projects", "--follow-up", cwd=self.home)
+        self.assertEqual(text["messages"][-1]["text"], "更正为五张")
+        self.cli("enable", "--project", "*", "--source", "codex", ok=False)
+        self.cli("enable", "--project", self.work, "--source", "codex", "--exclude", self.work, ok=False)
+        with self.mcp(extra={"UNIFIED_MEMORY_ORIGIN": "hook"}) as request:
+            self.assertEqual(self.names(request), [])
+            self.assertTrue(request("tools/call", "session_search", query="薄暮")["isError"])
+
     def test_manual_activation_prefix_applies_to_optional_tools(self):
         self.cli("enable", "--project", self.work, "--source", "codex", "--allow-mcp")
         (self.home / "config/activation.json").write_text('{"mode":"skill-only"}')

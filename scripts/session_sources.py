@@ -1,4 +1,4 @@
-"""Bounded, on-demand discovery. Nothing read from transcripts is cached to disk."""
+"""Bounded, on-demand discovery. Project checks precede any search or indexing."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ import subprocess
 import time
 
 import session_formats as formats
+from session_access import ALL
 
 SCOPE_CONTRACT_VERSION = 1
 
@@ -30,7 +31,9 @@ PATTERNS = {
     "deepseek": (".dsh/sessions/*/*/session*.jsonl*",),
 }
 WARNINGS = {
-    "budget": "已到本次扫描上限，仅检查了部分会话。可减少来源后再查。",
+    "budget": "已达到本次读取上限，以下仅为部分结果，未命中不代表没有记录。",
+    "pending": "部分会话尚未更新到索引。可继续更新后再查。",
+    "candidates": "匹配较多，仅核对了部分候选。可添加关键词或缩小范围。",
     "invalid": "已跳过不完整或格式不受支持的记录。",
     "workspace": "部分会话无法确认唯一项目，已跳过。",
     "unavailable": "部分来源不可读取、已变化或不是普通本地文件。",
@@ -168,12 +171,21 @@ def _unpack(compressed, deadline):
     return io.BytesIO(result)
 
 
+def companion(item):
+    folder = item.path.parents[2]
+    return item.path.parents[4] / "conversations" / (folder.name + ".db")
+
+
 class Scan:
     def __init__(self, grant, home=None, *, matches=None, limit=None, within=None, focus=None):
         self.selection = dict(matches=matches, limit=limit, within=within, focus=focus)
         self.home = (Path(home) if home else Path.home()).resolve()
         self.config_home = home
         self.grant = grant
+        self.project = ""
+        self.last_item = None
+        self.positions = None  # populated only while indexing an entire file
+        self.slices = None     # verified lookup hints for a stable, previously checked file
         self.warnings = set()
         self.remaining = MAX_BYTES
         self.deadline = time.monotonic() + MAX_SECONDS
@@ -238,19 +250,56 @@ class Scan:
                 return
             if len(raw) > MAX_LINE or self.remaining < 0:
                 raise SkipFile("budget")
+            if self.positions is not None:
+                self.positions[number] = stream.tell() - len(raw)
             yield number, raw
         raise SkipFile("budget")
 
+    def _selected_lines(self, stream, item):
+        # The native header identifies the workspace. For Claude it is on
+        # each chosen row, for Antigravity it is a separate checked database.
+        if item.source in ("codex", "deepseek"):
+            for number, raw in self._lines(stream):
+                if raw.strip():
+                    yield number, raw
+                    break
+        for line, offset in self.slices:
+            self._check_time()
+            if not 0 <= offset < item.info.st_size or not 1 <= line <= 50000:
+                raise SkipFile("unavailable")
+            stream.seek(offset)
+            raw = stream.readline(min(MAX_LINE, self.remaining) + 1)
+            self.remaining -= len(raw)
+            if not raw or len(raw) > MAX_LINE or self.remaining < 0:
+                raise SkipFile("budget")
+            yield line, raw
+
     def _read(self, item):
+        self.project = ""
+        self.last_item = None
+        if self.positions is not None:
+            self.positions.clear()
+        wide = self.grant.project == ALL
+
+        def bind(path):
+            if not wide:
+                return path == self.grant.project
+            if not self.grant.includes(path):
+                return False
+            if self.project and self.project != path:
+                raise SkipFile("workspace")
+            self.project = path
+            return True
+
         if item.source == "antigravity":
-            folder = item.path.parents[2]
-            meta = item.path.parents[4] / "conversations" / (folder.name + ".db")
+            meta = companion(item)
             try:
                 prior = _safe_stat(meta)
                 workspace = formats.agy_workspace(meta)
             except (OSError, ValueError, sqlite3.Error):
                 raise SkipFile("workspace") from None
-            if workspace != self.grant.project:
+            if not bind(workspace):
+                self.last_item = item
                 return []
         with _open(item, self.home) as f:
             stream = f
@@ -260,12 +309,16 @@ class Scan:
                 raw = f.read(item.info.st_size)
                 self.remaining -= len(raw)
                 stream = _unpack(raw, self.deadline)
-            rows = formats.parse(item.source, self._lines(stream), self.grant.project, self.warnings.add,
-                                 check_time=self._check_time, **self.selection)
+            lines = self._selected_lines(stream, item) if self.slices else self._lines(stream)
+            rows = formats.parse(item.source, lines, bind if wide else self.grant.project,
+                                 self.warnings.add, check_time=self._check_time, **self.selection)
             if not _same(item.info, os.fstat(f.fileno())) or not _same(item.info, _safe_stat(item.path)):
                 raise SkipFile("unavailable")
             if item.source == "antigravity" and not _same(prior, _safe_stat(meta)):
                 raise SkipFile("unavailable")
+            if wide and rows and not self.project:
+                raise SkipFile("workspace")
+            self.last_item = item
             return rows
 
     def messages(self, item):
@@ -277,9 +330,10 @@ class Scan:
                 if str(exc) != "unavailable" or item.path.suffix != ".jsonl":
                     raise
                 info = _safe_stat(item.path)
-                if (not os.path.samestat(item.info, info) or info.st_size <= item.info.st_size):
+                if not os.path.samestat(item.info, info) or info.st_size <= item.info.st_size:
                     raise
                 self._check_time()
+                self.slices = None  # headers and project binding must be re-checked from scratch
                 return self._read(File(item.source, item.path, info))
         except SkipFile as exc:
             self.warnings.add(str(exc))

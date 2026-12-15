@@ -3463,19 +3463,29 @@ def approve_skill_plan(plan):
 
 def _session_parser(sub):
     from session_access import SOURCES
-    parser = sub.add_parser("session", help="Manage local, per-project access to historical conversation evidence.")
+    parser = sub.add_parser("session", help="Manage project and opt-in cross-project access to local conversation history.")
     actions = parser.add_subparsers(dest="session_cmd", required=True)
     actions.add_parser("status", help="Show grants, without scanning logs.")
     enable = actions.add_parser("enable", help="Replace this directory's grant. Prior result references are invalidated.")
-    enable.add_argument("--project", required=True, help="Absolute path to an existing project directory.")
+    def scope(command, required=False):
+        group = command.add_mutually_exclusive_group(required=required)
+        group.add_argument("--project", help="Exact absolute project directory.")
+        group.add_argument("--all-projects", action="store_true",
+                           help="Separate local grant for all existing and future projects from selected sources.")
+    scope(enable, True)
+    enable.add_argument("--exclude", action="append", default=[], metavar="PATH",
+                        help="Exclude an absolute project directory and descendants. Repeatable, --all-projects only.")
     enable.add_argument("--source", choices=list(SOURCES), action="append", required=True, help="Repeat to authorize multiple sources.")
-    enable.add_argument("--allow-mcp", action="store_true", help="Allow MCP clients launched in this exact directory to receive excerpts.")
+    enable.add_argument("--allow-mcp", action="store_true", help="Allow Agent access. With --all-projects, MCP clients from ANY launch directory can receive excerpts.")
     disable = actions.add_parser("disable", help="Revoke access and invalidate all result references for a project.")
-    disable.add_argument("--project", required=True, help="Exact project path returned by status.")
+    scope(disable, True)
+    actions.add_parser("index", help="Update a bounded batch of the authorized cross-project index.")
     search = actions.add_parser("search", help="Search authorized local text, all terms required. Never put secrets in queries.")
     search.add_argument("query", help="1–6 terms, each with at least two characters.")
     search.add_argument("--source", choices=list(SOURCES))
-    search.add_argument("--role", choices=["user", "assistant", "all"], default="user")
+    search.add_argument("--role", choices=["user", "assistant", "all"],
+                        help="Default: both roles across projects, user for a single project.")
+    search.add_argument("--project-id", help="Narrow --all-projects to one project_id returned by search.")
     search.add_argument("--since", help="First local date (YYYY-MM-DD, inclusive).")
     search.add_argument("--until", help="Last local date (YYYY-MM-DD, inclusive).")
     search.add_argument("--limit", type=int, choices=range(1, 9), default=5)
@@ -3485,7 +3495,7 @@ def _session_parser(sub):
     read.add_argument("--after", type=int, choices=range(5), default=2)
     read.add_argument("--follow-up", action="store_true", help="Also return the last later user message inside the date window.")
     for item in (search, read):
-        item.add_argument("--project", help="Authorized absolute directory. Defaults to the exact current directory.")
+        scope(item)
 
 
 def _session_action(args):
@@ -3493,14 +3503,26 @@ def _session_action(args):
     action = args.session_cmd
     if action == "status":
         return session_access.status()
+    if action == "index":
+        import session_index
+        return session_index.refresh()
+    if args.project == session_access.ALL:
+        raise session_access.SessionError("请用 --all-projects 明确指定跨项目范围。")
+    if args.all_projects and action in ("enable", "disable"):
+        if action == "disable":
+            return session_access.change_all(remove=True)
+        return session_access.change_all(args.source, excluded=args.exclude, allow_mcp=args.allow_mcp)
     if action == "enable":
+        if args.exclude:
+            raise session_access.SessionError("--exclude 仅适用于 --all-projects。")
         return session_access.change(args.project, args.source, allow_mcp=args.allow_mcp)
     if action == "disable":
         return session_access.change(args.project, remove=True)
     import session_recall
     options = {k: v for k, v in vars(args).items()
-               if k not in ("command", "session_cmd", "project") and v is not None}
-    return session_recall.call(action, args.project or os.getcwd(), options)
+               if k not in ("command", "session_cmd", "project", "all_projects") and v is not None}
+    target = session_access.ALL if args.all_projects else args.project or os.getcwd()
+    return session_recall.call(action, target, options)
 
 
 def main():
