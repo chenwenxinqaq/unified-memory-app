@@ -26,7 +26,7 @@
     function insert([title,symbol,left,right,placeholder,line]) {
       if(field.hidden || field.disabled || field.readOnly)return;
       const start=field.selectionStart,end=field.selectionEnd;
-      let text=field.value.slice(start,end)||placeholder;
+      let text=field.value.slice(start,end)||window.__umemUi.translate(placeholder);
       const prefix=line&&start&&field.value[start-1]!=='\n'?'\n':'';
       const suffix=line&&end<field.value.length&&field.value[end]!=='\n'?'\n':'';
       if(line && !right && text.includes('\n'))text=text.split('\n').join('\n'+left);

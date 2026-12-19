@@ -216,7 +216,8 @@
   async function fetchPalette(q) {
     const seq = ++paletteSeq;
     try {
-      const url = `/quick_search?library=${encodeURIComponent(currentLibraryKey())}&q=${encodeURIComponent(q || "")}`;
+      const english = document.documentElement.lang === "en";
+      const url = `/quick_search?library=${encodeURIComponent(currentLibraryKey())}&q=${encodeURIComponent(q || "")}${english ? "&all_actions=1" : ""}`;
       const response = await fetch(url, { cache: "no-store" });
       if (seq !== paletteSeq) return;
       if (!response.ok) {
@@ -225,6 +226,11 @@
       }
       const data = await response.json();
       if (seq !== paletteSeq) return;
+      if (english && data.query) {
+        const term = data.query.toLowerCase();
+        data.actions = data.actions.filter(action =>
+          [action.title, action.subtitle].some(text => window.__umemUi.translate(text).toLowerCase().includes(term)));
+      }
       renderPalette(data);
     } catch {
       if (seq === paletteSeq) clearPalette("搜索失败，请重试。");

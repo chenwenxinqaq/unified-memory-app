@@ -5,8 +5,14 @@
     try { localStorage.setItem(key, value); } catch {}
     window.umemDesktop?.saveAppearance?.(key, value)?.catch(() => {});
   };
+  const uiLanguage = choice => {
+    if (choice === 'auto') return /^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en';
+    return choice === 'en' ? 'en' : 'zh-CN';
+  };
+  window.umemLanguage = uiLanguage;
   try {
     const value = key => localStorage.getItem('umem-ui-' + key);
+    document.documentElement.lang = uiLanguage(value('language'));
     const tone = value('tone');
     const prefs = document.documentElement.dataset;
     if (tone === 'light' || tone === 'dark') prefs.tone = tone;

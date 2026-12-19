@@ -169,7 +169,8 @@ def _attributes(before, after):
             value = (f'<span class="review-before">{escape(old or "无")}</span> → '
                      f'<strong class="review-after">{value}</strong>')
         css = ' class="changed"' if change else ""
-        rows.append(f"<div{css}><dt>{label}</dt><dd>{value}</dd></div>")
+        ui_label = " data-ui-label" if label in {"适用范围", "有效期", "核实日期"} else ""
+        rows.append(f"<div{css}><dt>{label}</dt><dd{ui_label}>{value}</dd></div>")
     return '<dl class="review-metadata">' + "".join(rows) + "</dl>"
 
 

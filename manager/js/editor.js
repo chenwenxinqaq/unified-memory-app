@@ -124,7 +124,7 @@
       if (pending || submitted) return;
       const form = event.currentTarget;
       if (forms.some(other => other !== form && changed(other)) &&
-          !window.confirm("本页还有其他未保存的修改。仅提交当前表单并放弃其他修改吗？")) return;
+          !window.confirm(window.__umemUi.translate("本页还有其他未保存的修改。仅提交当前表单并放弃其他修改吗？"))) return;
       save = event.submitter || [...form.elements].find(element => element.type === "submit");
       normalLabel = save?.textContent;
       const body = new URLSearchParams(new FormData(form));

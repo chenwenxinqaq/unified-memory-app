@@ -1245,7 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"title": "查看 MEMORY.md 规范与索引", "subtitle": active_lib.label, "href": query(library=active_key, view="index") + "#detail-title"},
             ]
         )
-        if q:
+        # A localized command palette filters the same permitted actions by translated label.
+        if q and params.get("all_actions") != ["1"]:
             ql = q.casefold()
             actions = [a for a in actions if ql in a["title"].casefold() or ql in a["subtitle"].casefold()]
         self.respond_json(HTTPStatus.OK, {"query": q, "library": active_key, "items": items, "actions": actions})

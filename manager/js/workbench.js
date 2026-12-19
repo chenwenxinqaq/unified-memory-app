@@ -146,7 +146,7 @@
       if (mode === "history") {
         const explicit = Boolean(identity(location.href));
         reading(explicit);
-        document.title = explicit ? page.title : listTitle;
+        window.__umemUi.setTitle(explicit ? page.title : listTitle);
         if (hadFocus || compact) article.querySelector("#detail-title")?.focus({preventScroll:true});
       } else if (mode !== "initial") {
         const replace = mode === "arrow" && history.state?.arrow;
@@ -154,7 +154,7 @@
         history[replace ? "replaceState" : "pushState"]({ arrow: mode === "arrow", fromList }, "", href);
         route = location.search;
         reading(true);
-        document.title = page.title;
+        window.__umemUi.setTitle(page.title);
         if (mode === "click" || hadFocus) article.querySelector("#detail-title")?.focus({ preventScroll: true });
       }
       if (mode === "initial") positionBanner();
@@ -255,7 +255,7 @@
         const from = selected();
         markCurrent(null);
         reading(false);
-        document.title = listTitle;
+        window.__umemUi.setTitle(listTitle);
         from?.focus({preventScroll: true});
         position.restore(saved, {onlyList: true});
         return;
@@ -335,8 +335,10 @@
       }
       const key = e => {
         if (e.matches("summary")) return e.closest(".order-pop") ? "order" : "filter";
-        const group = e.closest("nav")?.getAttribute("aria-label") || "";
-        const label = e.getAttribute("aria-label") || e.firstChild?.textContent.trim();
+        // Localized labels can differ from the incoming server markup.
+        const { sourceAttribute, sourceLabel } = window.__umemUi;
+        const group = sourceAttribute(e.closest("nav"), "aria-label") || "";
+        const label = sourceAttribute(e, "aria-label") || sourceLabel(e).trim();
         return [group, e.tagName, label].join("/");
       };
       const successor = focus.matches(selector) && list.contains(focus) ?
@@ -355,7 +357,7 @@
       list.dataset.listUrl = nextList.dataset.listUrl;
       reading(false);
       listTitle = page.title;
-      document.title = page.title;
+      window.__umemUi.setTitle(page.title);
       position.reset();
       history.replaceState(null, "", url);
       route = location.search;

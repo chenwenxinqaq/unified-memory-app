@@ -946,6 +946,52 @@ class Scenario {
     tests.review_save = (await page.locator("body").innerText()).includes(text + " 已核对");
   }
 
+  async language() {
+    const { page, report: { tests } } = this;
+    const select = async lang => {
+      await page.locator(".view-options").click();
+      const button = page.locator(`[data-language-choice="${lang}"]`);
+      await button.click();
+      const pressed = await button.getAttribute("aria-pressed");
+      await page.keyboard.press("Escape");
+      return pressed === "true";
+    };
+    await this.go({ topic: "projects/case-11.md" });
+    await page.locator(".prose").waitFor();
+    // Use exact UI strings as document data to catch accidental translation.
+    const sample = () => page.evaluate(() => [
+      document.querySelector("#detail-title").textContent,
+      document.querySelector(".inspector-brief p").textContent,
+      document.querySelector(".prose").textContent,
+    ]);
+    await page.evaluate(() => {
+      document.querySelector("#detail-title").textContent = "删除";
+      document.querySelector(".inspector-brief p").textContent = "保存";
+      document.querySelector(".prose").innerHTML = "<h2>新建</h2><p>复制</p>";
+    });
+    const before = await sample();
+    tests.locale_switch = await select("en") && await page.locator("html").getAttribute("lang") === "en" &&
+      await page.locator(".view-options").getAttribute("aria-label") === "Display & shortcuts";
+    tests.locale_content = JSON.stringify(before) === JSON.stringify(await sample());
+    await this.go();
+    tests.locale_persisted = await page.locator("#filter-q").getAttribute("placeholder") === "Search memories…";
+    await this.entries.first().click();
+    await page.locator("#brief-title").waitFor();
+    tests.locale_reader = (await page.locator("#brief-title").textContent()).includes("Summary");
+    await this.screenshot("english");
+    await this.go({ view:"new" });
+    const field = this.editor.locator("#body");
+    const draft = "新建\n\n# 保存\n\nDraft";
+    await field.fill(draft);
+    tests.locale_draft = await select("zh-CN") && await field.inputValue() === draft &&
+      await page.evaluate(() => window.__umemUi.hasDraft()) &&
+      await page.locator(".view-options").getAttribute("aria-label") === "显示与快捷键";
+    await field.fill("");
+    tests.locale_auto = await select("auto") && await page.evaluate(() =>
+      document.documentElement.lang === (/^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en"));
+    await select("zh-CN");
+  }
+
   finish() {
     const { metrics, tests, errors } = this.report;
     const failed = Object.keys(tests).filter(k => !tests[k]);
@@ -997,6 +1043,7 @@ async function main() {
       await scenario.step("create", () => scenario.create());
       await scenario.step("import", () => scenario.importDraft());
     }
+    await Promise.all(scenarios.map(scenario => scenario.step("language", () => scenario.language())));
     const results = scenarios.map(scenario => scenario.finish());
     const passed = results.every(result => result.passed);
     writeJSON("summary", { passed, browser: browser.version(), results });

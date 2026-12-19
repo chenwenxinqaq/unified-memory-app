@@ -10,7 +10,7 @@ Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBudd
 2. Open the app. It creates your personal library at `~/UnifiedMemory`.
 3. Open 客户端接入 (Clients), click 接入 (Connect) for each agent you use, then restart that agent and ask it to "search my memory with Unified Memory".
 
-On Linux, or without the desktop app, use `unified-memory-cli.tar.gz` from the same release (Python 3.9+ and Git, see below). The desktop UI is currently Chinese only.
+On Linux, or without the desktop app, use `unified-memory-cli.tar.gz` from the same release (Python 3.9+ and Git, see below). In the web or desktop app, open **显示与快捷键** (the sliders in the upper right) and choose **English** under **界面语言 · Language**. The default is Simplified Chinese. **System** uses Chinese for Chinese locales and English otherwise. Changing the interface language leaves your memories and drafts untouched.
 
 Run `umem web` to open the local Web manager. From the extracted CLI directory, run `./bin/umem web`. Use the URL printed in the terminal and press Ctrl+C to stop the server.
 
@@ -52,7 +52,7 @@ Web 和桌面版共用记忆工作台。宽屏左侧选库与视图，中间搜�
 
 - **快速抽查**　宽屏按 ↑ 或 ↓ 连续切换条目。点顶部「搜索与跳转」或按 ⌘K / Ctrl+K 可跨库查找。列表上方的搜索框只查当前列表。
 - **阅读与编辑**　点正文上方的目录可跳到对应小节。打开「专注阅读」后按 Esc 退出。编辑时可切换到 Markdown 预览，空间足够时还能点「分栏」边写边看。按 ⌘S 或点保存按钮提交修改。
-- **显示与快捷键**　在右上角调整浅色或深色外观、列表间距和动态效果。显示偏好保存在当前浏览器或桌面端。
+- **显示与快捷键**　在右上角切换简体中文（默认）、English 或跟随系统，也可调整外观、列表间距和动态效果。跟随系统时，中文环境显示简体中文，其他环境显示英文。切换界面语言不会翻译记忆内容或改写草稿。显示偏好保存在当前浏览器或桌面端。
 - **待我关注**　汇总本库待确认的 L0 提议、近 7 天 AI 新写入且尚未核实的当前版本、临近到期或已过期的记忆，以及同步问题。点开提议先核对差异，再决定是否生效。
 - **AI 近期命中**　只统计近 7 天可识别的 AI 客户端成功搜索或读取本库可见条目的次数。同次调用中重复引用一条记忆只计一次。命中无法证明模型采纳了内容。左下角显示近期活跃端数，点环境编号可查看口径，Web 还会列出本地路径。
 - **读写动态**　趋势图按本地日期统计最近七天的成功调用，待审批的提案尚未生效，不计入成功写入。旧日志没有环境编号时，单独展示每天成功读写的次数和有记录的用量估算。旧记录不会归给当前环境中的任何条目。已打开的 AI 客户端需要重启或重连 MCP，使用新版服务后产生的读写才带环境编号。

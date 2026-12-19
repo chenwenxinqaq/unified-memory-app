@@ -9,7 +9,7 @@
   ui.canLeaveReview = () => {
     if (pending) return false;
     if (!draft()) return true;
-    if (!confirm("还有未提交的修订。放弃修订并离开？")) return false;
+    if (!confirm(window.__umemUi.translate("还有未提交的修订。放弃修订并离开？"))) return false;
     document.querySelectorAll(".review-card[data-draft]").forEach(node => node.removeAttribute("data-draft"));
     return true;
   };
@@ -63,7 +63,7 @@
     const losesDraft = [...document.querySelectorAll(".review-card[data-draft]")].some(
       node => node !== card || op === "reject"
     );
-    if (op !== "preview" && losesDraft && !confirm("要放弃未提交的修订并继续吗？")) return;
+    if (op !== "preview" && losesDraft && !confirm(window.__umemUi.translate("要放弃未提交的修订并继续吗？"))) return;
     const current = document.querySelector(".wb-list [aria-current].wb-task, .wb-list .entry-link[aria-current]");
     const check = current?.href || location.href;
     window.dispatchEvent(new Event("umem-review-edit"));

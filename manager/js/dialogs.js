@@ -12,11 +12,11 @@
     if (link.origin === location.origin) {
       location.assign(link.href);
     } else if (["https:", "http:"].includes(link.protocol) &&
-               window.confirm("外部链接，复制地址后可在浏览器中打开。要复制吗？\n\n" + link.href)) {
+               window.confirm(window.__umemUi.translate("外部链接，复制地址后可在浏览器中打开。要复制吗？") + "\n\n" + link.href)) {
       try {
         await copyText(link.href);
       } catch {
-        window.alert("复制失败，请手动复制链接。\n\n" + link.href);
+        window.alert(window.__umemUi.translate("复制失败，请手动复制链接。") + "\n\n" + link.href);
       }
     }
   });
@@ -45,7 +45,7 @@
     const wrap = btn.closest(".code-wrap");
     const code = wrap && wrap.querySelector("pre code");
     if (!code) return;
-    const orig = btn.dataset.origLabel || btn.textContent;
+    const orig = btn.dataset.origLabel || window.__umemUi.sourceLabel(btn);
     btn.dataset.origLabel = orig;
     try {
       await copyText(code.textContent ?? "");
@@ -135,7 +135,7 @@
       btn.addEventListener("click", async () => {
         const src = document.getElementById(btn.getAttribute("data-copy-target"));
         if (!src) return;
-        const orig = btn.dataset.origLabel || btn.textContent;
+        const orig = btn.dataset.origLabel || window.__umemUi.sourceLabel(btn);
         btn.dataset.origLabel = orig;
         try {
           await copyText(src.value ?? src.textContent ?? "");

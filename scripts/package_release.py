@@ -53,6 +53,8 @@ PUBLIC_FILES = (
     "manager/js/updater.js",
     "manager/js/reading-position.js",
     "manager/js/workbench.js",
+    "manager/js/en.js",
+    "manager/js/language.js",
     "manager/js/review.js",
     "manager/js/motion.js",
     "manager/js/plans.js",

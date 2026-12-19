@@ -7,7 +7,7 @@
   const names = {codex:"Codex", claude:"Claude Code", antigravity:"Antigravity", deepseek:"DeepSeek Harness",
     "antigravity-cli":"Antigravity CLI", "antigravity-ide":"Antigravity IDE"};
   const user = role => role === "user" ? "用户" : "助手";
-  const time = iso => new Date(iso).toLocaleString("zh-CN", {
+  const time = iso => new Date(iso).toLocaleString(document.documentElement.lang, {
     year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hour12:false
   });
   let state = JSON.parse(root.dataset.state), project = "", generation = 0, pending, selected, expanded = false;
@@ -61,7 +61,7 @@
     $("thread").removeAttribute("aria-busy");
   }
   function describeFilters() {
-    const role = $("role").selectedOptions[0]?.textContent || "用户";
+    const role = {user:"用户", assistant:"助手", all:"全部"}[$("role").value] || "用户";
     const parts = ["筛选条件",role];
     if ($("source").value) parts.push(names[$("source").value]);
     if ($("since").value || $("until").value) parts.push("日期");

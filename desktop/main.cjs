@@ -57,15 +57,22 @@ function openSafeExternal(targetUrl) {
   return shell.openExternal(url);
 }
 
+let language = 'zh-CN';
+
+function localized(chinese, english) {
+  const useEnglish = language === 'en' || (language === 'auto' && !/^zh(?:-|$)/i.test(app.getLocale()));
+  return useEnglish ? english : chinese;
+}
+
 function formatUpdateMenuLabel(state) {
-  if (!state) return '检查更新…';
-  if (state.status === 'checking') return '正在检查更新…';
-  if (state.status === 'downloading') return '正在下载更新…';
-  if (state.status === 'verifying') return '正在校验更新包…';
-  if (state.status === 'ready') return `重启并安装 ${state.latestVersion}…`;
-  if (state.status === 'installing') return '正在安装更新…';
-  if (state.status === 'available' && state.latestVersion) return `发现新版本 ${state.latestVersion}…`;
-  return '检查更新…';
+  if (!state) return localized('检查更新…', 'Check for Updates…');
+  if (state.status === 'checking') return localized('正在检查更新…', 'Checking for Updates…');
+  if (state.status === 'downloading') return localized('正在下载更新…', 'Downloading Update…');
+  if (state.status === 'verifying') return localized('正在校验更新包…', 'Verifying Update…');
+  if (state.status === 'ready') return localized(`重启并安装 ${state.latestVersion}…`, `Restart and Install ${state.latestVersion}…`);
+  if (state.status === 'installing') return localized('正在安装更新…', 'Installing Update…');
+  if (state.status === 'available' && state.latestVersion) return localized(`发现新版本 ${state.latestVersion}…`, `Version ${state.latestVersion} Available…`);
+  return localized('检查更新…', 'Check for Updates…');
 }
 
 function syncUpdateChrome(state) {
@@ -74,17 +81,17 @@ function syncUpdateChrome(state) {
   }
   if (tray) {
     if (state.status === 'downloading' && typeof state.progress?.percent === 'number') {
-      tray.setToolTip(`Unified Memory · 正在下载 ${state.latestVersion} (${state.progress.percent}%)`);
+      tray.setToolTip(localized(`Unified Memory · 正在下载 ${state.latestVersion} (${state.progress.percent}%)`, `Unified Memory · Downloading ${state.latestVersion} (${state.progress.percent}%)`));
     } else if (state.status === 'ready' && state.latestVersion) {
-      tray.setToolTip(`Unified Memory · 新版本 ${state.latestVersion} 已就绪，点击重启安装`);
+      tray.setToolTip(localized(`Unified Memory · 新版本 ${state.latestVersion} 已就绪，点击重启安装`, `Unified Memory · ${state.latestVersion} ready. Click to restart and install.`));
     } else if (state.status === 'available' && state.latestVersion) {
-      tray.setToolTip(`Unified Memory · 发现新版本 ${state.latestVersion}`);
+      tray.setToolTip(localized(`Unified Memory · 发现新版本 ${state.latestVersion}`, `Unified Memory · ${state.latestVersion} available`));
     } else {
       tray.setToolTip('Unified Memory');
     }
   }
   const label = formatUpdateMenuLabel(state);
-  const key = `${label}|${state.autoCheck ? 1 : 0}`;
+  const key = `${language}|${label}|${state.autoCheck ? 1 : 0}`;
   if (key !== lastMenuKey) {
     lastMenuKey = key;
     if (origin) {
@@ -129,8 +136,8 @@ async function triggerInstallFromUi() {
     // Refuse to start it until the user has explicitly saved or discarded edits.
     if (win && await win.webContents.executeJavaScript('window.__umemUi?.hasDraft?.()')) {
       await messageBox({
-        type: 'info', message: '还有未保存的记忆',
-        detail: '请先保存或取消编辑，再安装更新。', buttons: ['继续编辑']
+        type: 'info', message: localized('还有未保存的记忆', 'Unsaved memories'),
+        detail: localized('请先保存或取消编辑，再安装更新。', 'Save or discard your changes before installing the update.'), buttons: [localized('继续编辑', 'Keep Editing')]
       });
       return ctrl.getState();
     }
@@ -145,12 +152,13 @@ async function triggerInstallFromUi() {
     forceExit.unref?.();
     return ctrl.getState();
   } catch (error) {
-    const msg = String(error?.message || error || '启动安装程序失败');
+    const msg = String(error?.message || error || localized('启动安装程序失败', 'Could not start the installer'));
     await messageBox({
       type: 'warning',
-      message: '无法自动替换应用',
-      detail: `${msg}\n\n你也可以前往 GitHub 发布页手动下载安装，记忆库数据不受影响。`,
-      buttons: ['前往发布页', '关闭'],
+      message: localized('无法自动替换应用', 'Could not replace the app automatically'),
+      detail: localized(`${msg}\n\n你也可以前往 GitHub 发布页手动下载安装，记忆库数据不受影响。`,
+        `${msg}\n\nYou can install manually from GitHub Releases. Your library stays intact.`),
+      buttons: [localized('前往发布页', 'Open Releases'), localized('关闭', 'Close')],
       defaultId: 0,
       cancelId: 1,
     }).then(({ response }) => {
@@ -166,11 +174,11 @@ async function handleUpdateMenuClick() {
   if (current.status === 'ready') {
     const { response } = await messageBox({
       type: 'info',
-      buttons: ['立即重启并安装', '稍后'],
+      buttons: [localized('立即重启并安装', 'Restart and Install'), localized('稍后', 'Later')],
       defaultId: 0,
       cancelId: 1,
-      message: `Unified Memory ${current.latestVersion} 已校验就绪`,
-      detail: '应用将自动退出、原子替换程序包并重新打开。记忆库数据不会受任何影响；若替换失败会自动回滚到当前版本。',
+      message: localized(`Unified Memory ${current.latestVersion} 已校验就绪`, `Unified Memory ${current.latestVersion} verified`),
+      detail: localized('应用将自动退出、原子替换程序包并重新打开。记忆库数据不会受任何影响；若替换失败会自动回滚到当前版本。', 'The app will quit, replace the current version and reopen. Your library stays intact. If installation fails, the current version is restored.'),
     });
     if (response === 0) await triggerInstallFromUi();
     return;
@@ -193,11 +201,12 @@ async function checkForUpdates(manual) {
   if (result.error) {
     const { response } = await messageBox({
       type: 'warning',
-      buttons: ['重试', '打开发布页', '关闭'],
+      buttons: [localized('重试', 'Retry'), localized('打开发布页', 'Open Releases'), localized('关闭', 'Close')],
       defaultId: 0,
       cancelId: 2,
-      message: '暂时无法检查更新',
-      detail: `${result.error}\n\n如果当前网络受限，可以直接打开发布页或检查系统代理设置。`,
+      message: localized('暂时无法检查更新', 'Could not check for updates'),
+      detail: localized(`${result.error}\n\n如果当前网络受限，可以直接打开发布页或检查系统代理设置。`,
+        `${result.error}\n\nOpen Releases or check your proxy settings if network access is restricted.`),
     });
     if (response === 0) return checkForUpdates(true);
     if (response === 1) openSafeExternal(RELEASES_URL);
@@ -206,8 +215,8 @@ async function checkForUpdates(manual) {
   if (!result.newer) {
     await messageBox({
       type: 'info',
-      message: '已是最新版本',
-      detail: `当前版本 ${state.currentVersion}。`,
+      message: localized('已是最新版本', 'You’re up to date'),
+      detail: localized(`当前版本 ${state.currentVersion}。`, `Current version ${state.currentVersion}.`),
     });
     return result;
   }
@@ -215,11 +224,12 @@ async function checkForUpdates(manual) {
   if (state.status === 'ready') {
     const { response } = await messageBox({
       type: 'info',
-      buttons: ['立即重启并安装', '稍后'],
+      buttons: [localized('立即重启并安装', 'Restart and Install'), localized('稍后', 'Later')],
       defaultId: 0,
       cancelId: 1,
-      message: `Unified Memory ${state.latestVersion} 已下载就绪`,
-      detail: `当前版本 ${state.currentVersion}。${notes ? '\n\n' + notes : ''}`,
+      message: localized(`Unified Memory ${state.latestVersion} 已下载就绪`, `Unified Memory ${state.latestVersion} downloaded`),
+      detail: localized(`当前版本 ${state.currentVersion}。${notes ? '\n\n' + notes : ''}`,
+        `Current version ${state.currentVersion}. ${notes ? '\n\n' + notes : ''}`),
     });
     if (response === 0) await triggerInstallFromUi();
     return result;
@@ -227,11 +237,12 @@ async function checkForUpdates(manual) {
   if (state.canAutoInstall) {
     const { response } = await messageBox({
       type: 'info',
-      buttons: ['立即下载并更新', '查看发布页', '跳过此版本', '稍后'],
+      buttons: [localized('立即下载并更新', 'Download and Update'), localized('查看发布页', 'View Releases'), localized('跳过此版本', 'Skip This Version'), localized('稍后', 'Later')],
       defaultId: 0,
       cancelId: 3,
-      message: `Unified Memory ${state.latestVersion} 已发布`,
-      detail: `当前版本 ${state.currentVersion}。应用将校验下载包及签名，重启时同步已安装的官方独立 CLI。${notes ? '\n\n' + notes : ''}`,
+      message: localized(`Unified Memory ${state.latestVersion} 已发布`, `Unified Memory ${state.latestVersion} is available`),
+      detail: localized(`当前版本 ${state.currentVersion}。应用将校验下载包及签名，重启时同步已安装的官方独立 CLI。${notes ? '\n\n' + notes : ''}`,
+        `Current version ${state.currentVersion}. The app will verify the package and signature, then update the official standalone CLI at restart if installed.${notes ? '\n\n' + notes : ''}`),
     });
     if (response === 0) {
       await showWindow();
@@ -239,11 +250,11 @@ async function checkForUpdates(manual) {
       if (done.status === 'ready') {
         const prompt = await messageBox({
           type: 'info',
-          buttons: ['立即重启并安装', '稍后'],
+          buttons: [localized('立即重启并安装', 'Restart and Install'), localized('稍后', 'Later')],
           defaultId: 0,
           cancelId: 1,
-          message: `Unified Memory ${done.latestVersion} 已校验完成`,
-          detail: '重启后将同步已安装的官方独立 CLI，记忆库不受影响。',
+          message: localized(`Unified Memory ${done.latestVersion} 已校验完成`, `Unified Memory ${done.latestVersion} verified`),
+          detail: localized('重启后将同步已安装的官方独立 CLI，记忆库不受影响。', 'Restarting also updates the official standalone CLI if installed. Your library stays intact.'),
         });
         if (prompt.response === 0) await triggerInstallFromUi();
       }
@@ -256,11 +267,12 @@ async function checkForUpdates(manual) {
   }
   const { response } = await messageBox({
     type: 'info',
-    buttons: ['前往发布页下载', '跳过此版本', '稍后'],
+    buttons: [localized('前往发布页下载', 'Download from Releases'), localized('跳过此版本', 'Skip This Version'), localized('稍后', 'Later')],
     defaultId: 0,
     cancelId: 2,
-    message: `Unified Memory ${state.latestVersion} 已发布`,
-    detail: `当前版本 ${state.currentVersion}。${state.installBlockDetail}${notes ? '\n\n' + notes : ''}`,
+    message: localized(`Unified Memory ${state.latestVersion} 已发布`, `Unified Memory ${state.latestVersion} is available`),
+    detail: localized(`当前版本 ${state.currentVersion}。${state.installBlockDetail}${notes ? '\n\n' + notes : ''}`,
+        `Current version ${state.currentVersion}. ${state.installBlockDetail}${notes ? '\n\n' + notes : ''}`),
   });
   if (response === 0) openSafeExternal(state.releaseUrl);
   if (response === 1) ctrl.skipVersion(state.latestTag);
@@ -376,7 +388,7 @@ function registerUpdateIpc() {
   }));
   ipcMain.handle('umem:update-dismiss-notice', wrap(() => ensureUpdater().setNotice(null)));
   ipcMain.handle('umem:choose-session-project', wrap(async () => {
-    const result = await dialog.showOpenDialog(win, { title: '选择查证项目', properties: ['openDirectory'] });
+    const result = await dialog.showOpenDialog(win, { title: localized('选择查证项目', 'Choose a Project to Search'), properties: ['openDirectory'] });
     return result.canceled ? '' : (result.filePaths[0] || '');
   }));
   ipcMain.handle('umem:copy-text', wrap((text) => {
@@ -388,6 +400,7 @@ function registerUpdateIpc() {
 // Each desktop launch has a new loopback origin. Only these visual choices
 // may cross sessions. Keep the ephemeral browser partition for all other data.
 const appearanceChoices = new Map([
+  ['umem-ui-language', ['zh-CN', 'en', 'auto']],
   ['umem-ui-tone', ['light', 'dark', 'auto']],
   ['umem-ui-density', ['regular', 'dense']],
   ['umem-ui-rail', ['full', 'small']],
@@ -414,6 +427,10 @@ function registerAppearanceIpc() {
       if (new URL(event.senderFrame.url).origin !== origin) return false;
       const appearance = loadAppearance();
       if (appearance[key] !== value) writePrefs({ appearance: { ...appearance, [key]: value } });
+      if (key === 'umem-ui-language' && language !== value) {
+        language = value;
+        syncUpdateChrome(ensureUpdater().getState());
+      }
       return true;
     } catch { return false; }
   });
@@ -431,7 +448,7 @@ function backendSettings() {
     '/Library/Developer/CommandLineTools/usr/bin/python3', '/usr/bin/python3'
   ].find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
   if (!python || !fs.existsSync(path.join(framework, 'manager', 'desktop.html')))
-    throw new Error('未找到桌面后端或可用的 Python 3.9+。请检查程序安装。');
+    throw new Error(localized('未找到桌面后端或可用的 Python 3.9+。请检查程序安装。', 'Desktop backend or Python 3.9+ missing. Check your installation.'));
   verifyScopeRuntime(framework);
   return { framework, python };
 }
@@ -451,18 +468,18 @@ function startBackend() {
   const lines = readline.createInterface({ input: child.stdout });
   child.on('exit', () => {
     if (origin && !quitting) {
-      dialog.showErrorBox('本地记忆服务已退出', diagnostic.trim() || '请重新打开应用。');
+      dialog.showErrorBox(localized('本地记忆服务已退出', 'Local memory service stopped'), diagnostic.trim() || localized('请重新打开应用。', 'Reopen the application.'));
       app.quit();
     }
   });
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { child.kill(); reject(new Error('本地服务启动超时。')); }, 20000);
+    const timer = setTimeout(() => { child.kill(); reject(new Error(localized('本地服务启动超时。', 'Local service startup timed out.'))); }, 20000);
     child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('exit', () => { clearTimeout(timer); reject(new Error(diagnostic || '启动本地服务失败。')); });
+    child.once('exit', () => { clearTimeout(timer); reject(new Error(diagnostic || localized('启动本地服务失败。', 'Could not start the local service.'))); });
     lines.once('line', line => {
       clearTimeout(timer);
       if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(line)) {
-        reject(new Error('本地服务地址无效。'));
+        reject(new Error(localized('本地服务地址无效。', 'Invalid local service address.')));
       } else {
         resolve(new URL(line).origin);
       }
@@ -502,8 +519,8 @@ function createWindow() {
     if (!win.isVisible() || win.isMinimized()) showWindow();
     const choice = dialog.showMessageBoxSync(win, {
       type: 'warning',
-      message: '离开会丢失未保存的修改',
-      buttons: ['继续编辑', '放弃修改并离开'],
+      message: localized('离开会丢失未保存的修改', 'Leave and lose unsaved changes?'),
+      buttons: [localized('继续编辑', 'Keep Editing'), localized('放弃修改并离开', 'Discard Changes and Leave')],
       defaultId: 0,
       cancelId: 0,
     });
@@ -535,9 +552,9 @@ function installMenu() {
   const appMenu = { label: app.name, submenu: [
     { role: 'about' },
     { label: formatUpdateMenuLabel(ensureUpdater().getState()), click: () => handleUpdateMenuClick().catch(() => {}) },
-    { label: '自动检查更新', type: 'checkbox', checked: autoUpdateCheckEnabled(),
+    { label: localized('自动检查更新', 'Check for Updates Automatically'), type: 'checkbox', checked: autoUpdateCheckEnabled(),
       click: item => ensureUpdater().setAutoCheck(item.checked) },
-    { label: '在 GitHub 上查看', click: () => shell.openExternal(REPO_URL) },
+    { label: localized('在 GitHub 上查看', 'View on GitHub'), click: () => shell.openExternal(REPO_URL) },
     { type: 'separator' }, { role: 'services' },
     { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
     { type: 'separator' }, { role: 'quit' }
@@ -545,23 +562,23 @@ function installMenu() {
   const menu = [
     ...(process.platform === 'darwin' ? [appMenu] : []),
     { role: 'editMenu' },
-    { label: '工作空间', submenu: [
-      { label: '快速跳转与搜索', accelerator: 'CmdOrCtrl+K', click: () =>
+    { label: localized('工作空间', 'Workspace'), submenu: [
+      { label: localized('快速跳转与搜索', 'Quick Search'), accelerator: 'CmdOrCtrl+K', click: () =>
         win?.webContents.executeJavaScript("window.__openQuickPalette?.()").catch(() => {}) },
-      { label: '新建记忆', accelerator: 'CmdOrCtrl+N', click: () => {
+      { label: localized('新建记忆', 'New Memory'), accelerator: 'CmdOrCtrl+N', click: () => {
         showWindow();
         win?.webContents.executeJavaScript('window.__umemUi?.newMemory?.()').catch(() => {});
       } },
-      { label: '搜索当前列表或打开快速搜索', accelerator: 'CmdOrCtrl+F', click: () =>
+      { label: localized('搜索当前列表或打开快速搜索', 'Find in List or Open Quick Search'), accelerator: 'CmdOrCtrl+F', click: () =>
         win?.webContents.executeJavaScript("window.__umemUi?.focusSearch?.()").catch(() => {}) },
-      { label: '后退', accelerator: 'CmdOrCtrl+[', click: () => go(-1) },
-      { label: '前进', accelerator: 'CmdOrCtrl+]', click: () => go(1) },
+      { label: localized('后退', 'Back'), accelerator: 'CmdOrCtrl+[', click: () => go(-1) },
+      { label: localized('前进', 'Forward'), accelerator: 'CmdOrCtrl+]', click: () => go(1) },
       { type: 'separator' }, { role: 'reload' }, { role: 'togglefullscreen' }
     ] }, { role: 'windowMenu' },
     { role: 'help', submenu: [
-      { label: 'GitHub 仓库', click: () => shell.openExternal(REPO_URL) },
-      { label: '版本发布页', click: () => shell.openExternal(RELEASES_URL) },
-      { label: '反馈问题', click: () => shell.openExternal(REPO_URL + '/issues') }
+      { label: localized('GitHub 仓库', 'GitHub Repository'), click: () => shell.openExternal(REPO_URL) },
+      { label: localized('版本发布页', 'Releases'), click: () => shell.openExternal(RELEASES_URL) },
+      { label: localized('反馈问题', 'Report an Issue'), click: () => shell.openExternal(REPO_URL + '/issues') }
     ] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
@@ -590,15 +607,15 @@ function installTray() {
   tray = new Tray(image);
   tray.setToolTip('Unified Memory');
   const rebuild = () => tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '打开 Unified Memory', click: () => showWindow() },
-    { label: '读写动态', click: () => showWindow('/?view=activity') },
-    { label: '共享与同步', click: () => showWindow('/?view=sync_hub') },
+    { label: localized('打开 Unified Memory', 'Open Unified Memory'), click: () => showWindow() },
+    { label: localized('读写动态', 'Activity'), click: () => showWindow('/?view=activity') },
+    { label: localized('共享与同步', 'Sharing & Sync'), click: () => showWindow('/?view=sync_hub') },
     { type: 'separator' },
     { label: formatUpdateMenuLabel(ensureUpdater().getState()), click: () => handleUpdateMenuClick().catch(() => {}) },
-    { label: '开机自动启动', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
+    { label: localized('开机自动启动', 'Open at Login'), type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
       click: item => { setLoginItem(item.checked); rebuild(); } },
     { type: 'separator' },
-    { label: '退出 Unified Memory', click: () => app.quit() }
+    { label: localized('退出 Unified Memory', 'Quit Unified Memory'), click: () => app.quit() }
   ]));
   rebuildTrayMenu = rebuild;
   rebuild();
@@ -608,9 +625,9 @@ function installTray() {
 async function askLoginItemOnce() {
   if (readPrefs().loginItemAsked || !app.isPackaged) return;
   const { response } = await dialog.showMessageBox(win, {
-    type: 'question', buttons: ['开机自动启动', '暂不'], defaultId: 0, cancelId: 1,
-    message: '让 Unified Memory 常驻菜单栏？',
-    detail: '常驻后可随时查看 AI 读写动态与同步状态，关闭窗口不会退出。之后可在菜单栏图标里修改。'
+    type: 'question', buttons: [localized('开机自动启动', 'Open at Login'), localized('暂不', 'Not Now')], defaultId: 0, cancelId: 1,
+    message: localized('让 Unified Memory 常驻菜单栏？', 'Keep Unified Memory in the menu bar?'),
+    detail: localized('常驻后可随时查看 AI 读写动态与同步状态，关闭窗口不会退出。之后可在菜单栏图标里修改。', 'Check AI activity and sync status even after closing the window. You can change this later from the menu bar.')
   });
   setLoginItem(response === 0);
 }
@@ -628,13 +645,15 @@ async function warnAboutOldWebManager() {
         !response.headers.get('content-type')?.startsWith('application/json')) return;
     const {version} = await response.json();
     if (!/^\d+\.\d+\.\d+$/.test(version) || !isNewerVersion(app.getVersion(), version)) return;
-    await dialog.showMessageBox({ type: 'info', message: '检测到旧版 UniMem 网页服务',
-      detail: `本机 8765 端口仍在运行 ${version}。保存网页编辑后，在原终端按 Ctrl+C，再运行 umem web --port 8765。` });
+    await dialog.showMessageBox({ type: 'info', message: localized('检测到旧版 UniMem 网页服务', 'Older UniMem web service detected'),
+      detail: localized(`本机 8765 端口仍在运行 ${version}。保存网页编辑后，在原终端按 Ctrl+C，再运行 umem web --port 8765。`,
+        `Port 8765 still runs ${version}. Save your web edits, press Ctrl+C in the original terminal, then run umem web --port 8765.`) });
   } catch { /* No running Web manager is normal. */ }
   finally { clearTimeout(timer); }
 }
 
 async function launch() {
+  language = loadAppearance()['umem-ui-language'] || 'zh-CN';
   openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin;
   app.setAboutPanelOptions({ applicationName: 'Unified Memory', applicationVersion: app.getVersion(),
     credits: REPO_URL, website: REPO_URL });
@@ -675,7 +694,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => showWindow());
   app.on('activate', () => { if (origin) showWindow(); });
   app.whenReady().then(launch).catch(error => {
-    dialog.showErrorBox('无法打开 Unified Memory', String(error.message));
+    dialog.showErrorBox(localized('无法打开 Unified Memory', 'Could not open Unified Memory'), String(error.message));
     app.quit();
   });
   // A dirty editor can cancel quitting. Keep its backend alive until confirmed.

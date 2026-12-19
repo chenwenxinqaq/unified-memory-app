@@ -48,6 +48,8 @@ SCRIPT_PARTS = (
     "sessions.js",
     "reading-position.js",
     "workbench.js",
+    "en.js",
+    "language.js",
 )
 
 DESKTOP = False

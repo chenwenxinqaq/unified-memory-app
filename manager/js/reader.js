@@ -41,6 +41,7 @@
       current = high;
       links[current].setAttribute('aria-current', 'location');
       if (caption) {
+        caption.toggleAttribute('data-section-heading', !!current);
         caption.textContent = current ? links[current].textContent : count;
         caption.title = caption.textContent;
       }

@@ -116,6 +116,11 @@ def extras(key, screen="library"):
     <dialog id="display-dialog" class="display-dialog" aria-labelledby="display-title">
       <div class="display-head"><h2 id="display-title">显示与快捷键</h2>
         <form method="dialog"><button class="icon-btn" aria-label="关闭">{glyph("close")}</button></form></div>
+      <fieldset><legend>界面语言 · Language</legend><div class="setting-pills">
+        <button type="button" data-language-choice="zh-CN" lang="zh-CN">简体中文</button>
+        <button type="button" data-language-choice="en" lang="en">English</button>
+        <button type="button" data-language-choice="auto">跟随系统</button>
+      </div></fieldset>
       <fieldset><legend>外观</legend><div class="setting-pills">
         <button type="button" data-tone-choice="auto">{glyph("auto")}自动</button>
         <button type="button" data-tone-choice="light">{glyph("sun")}浅色</button>
