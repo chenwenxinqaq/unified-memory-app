@@ -1,6 +1,7 @@
 // English UI catalog. Source strings are also the Simplified Chinese fallback.
 (() => {
   const labels = new Map([
+    ["网页和桌面端新增中英文界面。打开右上角「显示与快捷键」可切换简体中文、English 或跟随系统。", "Web and desktop now support English and Chinese. Open Display & shortcuts in the top right and choose Simplified Chinese, English, or System."],
     // Navigation and display
     ["跳到内容区", "Skip to content"],
     ["工作台导航", "Workspace navigation"],

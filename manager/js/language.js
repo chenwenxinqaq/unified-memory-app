@@ -45,7 +45,7 @@
     '#ev-intro, #ev-agent-help, #ev-storage, #ev-access, #ev-scope-summary, #ev-empty-text, #ev-order, #ev-coverage',
     '#ev-role option, #ev-source option, #ev-project option[value="*"], .ev-turn-meta strong, #ev-feedback, #ev-warnings',
     '.import-review :is(h2,.empty), [data-import-file-status], .file-info > span, .index-scope, .review-pending',
-    '.update-banner-title, .update-banner-detail, #feedback, .update-banner :is(p,strong,span), .rail-version, [data-ui-label]',
+    '.update-banner-title, .update-banner-highlight, .update-banner-detail, #feedback, .update-banner :is(p,strong,span), .rail-version, [data-ui-label]',
   ].join(',');
   const content = [
     '[translate=no], [data-section-heading], .prose, .markdown-raw, .diff-line, pre, code, kbd, svg, script, style, noscript',
