@@ -1,30 +1,49 @@
 # Unified Memory
 
+**English** · [简体中文](#中文说明)
+
 Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBuddy, Gemini CLI, Antigravity and DeepSeek Harness read and write the same library through a local MCP server. Entries are plain Markdown files in five layers (L0 constraints, L1 methods, L2 preferences, L3 project snapshots, L4 archive). You can search them in Chinese or English, edit them in the desktop app, and sync them through your own Git repository. The library stays local unless you enable sync or share entries with an agent. The desktop app checks GitHub for updates once a day. You can disable this in the app menu. Live Antigravity quota checks use the signed-in CLI and are off by default.
 
-![Unified Memory desktop library](docs/images/desktop-list.png)
+![English desktop library showing a mobile usability review](docs/images/desktop-list-en.png)
 
 ### Quick start (macOS, Apple silicon)
 
 1. Download `Unified-Memory-macOS-arm64.zip` from the [latest release](https://github.com/chenwenxinqaq/unified-memory-app/releases/latest), unzip it and move **Unified Memory.app** to Applications.
 2. Open the app. It creates your personal library at `~/UnifiedMemory`.
-3. Open 客户端接入 (Clients), click 接入 (Connect) for each agent you use, then restart that agent and ask it to "search my memory with Unified Memory".
+3. To switch from Simplified Chinese to English, open **显示与快捷键** (the sliders in the upper right) and select **English** under **界面语言 · Language**.
+4. Open **Clients** and click **Connect** for each agent you use. Restart the agent and ask it to "search my memory with Unified Memory".
 
-On Linux, or without the desktop app, use `unified-memory-cli.tar.gz` from the same release (Python 3.9+ and Git, see below). In the web or desktop app, open **显示与快捷键** (the sliders in the upper right) and choose **English** under **界面语言 · Language**. The default is Simplified Chinese. **System** uses Chinese for Chinese locales and English otherwise. Changing the interface language leaves your memories and drafts untouched.
+### Web manager
 
-Run `umem web` to open the local Web manager. From the extracted CLI directory, run `./bin/umem web`. Use the URL printed in the terminal and press Ctrl+C to stop the server.
+On Linux or without the desktop app, download `unified-memory-cli.tar.gz` from the same release. You’ll need Python 3.9+ and Git. Extract the archive and run `./bin/umem web` from the extracted directory. If the CLI is already installed, run `umem web`. Open the URL printed in the terminal. Press Ctrl+C to stop the server.
+
+The web and desktop apps use the same language menu. Choose **System** to use Simplified Chinese for Chinese locales and English otherwise. Changing the language leaves your memories and drafts untouched.
+
+### Desktop screenshots
 
 | Search | Entry detail |
 | --- | --- |
-| ![Search](docs/images/desktop-search.png) | ![Detail](docs/images/desktop-read.png) |
+| ![Search](docs/images/desktop-search-en.png) | ![Detail](docs/images/desktop-read-en.png) |
 | **Filter entries** | **Create a memory** |
-| ![Filters](docs/images/desktop-filters.png) | ![Editor](docs/images/desktop-new.png) |
+| ![Filters](docs/images/desktop-filters-en.png) | ![Editor](docs/images/desktop-new-en.png) |
 
-Screenshots use a demo library with sample entries.
+Screenshots show an English demo library.
 
 ## 中文说明
 
+[English](#unified-memory) · **简体中文**
+
 用一套 Markdown 记忆库为 Claude Code、Codex、Cursor、WorkBuddy、Gemini CLI、Antigravity 和 DeepSeek Harness 提供上下文。框架包含本地 MCP 服务、中文全文与时间检索、Web 编辑和归档、技能管理、客户端接入与配置恢复。需要 macOS 或 Linux、Python 3.9 以上，仅使用标准库。
+
+![中文桌面工作台，右侧显示移动端体验复查笔记](docs/images/desktop-list.png)
+
+| 搜索记忆 | 查看详情 |
+| --- | --- |
+| ![搜索工作台相关记忆](docs/images/desktop-search.png) | ![查看图谱检索的迭代计划](docs/images/desktop-read.png) |
+| **筛选记忆** | **新建记忆** |
+| ![展开筛选条件](docs/images/desktop-filters.png) | ![新建记忆编辑器](docs/images/desktop-new.png) |
+
+截图使用中文示例库。网页和桌面端均可在右上角的「显示与快捷键」中切换界面语言，记忆正文和草稿保持原样。
 
 CLI、Web、Electron 和 MCP 共用[本地记忆引擎](docs/engine.md)。环境过滤、检索评分和写入规则集中维护。浏览器与桌面端共用管理器，桌面端另外负责窗口、托盘和系统菜单。
 
