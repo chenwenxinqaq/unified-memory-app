@@ -24,6 +24,8 @@ import sync_scope
 from entry_metadata import INDEX_LINK_RE, index_line
 from library_paths import (
     FRAMEWORK_ROOT,
+    LIBRARY_DESCRIPTION_FILE,
+    normalize_description,
     library_seed_files,
     library_state_dir,
     lock_file,
@@ -47,7 +49,7 @@ REMOTE_DELETED_TEXT = (
     "选择“采用远端版本”将删除本条目（旧内容会先放入本机回收站）；选择“保留本机”则继续保留并推送。\n"
 )
 DEFAULT_GITIGNORE = ".DS_Store\n.state/\n__pycache__/\n*.pyc\n*.conflict-*.md\n"
-SYNC_ROOT_FILES = frozenset({"MEMORY.md", ".gitignore"})
+SYNC_ROOT_FILES = frozenset({"MEMORY.md", ".gitignore", LIBRARY_DESCRIPTION_FILE})
 SYNC_ENTRY_DIRS = frozenset(folder for _, folder, _ in LAYER_HEADINGS) | {"user-managed"}
 SYNC_SEED_FILES = frozenset(library_seed_files().keys())
 REMOTE_URL_WITH_USERINFO_RE = re.compile(
@@ -431,7 +433,12 @@ def resolve_conflict(
         deleted = remote_text.strip() == REMOTE_DELETED_TEXT.strip()
         if not deleted and remote_text.lstrip().startswith(REMOTE_DELETED_SENTINEL):
             raise ValueError("删除标记内容已变化，请核对冲突副本。")
-        if orig_rel != "MEMORY.md":
+        if orig_rel == LIBRARY_DESCRIPTION_FILE:
+            if strategy == "custom_merge":
+                normalize_description(merged_content)
+            elif strategy == "use_remote" and not deleted:
+                normalize_description(remote_text)
+        elif orig_rel != "MEMORY.md":
             sync_scope.check_resolution(
                 local_text,
                 None if deleted else remote_text,
@@ -1416,6 +1423,7 @@ def _extract_theirs_conflict_copy(root, rel_path, stamp, text=None):
 # A policy-only fingerprint would silently discard user additions on first pull.
 _LEGACY_SEED_HASHES = {
     "MEMORY.md": {
+        "595d9fe9b1bc6bf0cdd8ad18dc93304c0298712f215559bbf2d373955e2f0ea7",  # v0.1.46–47
         "f776ae3a3779d579a69c9294d8c87460e312e5ce1cf067fedabdbc0313545b01",  # v0.1.42
         "e087da62155347894def0546e13c3d455467e6eba8b1e65c69cf3e229d99b004",
         "aebb74c3cf7b1147fc0b03e39f11741bc58cdb3fc03f473f74ca9f7d9f701915",
@@ -1429,6 +1437,7 @@ _LEGACY_SEED_HASHES = {
         "2b6d38ec2345e8232b195086db04f7865d0a356c53a5622874417c7534fbf313",
     },
     "skills/unified-memory/SKILL.md": {
+        "9780dcc30c6579bc4083b7306ea51d5b4b864d8e7144b97586a5cfe8fd78740d",  # v0.1.46–47
         "473e456d1a44e5130b6a48ca6f6f50bd4675fdd17f9f1fc9d8a560115baa2da5",  # v0.1.42
         "2d4bc217313aa7cf5734031c9f5685041dead658bc1d99d83015f1598682bb80",
         "ff651cba7be8580cef76fa493f47567ab68f2799b9631c0f210f60afbfe46bc2",

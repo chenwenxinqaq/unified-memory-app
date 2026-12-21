@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
+import stat
 import threading
 import time
 
@@ -562,6 +563,58 @@ def unavailable_issue(desc, reason):
     return _issue("unavailable", reason, mount_id=desc.get("id"), path=desc.get("path"))
 
 
+LIBRARY_DESCRIPTION_FILE = "LIBRARY-DESCRIPTION.md"
+DESCRIPTION_LIMIT = 400
+
+
+def normalize_description(text):
+    """An optional short classification hint, never executable policy."""
+    import secret_guard
+
+    if not isinstance(text, str) or "\x00" in text or len(text.strip()) > DESCRIPTION_LIMIT:
+        raise ValueError("记忆库描述应为不超过 400 字的文本。")
+    text = " ".join(text.split())
+    secret_guard.ensure_no_secrets(text)
+    return text
+
+
+def read_library_description(root):
+    """Read only a small regular file. Invalid data must not be treated as an empty description."""
+    path = Path(root) / LIBRARY_DESCRIPTION_FILE
+    if any(path.parent.glob(f"{path.stem}.conflict-*.md")):
+        raise ValueError("记忆库描述存在同步冲突，请先解决。")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return ""
+    limit = DESCRIPTION_LIMIT * 4 + 2
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ValueError("记忆库描述文件无效。")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as f:
+        if not os.path.samestat(info, os.fstat(f.fileno())):
+            raise ValueError("记忆库描述已变化，请刷新后重新核对。")
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("记忆库描述文件无效。")
+    return normalize_description(data.decode("utf-8"))
+
+
+def library_descriptions(desc):
+    """Local scope can narrow a repository description or supply a missing one."""
+    # Never fall back to a broader scope if either restriction is invalid.
+    try:
+        local = normalize_description(desc.get("local_description", ""))
+    except ValueError:
+        return {"description": "", "description_error": True}
+    try:
+        published = read_library_description(desc["path"])
+    except (OSError, ValueError):
+        return {"description": "", "description_error": True, "local_description": local}
+    return {"description": published or local, "library_description": published,
+            "local_description": local}
+
+
 def _describe_mount(entry):
     """Validate one mounts.json entry and return its library descriptor (ValueError if unusable)."""
     enabled = entry.get("enabled", True)
@@ -588,6 +641,7 @@ def _describe_mount(entry):
     return {
         "id": mid,
         "label": str(entry.get("label") or mid).strip() or mid,
+        "local_description": entry.get("description", ""),
         "path": mpath,
         "role": role,
         "mode": mode,

@@ -138,7 +138,7 @@ REVIEW_REASON = (
     "关键项目决策、进展或阻塞，以及用户明确要求记住的内容。如果已经保存，只检查是否还有新增。"
     "首次使用及重连时，单独用 memory_libraries 核对个人库根目录、scope_version=1 和当前编号，不符或缺失则停止复盘。连接、库根和环境未变时复用本会话的核对结果。"
     "确有可沉淀内容时，先用 memory_search 按主题查重，必要时用 memory_read 核对，"
-    "再用 memory_upsert 保存到用户指定的库（默认个人库），已有条目沿用原 name 并优先局部更新。"
+    "再用 memory_upsert 保存。用户未指定时按 §0 和 memory_libraries 描述选唯一匹配库，自动共享须传 routing_revision，私密或存疑留个人库。已有条目沿用原 name 并优先局部更新。"
     "个人新记忆默认 scope='local'。可跨环境复用才选 scope='global'，更新通用正文和写团队库须明确 global。"
     "使用全局 MCP 服务器 unified-memory 的直接工具 mcp_unified-memory_memory_search、"
     "mcp_unified-memory_memory_read、mcp_unified-memory_memory_upsert。"

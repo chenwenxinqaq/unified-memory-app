@@ -86,7 +86,9 @@ def conflict_revision(library, conflict_file, original, local, remote):
     """Check both sides, including any moved original, before showing or resolving a conflict."""
     for path in (sync_git.original_path_for_conflict(conflict_file), original):
         folder = PurePosixPath(path).parts[0]
-        if folder in _FOLDER_LAYERS:
+        if path == sync_git.LIBRARY_DESCRIPTION_FILE:
+            allowed = True
+        elif folder in _FOLDER_LAYERS:
             allowed = _FOLDER_LAYERS[folder] in library.allowed_layers
         elif folder == "user-managed":
             meta, _ = parse_frontmatter(local)
@@ -95,7 +97,7 @@ def conflict_revision(library, conflict_file, original, local, remote):
             allowed = library.allowed_layers == set(ALL_LAYERS)
         if not allowed:
             raise InvalidEntry("请在有权访问相应类别的记忆库中处理冲突。")
-    if original != "MEMORY.md":
+    if original not in {"MEMORY.md", sync_git.LIBRARY_DESCRIPTION_FILE}:
         sync_scope.check_resolution(
             local, None if remote.strip() == sync_git.REMOTE_DELETED_TEXT.strip() else remote, None,
             shared=library.role == "shared", note=original.startswith("user-managed/"),

@@ -16,6 +16,8 @@
 .sync-hub .hub-card-head>div:first-of-type {align-items:start;flex-direction:column;gap:2px;flex:1 1 110px}
 .sync-hub .hub-card-head strong {font-size:16px;line-height:1.4;font-weight:620;overflow-wrap:anywhere}
 .sync-hub .hub-card-id {font:12px/1.45 var(--mono);margin:0;color:var(--text-secondary)}
+.sync-hub .library-description p {margin:0;font-size:13px;line-height:1.65;overflow-wrap:anywhere;color:var(--text-secondary)}
+.sync-hub .library-description p+p {margin-top:6px}
 .sync-hub .hub-card-actions {margin-left:auto}
 .sync-hub .hub-card-actions .btn-ghost {background:var(--surface-subtle);color:var(--primary)}
 .sync-hub .hub-card-actions .btn-ghost:hover {background:var(--primary-soft)}

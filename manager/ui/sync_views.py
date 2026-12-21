@@ -7,7 +7,7 @@ import json
 from ui.chrome import glyph
 from ui.constants import LAYERS, LAYER_SHORT
 from library_actions import conflict_preview, mount_revision, share_target
-from library_paths import ALL_LAYERS, data_root
+from library_paths import ALL_LAYERS, DESCRIPTION_LIMIT, data_root
 from async_sync import is_stale_active
 import sync_git
 from markdown_render import hidden, query
@@ -160,6 +160,55 @@ def render_layer_checkboxes(selected_layers, prefix="layer_"):
     return f'<div class="layer-check-row">{"".join(boxes)}</div>'
 
 
+def _description_field(field_id, value="", *, local=False, personal=False):
+    if local:
+        label = "本机挂载说明"
+        hint = "仅保存在本机。可补充空白库描述，或进一步限制本机自动分享的内容。"
+    else:
+        label = "记忆库描述"
+        hint = "随记忆库同步。个人库接收私人内容和无法确定归属的记忆。" if personal else "随记忆库同步。请写明收录范围和例外，团队成员可见。"
+    example = "例如，个人偏好、本机配置与工作记录" if personal else "例如，只收录已验证的推理优化方法，排除内部日志"
+    return f"""
+        <div class="field-group">
+          <label class="field-label" for="{field_id}">{label}</label>
+          <textarea id="{field_id}" name="description" rows="3" maxlength="{DESCRIPTION_LIMIT}"
+            aria-describedby="{field_id}-hint" placeholder="{example}">{escape(value)}</textarea>
+          <span class="field-hint" id="{field_id}-hint">{hint}</span>
+        </div>"""
+
+
+def _description_panel(item, index, nav_key, token, stamp):
+    if item.get("description_error"):
+        return '<p class="agent-issue">描述无效或不可读，已暂停自动选用此库。</p>'
+    published = item.get("library_description", "")
+    local = item.get("local_description", "")
+    personal = item["id"] == "personal"
+    if personal:
+        fallback = "个人库接收私人内容和无法确定归属的记忆。"
+    elif item["mode"] == "ro":
+        fallback = "只读库不参与自动写入。"
+    else:
+        fallback = "尚无描述，AI 不会自动写入此库。"
+    summary = f'<p translate="no">{escape(published)}</p>' if published else ""
+    if local:
+        summary += f'<p><strong data-ui-label>本机挂载说明</strong> · <span translate="no">{escape(local)}</span></p>'
+    if not summary:
+        summary = f'<p>{fallback}</p>'
+    editor = ""
+    if item["mode"] == "rw" and stamp:
+        editor = f"""
+          <details class="mount-edit-drawer">
+            <summary>编辑记忆库描述</summary>
+            <form method="post" action="/library_description#feedback" class="hub-inline-form">
+              {hidden("csrf", token)}{hidden("library", nav_key)}{stamp}
+              {hidden("previous_description", published)}
+              {_description_field(f"library-description-{index}", published, personal=personal)}
+              <div class="form-actions"><button type="submit" class="btn btn-primary btn-compact">保存描述</button></div>
+            </form>
+          </details>"""
+    return f'<div class="library-description">{summary}</div>{editor}'
+
+
 def render_sync_hub_html(token, key, libraries, agent_home=None):
     """Render graphical Multi-Library Mount & Git Sync Hub management view."""
     import memoryctl
@@ -309,6 +358,7 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
                     </select>
                   </div>
                 </div>
+                {_description_field(f"mount-{index}-description", item.get("local_description", ""), local=True)}
                 <div class="form-row-two">
                   <div class="field-group">
                     <label class="field-label" for="mount-{index}-remote_url">Git 远端地址（可选）</label>
@@ -349,6 +399,7 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
               <div class="hub-card-actions intent-actions">{"".join(act_btns)}</div>
             </div>
             <div class="check-chips">{"".join(status_chips)}</div>
+            {_description_panel(item, index, nav_key, token, stamp)}
             <details class="stray-files"><summary>查看目录与远端地址</summary>
               <p class="hub-card-path">目录：<code>{escape(item["path"])}</code></p>
               {remote_line}
@@ -370,12 +421,13 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
             <a class="btn btn-primary btn-compact" href="#add-mount">{glyph("plus",16)}挂载共享库</a>
           </nav>
         </div>
-        <p class="field-hint">选择“仅当前环境”会限制 AI 在其他环境使用这条记忆。Git 同步仍会传输文件，请用私有仓库备份个人记忆。</p>
+        <p class="field-hint">AI 会按描述选择最具体的可写库。范围不明确时存入个人库。请勿在描述中填写凭据或隐私信息。</p>
         <div class="hub-card-list">{"".join(cards)}</div>
       </section>
 
       <details class="hub-collapse" id="personal-sync"{p_open}>
         <summary><span class="hub-section-title">个人主库跨设备同步</span><span class="detail-collapse-hint">{escape(p_hint)}</span></summary>
+        <p class="field-hint">选择“仅当前环境”会限制 AI 在其他环境使用这条记忆。Git 同步仍会传输文件，请用私有仓库备份个人记忆。</p>
         <form method="post" action="/sync_setup#feedback" class="hub-form">
           {hidden("csrf", token)}{hidden("library", key)}{hidden("target_library", "personal")}
           <div class="form-row-two">
@@ -418,6 +470,7 @@ def render_sync_hub_html(token, key, libraries, agent_home=None):
               <option value="ro">只读订阅</option><option value="rw">团队共写</option>
             </select>
           </div>
+          {_description_field("m-description", local=True)}
           <details><summary>库名称、目录与分支</summary>
           <div class="form-row-two">
             <div class="field-group">

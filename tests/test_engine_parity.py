@@ -240,6 +240,86 @@ finally:
             for args in ({}, {"outline": True}):
                 self.assertEqual(self.mcp("memory_read", path=hit["ref"], **args)["scope"], expected)
 
+    def test_ai_library_routing(self):
+        def inventory(**opts):
+            return {row["id"]: row for row in self.mcp("memory_libraries", **opts)}
+
+        self.assertNotIn("routing_revision", inventory()["team-rw"])
+        self.cli("mount", "update", "team-ro", "--description", "Verified operations")
+        self.cli("mount", "update", "team-rw", "--description", "Only GPU methods", "--layers", "L1")
+        rows = inventory()
+        self.assertNotIn("routing_revision", rows["team-ro"])
+        self.assertEqual(rows["team-rw"]["allowed_layers"], ["L1"])
+        self.assertEqual(rows["team-rw"]["description"], "Only GPU methods")
+        rev = rows["team-rw"]["routing_revision"]
+        self.assertEqual(rev, inventory(compact=False)["team-rw"]["routing_revision"])
+        note = dict(name="gpu-method", description="GPU", layer="L1", title="GPU method",
+                    body="Verified method", scope="global", routing_revision=rev, library="team-rw")
+        for changes in ({"scope": "local"}, {"layer": "L3"}, {"library": "team-ro"},
+                        {"library": "personal"}, {"routing_revision": ""}):
+            self.mcp("memory_upsert", reject=True, **dict(note, **changes))
+        self.mcp("memory_upsert", **note)
+        self.mcp("memory_upsert", **dict(note, mode="append", body="Update"))
+        self.assertEqual(inventory()["personal"]["entry_count"], 0)
+        self.cli("mount", "update", "team-rw", "--description", "Only CPU methods")
+        self.mcp("memory_upsert", reject=True, **dict(note, mode="append", body="Stale"))
+        saved = self.mcp("memory_read", path="team-rw:methods/gpu-method.md")["content"]
+        self.assertIn("Update", saved)
+        self.assertNotIn("Stale", saved)
+        self.cli("mount", "update", "team-rw", "--description", "")
+        self.assertNotIn("routing_revision", inventory()["team-rw"])
+        self.mcp("memory_upsert", layer="L1", name="private", title="Private",
+                 description="Local", body="Uncertain destination")
+        self.assertEqual(inventory()["personal"]["entry_count"], 1)
+
+    def test_library_description_forms(self):
+        from html import unescape
+        self.cli("mount", "update", "team-rw", "--description", "Only GPU methods")
+        for client, key, lid in (("web", "primary", "personal"), ("electron", "team-rw", "team-rw")):
+            with self.manager(client) as request:
+                def form():
+                    html = request(view="sync_hub")
+                    forms = re.findall(r'<form [^>]*action="/library_description#feedback"[^>]*>(.*?)</form>', html, re.S)
+                    self.assertEqual(len(forms), 2)
+                    data = next(f for f in forms if f'name="library" value="{key}"' in f)
+                    return {k: unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', data)}
+
+                initial = form()
+                path = "/library_description"
+                text = "Verified </textarea> & methods"
+                request(path, post=dict(initial, description="x" * 401), reject=True)
+                request(path, post=dict(initial, description=text))
+                request(path, post=dict(initial, description="Stale"), reject=True)
+                self.assertEqual(form()["previous_description"], text)
+                self.assertIn("&lt;/textarea&gt; &amp; methods", request(view="sync_hub"))
+                row = next(r for r in self.mcp("memory_libraries") if r["id"] == lid)
+                self.assertEqual(row["description"], text)
+                if lid == "team-rw":
+                    self.assertEqual(row["local_description"], "Only GPU methods")
+                    revision = row["routing_revision"]
+                    request(path, post=dict(form(), description="Databases only"))
+                    self.mcp("memory_upsert", reject=True, name="gpu", layer="L1", title="GPU",
+                             body="Test", description="Test", scope="global", library=lid,
+                             routing_revision=revision)
+                request(path, post=dict(form(), description=""))
+                self.assertEqual(form()["previous_description"], "")
+
+    def test_invalid_description_cannot_broaden_routing(self):
+        self.cli("mount", "update", "team-rw", "--description", "Verified methods")
+        path = self.home / "team-rw" / "LIBRARY-DESCRIPTION.md"
+        private = self.home / "private.txt"
+        private.write_text("Never disclose", encoding="utf-8")
+        for sample in (None, b"ab" * 1024, b"\xff", b"password=VerySecurePassword1234!"):
+            if sample is None:
+                path.symlink_to(private)
+            else:
+                path.write_bytes(sample)
+            row = next(r for r in self.mcp("memory_libraries") if r["id"] == "team-rw")
+            self.assertTrue(row["description_error"])
+            self.assertNotIn("routing_revision", row)
+            self.assertEqual(row["description"], "")
+            path.unlink()
+
     def test_environment_switch_and_expiry(self):
         for device in ("desk-a", "desk-b"):
             self.mcp("memory_upsert", device=device, layer="L1", name=device,

@@ -93,6 +93,40 @@ class SyncSecurityTests(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
         })
 
+    def test_library_description_sync_keeps_mount_scope_local(self):
+        from library_paths import LIBRARY_DESCRIPTION_FILE, library_descriptions
+        from library_actions import conflict_preview
+        from memory_library import Library
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with self._isolated_git_env(base):
+                bare, a, b = base / "repo.git", base / "team", base / "peer"
+                subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+                memoryctl.initialize_library(a, shared=True)
+                sync_git.ensure_repo(a, remote_url=str(bare), branch="main")
+                team = Library(a, "Team", library_id="team", allowed_layers=["L1"], role="shared",
+                               sync_config=dict(driver="git", auto_commit=True))
+                team.store.save_library_description("Team methods", "")
+                sync_git.push(a, branch="main")
+                sync_git.clone_repo(str(bare), b, branch="main")
+                self.assertEqual((b / LIBRARY_DESCRIPTION_FILE).read_text().strip(), "Team methods")
+                memoryctl.mount_add("peer", b, mode="rw", description="Only examples")
+                self.assertEqual((b / LIBRARY_DESCRIPTION_FILE).read_text().strip(), "Team methods")
+                self.assertEqual(memoryctl.mount_list()[-1]["local_description"], "Only examples")
+                (b / LIBRARY_DESCRIPTION_FILE).write_text("Remote methods\n", encoding="utf-8")
+                sync_git.auto_commit(b, "remote edit")
+                sync_git.push(b, branch="main")
+                team.store.save_library_description("Local methods", "Team methods")
+                sync_git.pull(a, branch="main")
+                conflict, = sync_git.find_conflict_files(a)
+                self.assertTrue(library_descriptions({"path": a})["description_error"])
+                self.assertIsNotNone(conflict_preview(team, conflict))
+                with self.assertRaises(ValueError):
+                    team.store.save_library_description("New", "Local methods")
+                sync_git.resolve_conflict(a, conflict, "use_remote", library_id="team")
+                self.assertEqual(library_descriptions({"path": a})["description"], "Remote methods")
+
     def test_failed_conflict_resolution_aborts_merge(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

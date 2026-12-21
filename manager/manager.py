@@ -626,6 +626,7 @@ class Handler(BaseHTTPRequestHandler):
             "remote_readable": "读取连接成功。远端仓库可访问，本次测试未上传记忆。",
             "sync_setup_saved": "地址、分支和自动同步设置已保存。本次没有发起同步。",
             "mount_added": "共享记忆库已挂载生效，顶栏可直接切换。",
+            "description_saved": "记忆库描述已保存。",
             "mount_updated": "共享库挂载设置已更新。",
             "mount_removed": "已解除挂载（本地目录与文件已完整保留）。",
             "conflict_resolved": "冲突已解决并清理冲突副本。",
@@ -690,6 +691,7 @@ class Handler(BaseHTTPRequestHandler):
             "/sync_setup",
             "/mount_add",
             "/mount_update",
+            "/library_description",
             "/mount_remove",
             "/resolve_conflict",
             "/restore_version",
@@ -811,6 +813,7 @@ class Handler(BaseHTTPRequestHandler):
             "/sync_setup",
             "/mount_add",
             "/mount_update",
+            "/library_description",
             "/mount_remove",
             "/resolve_conflict",
             "/share_topic",
@@ -1354,12 +1357,23 @@ class Handler(BaseHTTPRequestHandler):
         return_tab = "skills" if fields.get("tab") == "skills" else ""
         agent_home = getattr(self.server, "agent_home", None)
         try:
-            if self.path in {"/sync_setup", "/mount_add", "/mount_update", "/mount_remove"}:
+            if self.path in {"/sync_setup", "/mount_add", "/mount_update", "/mount_remove", "/library_description"}:
                 target = fields.get("target_library") or fields.get("mount_id")
                 target = "primary" if target == "personal" else target
+                if self.path == "/library_description":
+                    target = key
                 for job_key, job in self._sync_jobs_snapshot():
                     if not job.outcome.done() and (job.action == "挂载共享库" or job_key == target):
                         raise InvalidEntry("正在连接或同步，请完成后再修改仓库配置。")
+            if self.path == "/library_description":
+                if (not fields.get("mount_revision") or "library" not in fields
+                        or "description" not in fields or "previous_description" not in fields):
+                    raise InvalidEntry("请刷新页面后重试。")
+                self.libraries[key].store.save_library_description(
+                    fields["description"], fields["previous_description"])
+                loc = query(library=key, view="sync_hub", notice="description_saved")
+                self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
+                return
             if self.path == "/rebuild_index":
                 lib_obj = self.libraries[key]
                 lib_obj._ensure_writable()
@@ -1423,6 +1437,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise InvalidEntry("请至少勾选一个允许生效的记忆层级。")
                 def mount():
                     memoryctl.mount_add(mount_id, path_val, label=label or repo_name or mount_id,
+                                        description=fields.get("description", ""),
                                         mode=mode_val, layers=selected_layers, git_url=git_url, branch=branch,
                                         auto_commit=auto_commit, auto_push=auto_push, home=agent_home)
                     return query(library=key, view="sync_hub", notice="mount_added")
@@ -1446,6 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
                 memoryctl.mount_update(
                     mount_id,
                     label=label,
+                    description=fields.get("description"),
                     mode=mode_val,
                     layers=selected_layers,
                     enabled=enabled,
@@ -1539,7 +1555,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             err_view = "clients" if self.path == "/agent" and not return_tab else ""
             err_topic = ""
-            if self.path in {"/sync", "/sync_test", "/sync_setup", "/mount_add", "/mount_update", "/mount_remove"}:
+            if self.path in {"/sync", "/sync_test", "/sync_setup", "/mount_add", "/mount_update", "/mount_remove", "/library_description"}:
                 err_view = "sync_hub"
             elif self.path == "/resolve_conflict":
                 err_view = "conflicts"

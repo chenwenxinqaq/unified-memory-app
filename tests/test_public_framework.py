@@ -1421,6 +1421,8 @@ class PublicFrameworkTests(unittest.TestCase):
                     else:
                         self.assertIn('library="personal", layer="L0"', text)
                         self.assertIn("未命中不代表授权", text)
+                        for required in ("routing_revision", "local_description", "同等匹配", "只选一个库"):
+                            self.assertIn(required, text)
 
     def test_refresh_stock_library_instructions_keeps_custom_edits_and_index(self):
         check = """

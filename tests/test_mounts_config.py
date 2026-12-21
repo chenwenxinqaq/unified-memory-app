@@ -35,6 +35,28 @@ class MountsConfigTests(unittest.TestCase):
         item.update(extra)
         return item
 
+    def test_legacy_mount_descriptions_are_optional_and_local(self):
+        import memoryctl
+        for version in (1, 2):
+            with self.subTest(version=version):
+                entry = self.entry("team", mode="rw", other_setting="keep")
+                self.write_raw({"version": version, "mounts": [entry]})
+                original = self.path.read_bytes()
+                def description():
+                    desc = lp.resolve_libraries(self.primary, home=self.home)[1]
+                    return lp.library_descriptions(desc)["description"]
+
+                self.assertEqual(description(), "")
+                self.assertEqual(self.path.read_bytes(), original)
+                memoryctl.mount_update("team", home=self.home, description="Build notes")
+                memoryctl.mount_update("team", home=self.home, label="Updated")
+                self.assertEqual(description(), "Build notes")
+                saved = json.loads(self.path.read_text())
+                self.assertEqual(saved["version"], 2)
+                self.assertEqual(saved["mounts"][0]["other_setting"], "keep")
+                memoryctl.mount_update("team", home=self.home, description="")
+                self.assertEqual(description(), "")
+
     def test_concurrent_updates_do_not_lose_entries(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); import library_paths as lp\n"

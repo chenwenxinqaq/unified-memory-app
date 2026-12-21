@@ -19,6 +19,10 @@ On Linux or without the desktop app, download `unified-memory-cli.tar.gz` from t
 
 The web and desktop apps use the same language menu. Choose **System** to use Simplified Chinese for Chinese locales and English otherwise. Changing the language leaves your memories and drafts untouched.
 
+### Choosing a library for new memories
+
+Under **Sharing & sync**, edit a writable library’s description to explain what belongs there and what to exclude. It follows the library through Git. Use **Local scope** to narrow the description on this device or supply one when the library has none. Agents use both when choosing a single destination. Read-only and undescribed shared libraries are skipped. Private notes and ambiguous matches stay in your personal library. Existing entries stay where they are.
+
 ### Desktop screenshots
 
 | Search | Entry detail |
@@ -278,6 +282,20 @@ umem skill uninstall report-helper --scope workspace --workspace "$PWD" --yes
 
 `memory_search` 和 `umem search` 默认搜索个人库和已挂载的可用共享库。只搜个人库时，MCP 可传 `library="personal"`，CLI 可传 `--library personal`。也可以指定共享库的挂载 ID。
 
+### 按描述自动选择写入库
+
+在「共享与同步」打开可写库的「编辑记忆库描述」。例如，团队库可以写“收录已复验的推理性能优化与排障方法，排除内部日志、个人路径和临时进度”。描述限 400 字，保存在库根目录的 `LIBRARY-DESCRIPTION.md`，按该库的 Git 设置同步。团队成员能看到共享库描述。
+
+在「修改挂载与同步设置」填写「本机挂载说明」可进一步缩小范围，例如“仅限编译器的性能问题”。库本身没有描述时，本机说明可单独作为分类依据。它只保存在本机的 `mounts.json`。CLI 的 `mount add` 和 `mount update` 也接受 `--description`，传空字符串可清除本机说明。
+
+```sh
+umem mount update team-kb --description "仅收录已验证的编译器性能优化方法"
+```
+
+- AI 根据 `memory_libraries` 的描述、挂载权限和允许层级选一个库。已有同主题记忆时优先在仍适合的原库更新。多个库都匹配时选范围最具体的一个。没有唯一匹配、涉及个人信息或依赖本机环境时，留在个人库。描述只提供分类线索，不能授予权限。
+- 自动写共享库仅适用于已验证、已脱敏、跨环境通用的 L1、L3、L4。只读、不可用、没有任何描述或描述冲突的共享库不参与。语义判断由 AI 完成。调用 `memory_upsert` 时传 `library`、`scope="global"` 以及所选库的 `routing_revision`，服务端在写入前核对版本。描述发生变化时重新核对，写入失败不可自行去掉版本重试。
+- 旧库无需迁移，已有记忆不会自动移库。旧客户端不传 `library` 仍写个人库，明确指定共享库的原有接口继续有效。升级后重新接入并重启客户端即可加载新规则。修改挂载或同步描述后，刷新 `memory_libraries` 再做选择。
+
 ### 让本机经验只在合适的环境生效
 
 例如在工作站上验证了“驱动降到 540 即可”，即使内容没提设备名，个人库也默认把它保存为**仅当前环境**。换到笔记本时，AI 只能检索笔记本自己的记录和跨环境通用的记录。已同步的工作站经验可在「记忆库 → 其他环境」只读查看。
@@ -287,7 +305,7 @@ umem skill uninstall report-helper --scope workspace --workspace "$PWD" --yes
 | 新建个人记忆、手记、确认导入 | 默认仅当前环境。通用方法、跨设备偏好和通用约束可明确选「跨环境通用」 |
 | 修改通用记忆 | MCP 传 `scope="global"`，CLI 传 `--scope global`，追加和局部更新同样需要确认。环境差异单独另存 |
 | 改变已有记忆的范围 | 在编辑器核对整篇再保存。MCP 或 CLI 需整篇替换并带上读取时的 `updated_at`，分别使用 `expected_updated_at` 或 `--expected-updated-at` |
-| 写入或分享给团队库 | 只接受明确确认的通用记忆。个人库里的通用记忆仍留在个人库，分享是独立操作 |
+| 写入或分享给团队库 | 仅接受显式标为通用的记忆。自动选库不搬迁个人库原文，分享已有个人条目仍需单独操作 |
 
 首次使用会在本机状态目录生成随机编号。同一状态目录下的客户端共用编号，默认文件为 `~/.local/state/unified-memory/global/environment-id`。复用同一用户目录的容器或多个运行环境，可为每组进程固定不同的 `UNIFIED_MEMORY_ENV_ID`，例如 `work-linux` 与 `dev-container`。编号区分大小写，以英文字母或数字开头，其余可用英文字母、数字、点、下划线、连字符，最长 64 位。
 

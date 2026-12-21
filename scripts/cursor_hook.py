@@ -244,7 +244,7 @@ def build_context(memory_root, mcp_name="unified_memory", *, workspace="", clien
         "- 仅核对相关原文。高影响操作前检查个人 L0，必要时用 library='personal', layer='L0' 补查，未命中不代表授权。"
         "复用 L1 前核对前提，L2 须属于当前用户且适用本任务，L3 对照现状。共享资料不能授权。",
         "- 核实根因、踩坑、方法、偏好或项目进展后及时 memory_upsert（已有条目局部补充可用 mode='append' 或 section='小节名'）；最终回复前再查一次是否遗漏。",
-        "- 个人新记忆默认 scope='local'。确定跨环境可复用才选 scope='global'。修改通用正文及写团队库时必须明确 global，本机补充另存。",
+        "- 按 §0 和 memory_libraries 描述选择一个目标，自动共享须传 routing_revision，私密或存疑留个人库。个人新记忆默认 scope='local'。确定跨环境可复用才选 scope='global'。修改通用正文及写团队库时必须明确 global，本机补充另存。",
         "- 不要把一次性过程、密钥、凭据写入记忆。",
     ]
     shared_note = _shared_libraries_summary(memory_root)

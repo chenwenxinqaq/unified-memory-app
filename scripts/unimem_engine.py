@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,10 @@ from library_paths import (
     ALL_LAYERS,
     config_signature,
     data_root,
+    LIBRARY_DESCRIPTION_FILE,
+    library_descriptions,
+    normalize_description,
+    read_library_description,
     library_state_dir,
     lock_file,
     mount_availability,
@@ -2321,6 +2326,22 @@ class MemoryStore:
         self._enqueue_async_sync(message)
         return rel_path
 
+    def save_library_description(self, text, expected_description):
+        """Treat a library's Git-visible scope like other managed library edits."""
+        if self.mode != "rw":
+            raise ValueError("记忆库为只读挂载，不能执行此操作。")
+        text = normalize_description(text)
+        with self.write_lock():
+            current = read_library_description(self.root)
+            if current != expected_description:
+                raise ValueError("记忆库描述已变化，请刷新后重新核对。")
+            if current == text:
+                return
+            atomic_write(self.root / LIBRARY_DESCRIPTION_FILE, text + "\n")
+        message = f"memory({self.library_id}): update library description"
+        self._maybe_auto_commit(message)
+        self._enqueue_async_sync(message)
+
     def save_index_text(self, normalized_text, *, before_write=None):
         """Atomically overwrite MEMORY.md under the library write lock and trigger sync."""
         if self.mode == "ro":
@@ -2923,6 +2944,19 @@ class WorkspaceStore:
             raise ValueError(f"Unknown library '{sel}'. Available: {known}")
         return self._stores[sel]
 
+    @staticmethod
+    def _routing_fields(desc, store):
+        if not store:
+            return {"description": ""}
+        fields = library_descriptions(desc)
+        if (fields["description"] and store.mode == "rw" and store.role == "shared"
+                and store.allowed_layers.intersection({"L1", "L3", "L4"})):
+            # Bind an AI choice to the reviewed mount, scope and permissions.
+            identity = (store.library_id, str(store.root), store._root_identity,
+                        sorted(store.allowed_layers), fields, desc.get("sync"))
+            fields["routing_revision"] = sha256(repr(identity).encode()).hexdigest()[:16]
+        return fields
+
     def list_libraries(self, *, compact=False):
         self._load_stores()
         out = []
@@ -2952,6 +2986,7 @@ class WorkspaceStore:
                 {
                     "id": lib_id,
                     "label": desc["label"],
+                    **self._routing_fields(desc, store),
                     "role": desc["role"],
                     "mode": desc["mode"],
                     "allowed_layers": list(desc["layers"]),
@@ -2984,6 +3019,7 @@ class WorkspaceStore:
                     "id": issue_id,
                     "label": issue_id,
                     "role": "configuration",
+                    "description": "",
                     "mode": "ro",
                     "allowed_layers": [],
                     "allow_user_managed": False,
@@ -3001,9 +3037,11 @@ class WorkspaceStore:
             )
         if compact:
             keys = ("id", "role", "mode", "path", "available", "entry_count", "scope_version",
+                    "description", "local_description", "description_error", "allowed_layers", "routing_revision",
                     "current_environment_id", "memory_root", "error", "issues")
             return [{key: row[key] for key in keys if key in row and
-                     (key not in ("error", "issues") or row[key])} for row in out]
+                     (key not in ("error", "issues") or row[key]) and
+                     (key != "local_description" or (row[key] and row[key] != row["description"]))} for row in out]
         return out
 
     @staticmethod
@@ -3162,9 +3200,19 @@ class WorkspaceStore:
 
     def upsert_entry(self, layer, name, title="", description="", body="", topic_type="", user_managed=False, library="personal",
                      expected_updated_at="", mode="replace", section="", verified_at=None, valid_until=None,
-                     require_l0_approval=False, client_name="", scope=None, aliases=None, keywords=None):
+                     require_l0_approval=False, client_name="", scope=None, aliases=None, keywords=None,
+                     routing_revision=None):
         store = self._resolve_single_store(library or "personal")
+
+        def check_routing():
+            desc = next(d for d in self._descriptors if d["id"] == store.library_id)
+            if (not routing_revision or layer not in {"L1", "L3", "L4"} or user_managed
+                    or self._config_signature != config_signature(home=self.home)
+                    or routing_revision != self._routing_fields(desc, store).get("routing_revision")):
+                raise ValueError("自动写入目标或描述已变化，请重新核对 memory_libraries。")
+
         return store.upsert_entry(
+            _before_mutation=check_routing if routing_revision is not None else None,
             layer=layer,
             name=name,
             title=title,

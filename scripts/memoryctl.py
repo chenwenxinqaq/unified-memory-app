@@ -28,6 +28,8 @@ from library_paths import (
     data_root,
     global_state_dir,
     library_unavailable_reason,
+    library_descriptions,
+    normalize_description,
     load_mounts_config,
     library_seed_files,
     lock_file,
@@ -190,6 +192,7 @@ if not index_start:
 # policy is reported for review, never overwritten by an upgrade.
 STOCK_LIBRARY_DOCS = {
     "MEMORY.md": {
+        "bfb2315b84fb12fc66cd9f0b01d0c1649fcf7b378e0f2b0d9fd5e8b3936417a9",  # v0.1.47
         "bb3e6793dbd6bf7ac62049b680360a45816595689ed1793e17eaaf310b82e7c9",  # v0.1.42
         # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
         "e277d9392c4e75022f008fd09373054f7a6f0a2a522168f7c2104a2975d854f5",
@@ -207,6 +210,7 @@ STOCK_LIBRARY_DOCS = {
         "76018af5c5072e4a198ed5f362b464facc6062501d7f9a46e347e8d0d847a476",
     },
     "skills/unified-memory/SKILL.md": {
+        "93bf6f02c81256d5dae507623db0b07cff6f0b0024310cfb0ec4a4ae6a74e031",  # v0.1.47
         "22c95e3d4ceb69bc7eb7925157f92caca6db617476d1297e6b3dcf4381597878",  # v0.1.42
         # Stock v0.1.39 and v0.1.40–41, before the handshake clarification.
         "2ac3c5c9fdfe297d01a46f8c4700391f7da77b2c60353af0f9070add1fbc3e6a",
@@ -2840,6 +2844,7 @@ def mount_list(home=None):
         item = {
             "id": lib["id"],
             "label": lib["label"],
+            **(library_descriptions(lib) if exists else {"description": ""}),
             "path": str(path),
             "role": lib["role"],
             "mode": lib["mode"],
@@ -2869,11 +2874,20 @@ def mount_list(home=None):
     return out
 
 
+def _mount_description_arg(text):
+    try:
+        return normalize_description(text)
+    except ValueError as exc:
+        # argparse's default ValueError includes the original, possibly sensitive value.
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def mount_add(
     mount_id,
     path,
     *,
     label="",
+    description="",
     mode="ro",
     layers=None,
     git_url="",
@@ -2886,6 +2900,7 @@ def mount_add(
 ):
     """Mount an existing or remote Git shared memory library."""
     mid = validate_mount_id(mount_id)
+    description = normalize_description(description)
     mpath = validate_library_path(path)
     mode = str(mode or "ro").strip().lower()
     if mode not in {"ro", "rw"}:
@@ -2945,6 +2960,7 @@ def mount_add(
     entry = {
         "id": mid,
         "label": (label or mid).strip(),
+        "description": description,
         "path": str(mpath),
         "role": role,
         "mode": mode,
@@ -2974,6 +2990,7 @@ def mount_update(
     mount_id,
     *,
     label=None,
+    description=None,
     mode=None,
     layers=None,
     enabled=None,
@@ -3000,6 +3017,8 @@ def mount_update(
 
         if label is not None:
             target["label"] = label.strip() or mid
+        if description is not None:
+            target["description"] = normalize_description(description)
         if mode is not None:
             m = mode.strip().lower()
             if m not in {"ro", "rw"}:
@@ -3609,6 +3628,8 @@ def main():
     p_madd = mount_sub.add_parser("add", help="Mount a local or Git-backed shared library.")
     p_madd.add_argument("id", help="Mount identifier (e.g. team-kb).")
     p_madd.add_argument("--path", required=True, help="Local directory for the mounted library.")
+    p_madd.add_argument("--description", default="", type=_mount_description_arg,
+                        help="Local AI write scope for this mount (up to 400 characters).")
     p_madd.add_argument("--label", default="", help="Human-readable label shown in UI.")
     p_madd.add_argument("--mode", choices=("ro", "rw"), default="ro", help="Access mode: ro (read-only) or rw (read-write).")
     p_madd.add_argument("--layers", default="", help="Comma-separated allowed layers (default for shared: L1,L3,L4).")
@@ -3626,6 +3647,8 @@ def main():
 
     p_mupd = mount_sub.add_parser("update", help="Update an existing mount configuration.")
     p_mupd.add_argument("id")
+    p_mupd.add_argument("--description", default=None, type=_mount_description_arg,
+                        help="Local AI write scope for this mount (up to 400 characters).")
     p_mupd.add_argument("--label", default=None)
     p_mupd.add_argument("--mode", choices=("ro", "rw"), default=None)
     p_mupd.add_argument("--layers", default=None)
@@ -3907,6 +3930,7 @@ def main():
                 args.id,
                 args.path,
                 label=args.label,
+                description=args.description,
                 mode=args.mode,
                 layers=args.layers or None,
                 git_url=args.git_url,
@@ -3921,6 +3945,7 @@ def main():
             res = mount_update(
                 args.id,
                 label=args.label,
+                description=args.description,
                 mode=args.mode,
                 layers=args.layers,
                 enabled=args.enabled,
