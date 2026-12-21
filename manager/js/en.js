@@ -1,6 +1,7 @@
 // English UI catalog. Source strings are also the Simplified Chinese fallback.
 (() => {
   const labels = new Map([
+    ["在「共享与同步」编辑记忆库描述，AI 可按内容选择写入库。没有描述的共享库不参与自动写入，归属不明时保存在个人库。", "Edit library descriptions in Sharing & sync so AI can choose where to save notes. Shared libraries without descriptions are skipped. Uncertain matches stay in your personal library."],
     ["网页和桌面端新增中英文界面。打开右上角「显示与快捷键」可切换简体中文、English 或跟随系统。", "Web and desktop now support English and Chinese. Open Display & shortcuts in the top right and choose Simplified Chinese, English, or System."],
     // Navigation and display
     ["跳到内容区", "Skip to content"],
