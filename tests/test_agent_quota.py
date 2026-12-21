@@ -319,7 +319,10 @@ class AgentQuotaLocalTests(unittest.TestCase):
         self.assertEqual(second["scan"]["cached_files"], 5)
 
         # Sidebar badge reflects Codex warn (>= 80%)
-        badge = agent_quota.sidebar_alert_badge(home=self.home)
+        # Keep the cached warning and sidebar on the same side of the fixture reset.
+        with patch.object(agent_quota, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.now
+            badge = agent_quota.sidebar_alert_badge(home=self.home)
         self.assertEqual(badge, (1, "warn"))
 
         # Clear cache removes file_cache.json
