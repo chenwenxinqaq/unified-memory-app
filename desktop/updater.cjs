@@ -62,6 +62,7 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.49': '在「客户端接入」保存全局配置，一键接入后可单独微调。支持 AGY 静默复盘，修正 Codex 首次复盘可能打断原任务的提示。',
   '0.1.48': '在「共享与同步」编辑记忆库描述，AI 可按内容选择写入库。没有描述的共享库不参与自动写入，归属不明时保存在个人库。',
   '0.1.47': '网页和桌面端新增中英文界面。打开右上角「显示与快捷键」可切换简体中文、English 或跟随系统。',
   '0.1.46': '支持 Agent 跨项目搜索本机对话，默认关闭。可按客户端授权、排除目录，使用本地索引找原话和后续更正。',
