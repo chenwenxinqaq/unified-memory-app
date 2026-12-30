@@ -239,6 +239,7 @@ SECTION_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
 # Progressive disclosure: large entries get a section outline so an agent can read
 # one section instead of the whole file (MemGPT-style paging over Markdown).
+DEFAULT_READ_MAX_CHARS = 4000
 OUTLINE_MIN_CHARS = 1200
 # Explicit outlines are bounded per file, including in a batch. Full reads
 # retain the complete section list for callers that need every heading.
@@ -405,6 +406,61 @@ def section_outline(sections):
     ]
 
 
+def _read_batch(read_entry, rel_paths, **options):
+    if not isinstance(rel_paths, (list, tuple)):
+        raise ValueError("paths must be a list of relative markdown paths.")
+    cleaned = []
+    for raw in rel_paths:
+        text = str(raw or "").strip()
+        if text and text not in cleaned:
+            cleaned.append(text)
+    if not cleaned:
+        raise ValueError("paths must contain at least one relative markdown path.")
+    if len(cleaned) > MAX_BATCH_READ:
+        raise ValueError(f"At most {MAX_BATCH_READ} paths can be read in one batch.")
+    entries, errors = [], []
+    for path in cleaned:
+        try:
+            entries.append(read_entry(path, **options))
+        except ValueError as exc:
+            errors.append({"path": path, "error": str(exc)})
+    if not entries and errors:
+        raise ValueError(errors[0]["error"])
+    result = {"count": len(entries), "entries": entries}
+    if errors:
+        result["errors"] = errors
+    return result
+
+
+def _check_read_options(section, outline, full, start_line, end_line):
+    if not isinstance(full, bool) or not isinstance(outline, bool):
+        raise ValueError("full and outline must be booleans.")
+    if not isinstance(section, str):
+        raise ValueError("section must be a string.")
+    ranged = start_line is not None or end_line is not None
+    if ranged and (type(start_line) is not int or type(end_line) is not int
+                   or not 1 <= start_line <= end_line):
+        raise ValueError("Provide both start_line and end_line as integers with 1 <= start_line <= end_line.")
+    # Older callers combine section and outline. The section still takes precedence.
+    if (full and ranged) or ((full or ranged) and (section.strip() or outline)):
+        raise ValueError("Choose one of full, start_line/end_line, or a section/outline read.")
+
+
+def _line_window(text, start_line, end_line):
+    # Use the normalized, scope-filtered text, so numbering matches full=true.
+    lines = text.splitlines(keepends=True)
+    if start_line > len(lines):
+        raise ValueError(f"start_line exceeds the file length ({len(lines)} lines).")
+    end_line = min(end_line, len(lines))
+    return {
+        "content": "".join(lines[start_line - 1:end_line]),
+        "partial": start_line != 1 or end_line != len(lines),
+        "start_line": start_line,
+        "end_line": end_line,
+        "total_lines": len(lines),
+    }
+
+
 def _bounded_outline(text, body, heading, sections):
     """Return a contiguous prefix of whole, directly addressable section titles."""
     if not sections:
@@ -415,7 +471,7 @@ def _bounded_outline(text, body, heading, sections):
             "sections": [],
             "section_count": 0,
             "outline_truncated": truncated,
-            "notice": ("No '## ' sections. Preview only. Call memory_read without outline for the whole entry."
+            "notice": ("No '## ' sections. Preview only. Use start_line and end_line (1-based, inclusive) or full=true."
                        if truncated else "No '## ' sections. The whole short entry is shown."),
         }
 
@@ -443,14 +499,14 @@ def _bounded_outline(text, body, heading, sections):
         "sections": section_outline(selected),
         "section_count": len(sections),
         "outline_truncated": truncated,
-        "notice": notice + ' Call memory_read with section="<title>" for one section, or without outline for the whole entry and all headings.',
+        "notice": notice + ' Call memory_read with section="<title>" for one section, start_line and end_line (1-based, inclusive) for lines, or full=true for all content.',
     }
 
 
 def strip_generated_header(body):
     """Drop frontmatter and the H1 that the server writes itself.
 
-    memory_read returns the whole file, so agents that edit it and pass it back to
+    A full read returns the whole file, so agents that edit it and pass it back to
     memory_upsert would otherwise nest a second frontmatter block and title.
     """
     text = body.replace("\r\n", "\n").strip()
@@ -477,21 +533,16 @@ def extract_title(body, fallback):
     return fallback
 
 
-def first_summary_snippet(body):
-    """Extract first informative non-heading line as snippet."""
-    for line in body.splitlines():
-        s = line.strip()
-        if s and not s.startswith("#") and not s.startswith("```"):
-            return s[:240]
-    return ""
+SNIPPET_CHARS = 240
+SNIPPET_SECTION_CHARS = 120
 
 
 def _snippet_window(line, folded, matched):
     """Keep the densest group of distinct matches inside the 240-character budget."""
     positions = {term: pos for term in matched if (pos := literal_query_position(term, folded)) >= 0}
-    if len(line) <= 240 or not positions:
+    if len(line) <= SNIPPET_CHARS or not positions:
         return len(positions), line
-    width = 238  # reserve room for both ellipses
+    width = SNIPPET_CHARS - 2  # reserve room for both ellipses
     count = center = 0
     while len(positions) > count:
         start = min(positions.values())
@@ -524,30 +575,87 @@ def _snippet_window(line, folded, matched):
     return count, ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
 
 
+def _passage(lines, index, snippet, heading, section, offset, in_fence):
+    """Add short, contiguous evidence without crossing paragraph or Markdown boundaries."""
+    start = end = offset + index + 1
+    if not in_fence:
+        # An ATX heading often has a blank line before the first paragraph.
+        # Keep at most two following content lines for headings, one for prose.
+        remaining = 2 if heading else 1
+        for i in range(index + 1, min(len(lines), index + 5)):
+            raw = lines[i]
+            line = raw.strip()
+            if not line:
+                if heading and end == start:
+                    continue
+                break
+            if (SECTION_HEADING_RE.match(line) or FENCE_RE.match(line)
+                    or line in ("---", "***", "___") or secret_guard.find_secrets(raw)):
+                break
+            gap = "\n" * (offset + i + 1 - end)
+            budget = SNIPPET_CHARS - len(snippet) - len(gap)
+            if budget < 2 or secret_guard.find_secrets(snippet + gap + line):
+                break
+            snippet += gap + (line if len(line) <= budget else line[:budget - 1] + "…")
+            end = offset + i + 1
+            remaining -= 1
+            if not remaining or len(snippet) == SNIPPET_CHARS:
+                break
+    result = {"snippet": snippet, "start_line": start, "end_line": end}
+    if section and len(section) <= SNIPPET_SECTION_CHARS and not secret_guard.find_secrets(section):
+        result["section"] = section
+    return result
+
+
 def _search_snippet(item, matched):
-    """Show body evidence, never an arbitrary paragraph for a metadata-only hit."""
-    if not matched:
-        return ""
-    best, snippet = (0, False), ""
+    """Locate the strongest safe line in the ranked snapshot. None denotes a recency query."""
+    if matched is not None and not matched:
+        return {"snippet": ""}
+    # A project name repeated in prose must not displace a different term
+    # that only appears in a section heading. Score evidence, not the file again.
+    title = item["title"].casefold()
+    focus = [term for term in (matched or ()) if literal_query_position(term, title) < 0]
+    best, winner = (0, 0, False), None
     repeated = {item["title"].casefold(), (item.get("description") or "").strip().casefold()}
-    for line in item["body"].splitlines():
-        line = line.strip()
-        if not line or FENCE_RE.match(line):
+    lines = item["body"].splitlines()
+    section = fence = ""
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if not line:
             continue
-        heading = SECTION_HEADING_RE.match(line)
+        marker = FENCE_RE.match(raw)
+        if marker:
+            kind = marker.group(1)[0]
+            if not fence or fence == kind:
+                fence = "" if fence else kind
+            continue
+        heading = None if fence else SECTION_HEADING_RE.match(raw)
+        if heading and heading.group(1) == "##":
+            section = heading.group(2).strip()
+        if matched is None:
+            if not heading and not fence and not secret_guard.find_secrets(line):
+                winner = (index, line[:SNIPPET_CHARS], False, section, False)
+                break
+            continue
         folded = line.casefold()
         if (heading.group(2).casefold() if heading else folded) in repeated:
             continue
         count, candidate = _snippet_window(line, folded, matched)
         if not count:
             continue
-        rank = (count, not heading)
+        visible = candidate.casefold()
+        specific = sum(literal_query_position(term, visible) >= 0 for term in focus)
+        rank = (specific, count, not heading)
         if rank <= best or secret_guard.find_secrets(line):
             continue
-        best, snippet = rank, candidate
-        if best == (len(matched), True):
+        best = rank
+        winner = (index, candidate, bool(heading), section, bool(fence))
+        if best == (len(focus), len(matched), True):
             break
-    return snippet
+    if not winner:
+        return {"snippet": ""}
+    index, snippet, heading, section, in_fence = winner
+    return _passage(lines, index, snippet, heading, section, item["body_offset"], in_fence)
 
 
 def _render_search_snippets(hits, snapshots):
@@ -557,7 +665,7 @@ def _render_search_snippets(hits, snapshots):
         if source is not None:
             position, matched = source
             _, items = snapshots[hit["library"]]
-            hit["snippet"] = _search_snippet(items[position], matched)
+            hit.update(_search_snippet(items[position], matched))
 
 
 def atomic_write(path, content):
@@ -659,7 +767,7 @@ ENTRY_CACHE_LIMIT = 20000
 ENTRY_CACHE_SETTLE_NS = 2_000_000_000
 
 
-def load_entry(path):
+def load_entry(path, *, with_offset=False):
     """Read one Markdown entry and return its frontmatter fields and body.
 
     Search and listing read every entry on each call. The parsed result is kept
@@ -673,18 +781,23 @@ def load_entry(path):
     with _ENTRY_CACHE_LOCK:
         hit = _ENTRY_CACHE.get(key)
     if hit and hit[0] == stamp:
-        return dict(hit[1]), hit[2]
+        return (dict(hit[1]), hit[2], hit[3]) if with_offset else (dict(hit[1]), hit[2])
     # Match the Web manager: a stray non-UTF-8 file must not break every query.
-    meta, body = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+    text = path.read_text(encoding="utf-8", errors="replace")
+    meta, body = parse_frontmatter(text)
+    # parse_frontmatter removes the header and all leading blank lines after it.
+    # Count the actual prefix in the same snapshot, using memory_read line boundaries.
+    prefix = text[:len(text) - len(body)]
+    offset = len(prefix.splitlines()) if prefix.endswith("\n") else 0
     settled = time.time_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) > ENTRY_CACHE_SETTLE_NS
     with _ENTRY_CACHE_LOCK:
         if settled:
             if len(_ENTRY_CACHE) >= ENTRY_CACHE_LIMIT:
                 _ENTRY_CACHE.clear()
-            _ENTRY_CACHE[key] = (stamp, meta, body)
+            _ENTRY_CACHE[key] = (stamp, meta, body, offset)
         else:
             _ENTRY_CACHE.pop(key, None)
-    return dict(meta), body
+    return (dict(meta), body, offset) if with_offset else (dict(meta), body)
 
 
 def cited_paths(body, known, shown, limit=SEE_ALSO_LIMIT):
@@ -1022,7 +1135,7 @@ class MemoryStore:
                 if md.name == "README.md" or sync_git.is_conflict_filename(md.name):
                     continue
                 rel = md.relative_to(self.root).as_posix()
-                meta, body = load_entry(md)
+                meta, body, offset = load_entry(md, with_offset=True)
                 if not visible(meta, rel):
                     continue
                 cre_at, upd_at, cre_ep, upd_ep = file_timestamps(md, meta)
@@ -1061,6 +1174,7 @@ class MemoryStore:
                         "created_epoch": cre_ep,
                         "updated_epoch": upd_ep,
                         "body": body,
+                        "body_offset": offset,
                     }
                 )
 
@@ -1070,7 +1184,7 @@ class MemoryStore:
                 if md.name == "README.md" or sync_git.is_conflict_filename(md.name):
                     continue
                 rel = md.relative_to(self.root).as_posix()
-                meta, body = load_entry(md)
+                meta, body, offset = load_entry(md, with_offset=True)
                 if not visible(meta, rel):
                     continue
                 status = meta.get("status", "active")
@@ -1113,6 +1227,7 @@ class MemoryStore:
                         "created_epoch": cre_ep,
                         "updated_epoch": upd_ep,
                         "body": body,
+                        "body_offset": offset,
                     }
                 )
 
@@ -1266,7 +1381,7 @@ class MemoryStore:
                     **({"valid_until": it["valid_until"]} if it.get("valid_until") else {}),
                     **({"expired": True} if it.get("expired") else {}),
                     **({"stale": True} if it.get("stale") else {}),
-                    "snippet": first_summary_snippet(it["body"]),
+                    **_search_snippet(it, None),
                 }
                 for it in all_items[:limit]
             ], None
@@ -1394,8 +1509,9 @@ class MemoryStore:
             for item in collected
         ]
 
-    def read_entry(self, rel_path, section="", outline=False):
-        """Read a Markdown file inside the memory root, optionally one section only."""
+    def read_entry(self, rel_path, section="", outline=False, *, full=False, start_line=None, end_line=None):
+        """Read a visible Markdown entry, defaulting to a bounded overview for long files."""
+        _check_read_options(section, outline, full, start_line, end_line)
         target = self.resolve_safe(rel_path)
         if not target.is_file() or target.suffix.lower() != ".md":
             raise ValueError(f"Not a readable markdown file: {rel_path}")
@@ -1425,7 +1541,6 @@ class MemoryStore:
             raise ValueError("不能在共享库使用环境专属记忆。")
         if top_part == "user-managed" and meta.get("layer", "L2") not in self.allowed_layers:
             raise ValueError("This layer is not enabled for this library.")
-        preamble, sections = split_sections(body)
         base = {
             **self._result_metadata(),
             "ref": self._entry_ref(rel_posix),
@@ -1467,7 +1582,10 @@ class MemoryStore:
                 base["expired_refs"] = expired_refs
                 base["expired_note"] = "These indexed entries have passed valid_until and need re-verification."
 
-        wanted = (section or "").strip()
+        if start_line is not None:
+            return {**base, **_line_window(text, start_line, end_line)}
+        preamble, sections = split_sections(body)
+        wanted = section.strip()
         if wanted:
             if not sections:
                 raise ValueError(f"{rel_posix} has no '## ' sections to read.")
@@ -1476,7 +1594,9 @@ class MemoryStore:
             if picked is None:
                 picked = next((sec for sec in sections if folded in sec["title"].casefold()), None)
             if picked is None:
-                available = ", ".join(sec["title"] for sec in sections)
+                available = ", ".join(sec["title"] for sec in sections[:OUTLINE_MAX_SECTIONS])
+                if len(sections) > OUTLINE_MAX_SECTIONS or len(available) > OUTLINE_TITLE_CHARS:
+                    available = available[:OUTLINE_TITLE_CHARS] + "… (use outline=true or full=true)"
                 raise ValueError(f"Section '{wanted}' not found in {rel_posix}. Available: {available}")
             annotate_expiry(picked["title"])
             title_line = preamble if preamble not in picked["text"] else ""
@@ -1487,9 +1607,20 @@ class MemoryStore:
                 "partial": True,
                 "content": "\n\n".join(parts) + "\n",
             }
-        if outline:
+        if outline or (not full and len(text) > DEFAULT_READ_MAX_CHARS):
             heading = (preamble or f"# {rel_posix}") + "\n"
-            return {**base, **_bounded_outline(text, body, heading, sections)}
+            result = _bounded_outline(text, body, heading, sections)
+            result["total_lines"] = len(text.splitlines())
+            if not outline:
+                # Prefer the author's summary. For a document without one, show
+                # a bounded excerpt even when its only preamble is the title.
+                summary = meta.get("description", "").strip()
+                if summary:
+                    result["summary"] = summary[:OUTLINE_PREVIEW_CHARS]
+                elif sections:
+                    result["content"] = body[:OUTLINE_PREVIEW_CHARS]
+                result["notice"] = "Long entry. " + result["notice"]
+            return {**base, **result}
         annotate_expiry()
         result = {**base, "partial": False, "content": text}
         if len(sections) >= 2 and len(text) >= OUTLINE_MIN_CHARS:
@@ -1501,31 +1632,10 @@ class MemoryStore:
             result["backlinks"] = backlinks
         return result
 
-    def read_entries(self, rel_paths, section="", outline=False):
+    def read_entries(self, rel_paths, section="", outline=False, *, full=False, start_line=None, end_line=None):
         """Read up to MAX_BATCH_READ Markdown entries in a single call."""
-        if not isinstance(rel_paths, (list, tuple)):
-            raise ValueError("paths must be a list of relative markdown paths.")
-        cleaned = []
-        for raw in rel_paths:
-            text = str(raw or "").strip()
-            if text and text not in cleaned:
-                cleaned.append(text)
-        if not cleaned:
-            raise ValueError("paths must contain at least one relative markdown path.")
-        if len(cleaned) > MAX_BATCH_READ:
-            raise ValueError(f"At most {MAX_BATCH_READ} paths can be read in one batch.")
-        entries, errors = [], []
-        for path in cleaned:
-            try:
-                entries.append(self.read_entry(path, section=section, outline=outline))
-            except ValueError as exc:
-                errors.append({"path": path, "error": str(exc)})
-        if not entries and errors:
-            raise ValueError(errors[0]["error"])
-        result = {"count": len(entries), "entries": entries}
-        if errors:
-            result["errors"] = errors
-        return result
+        return _read_batch(self.read_entry, rel_paths, section=section, outline=outline,
+                           full=full, start_line=start_line, end_line=end_line)
 
     def entry_links(self, rel_posix, body, limit=MAX_ENTRY_LINKS, *, include_history=True):
         """Entries this one cites, and entries that cite it.
@@ -3160,7 +3270,7 @@ class WorkspaceStore:
         out = [t[0] for t in merged]
         return out[:cap] if cap else out
 
-    def read_entry(self, rel_path, library="", section="", outline=False):
+    def read_entry(self, rel_path, library="", section="", outline=False, *, full=False, start_line=None, end_line=None):
         self._load_stores()
         target_lib = (library or "").strip()
         effective_path = rel_path
@@ -3170,33 +3280,13 @@ class WorkspaceStore:
                 target_lib = prefix
                 effective_path = rest
         store = self._resolve_single_store(target_lib or "personal")
-        return store.read_entry(effective_path, section=section, outline=outline)
+        return store.read_entry(effective_path, section=section, outline=outline,
+                                full=full, start_line=start_line, end_line=end_line)
 
-    def read_entries(self, rel_paths, library="", section="", outline=False):
+    def read_entries(self, rel_paths, library="", section="", outline=False, *, full=False, start_line=None, end_line=None):
         """Read up to MAX_BATCH_READ Markdown entries across personal or mounted libraries."""
-        if not isinstance(rel_paths, (list, tuple)):
-            raise ValueError("paths must be a list of relative markdown paths.")
-        cleaned = []
-        for raw in rel_paths:
-            text = str(raw or "").strip()
-            if text and text not in cleaned:
-                cleaned.append(text)
-        if not cleaned:
-            raise ValueError("paths must contain at least one relative markdown path.")
-        if len(cleaned) > MAX_BATCH_READ:
-            raise ValueError(f"At most {MAX_BATCH_READ} paths can be read in one batch.")
-        entries, errors = [], []
-        for path in cleaned:
-            try:
-                entries.append(self.read_entry(path, library=library, section=section, outline=outline))
-            except ValueError as exc:
-                errors.append({"path": path, "error": str(exc)})
-        if not entries and errors:
-            raise ValueError(errors[0]["error"])
-        result = {"count": len(entries), "entries": entries}
-        if errors:
-            result["errors"] = errors
-        return result
+        return _read_batch(self.read_entry, rel_paths, library=library, section=section, outline=outline,
+                           full=full, start_line=start_line, end_line=end_line)
 
     def upsert_entry(self, layer, name, title="", description="", body="", topic_type="", user_managed=False, library="personal",
                      expected_updated_at="", mode="replace", section="", verified_at=None, valid_until=None,
@@ -3268,7 +3358,8 @@ def compact_search_hit(hit):
     """Project only after final ranking/merge: qualified ref is the read address."""
     fields = ("ref", "scope", "trust", "read_only", "layer", "status", "updated_at",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "match",
-              "matched_phrase", "suggestion", "matched_via", "promoted", "title", "description", "snippet", "see_also")
+              "matched_phrase", "suggestion", "matched_via", "promoted", "title", "description", "snippet",
+              "section", "start_line", "end_line", "see_also")
     result = {key: hit[key] for key in fields if key in hit}
     # An imported description can be an entire document. Keep the full
     # record available via its qualified ref, and signal the partial view.

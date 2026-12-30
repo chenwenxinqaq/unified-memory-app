@@ -23,8 +23,10 @@ inject into it small, which is why reads are progressive and §0 is tiny.
 
 ## Feature → source
 
-- **Outline and section reads** (`memory_read` with `outline=true` or
-  `section="..."`, `mcp/server.py` `split_sections` / `section_outline`).
+- **Progressive reads** (`scripts/unimem_engine.py`, `MemoryStore.read_entry`).
+  Above 4,000 visible characters, the default response contains a bounded overview.
+  Use `section` or inclusive `start_line` and `end_line` for details, `full=true` for
+  the entire visible text, and `outline=true` to request an outline even on shorter entries.
   MemGPT (2310.08560) pages memory in and out instead of pasting everything;
   Anthropic's context-engineering guidance calls the same idea progressive
   disclosure. Measured on the real library: `MEMORY.md` is about 2918 tokens in

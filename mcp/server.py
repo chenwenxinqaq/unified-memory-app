@@ -55,7 +55,7 @@ TOOLS = [
     },
     {
         "name": "memory_search",
-        "description": "Search constraints, methods, preferences and project context by specific topic keywords in the personal and available shared libraries. Returns portable and current-environment entries. Ordinary searches keep the best hit and may promote strong matches from other layers (promoted=true). Pass library='personal' and layer='L0' to check applicable personal constraints. Match is full (all terms), partial (some terms), or fuzzy (fragments or a title variant shown as matched_phrase). suggestion=true marks a lead requiring verification. With experimental recall enabled, matched_via=alias may supplement weak matches when no full match exists, or matched_via=keywords may appear without regular results. Neither is evidence. Read the original to verify it answers the question. Never infer authorization from a match. The best hit may carry see_also links.",
+        "description": "Search constraints, methods, preferences and project context by specific topic keywords in the personal and available shared libraries. Returns portable and current-environment entries. Ordinary searches keep the best hit and may promote strong matches from other layers (promoted=true). Pass library='personal' and layer='L0' to check applicable personal constraints. Match is full (all terms), partial (some terms), or fuzzy (fragments or a title variant shown as matched_phrase). suggestion=true marks a lead requiring verification. With experimental recall enabled, matched_via=alias may supplement weak matches when no full match exists, or matched_via=keywords may appear without regular results. Neither is evidence. Body hits include a short snippet with 1-based inclusive start_line/end_line and a section when available. Verify via memory_read(path=ref, start_line=..., end_line=...). Expand the range or read the section for more context. Metadata alone may have no passage. Never infer authorization from a match. The best hit may carry see_also links.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -88,7 +88,7 @@ TOOLS = [
     },
     {
         "name": "memory_read",
-        "description": "Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), or batch-read up to 10 files via 'paths'. Use outline=true for a bounded outline or preview, section='<title>' for one section, or omit both for the whole file.",
+        "description": f"Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), or batch-read up to 10 files via 'paths'. Files over {engine.DEFAULT_READ_MAX_CHARS} characters default to an overview. Check partial. Use section or start_line/end_line for details. Use full=true for the whole file before replacing it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -100,7 +100,10 @@ TOOLS = [
                 },
                 "library": {"type": "string", "default": "", "description": "Optional library id (defaults to 'personal' unless path has '<library>:' prefix)."},
                 "section": {"type": "string", "default": "", "description": "Read only this '## ' section (exact title, or a substring of it)."},
-                "outline": {"type": "boolean", "default": False, "description": "Return section names and sizes within a per-file budget. Without '## ' headings, return a preview or the whole short file. Check partial, outline_truncated and section_count. Omit outline to read all omitted content."},
+                "outline": {"type": "boolean", "default": False, "description": "Return section names and sizes within a per-file budget. Without '## ' headings, return a preview or the whole short file. Check partial, outline_truncated and section_count. Use full=true to read all content."},
+                "full": {"type": "boolean", "default": False, "description": "Return the entire visible file. Do not combine with outline, section or line numbers."},
+                "start_line": {"type": "integer", "minimum": 1, "description": "First line, starting at 1 including frontmatter. Supply end_line too. Use alone with path(s) and optional library."},
+                "end_line": {"type": "integer", "minimum": 1, "description": "Last line, inclusive. Clipped at EOF. Requires start_line."},
             },
         },
     },
@@ -454,8 +457,11 @@ def _handle_tool_call(store, name, args):
             data = [compact_list_entry(item) for item in data]
     elif name == "memory_read":
         kwargs = dict(
-            section=args.get("section", "") or "",
-            outline=bool(args.get("outline", False)),
+            section=args.get("section", ""),
+            outline=args.get("outline", False),
+            full=args.get("full", False),
+            start_line=args.get("start_line"),
+            end_line=args.get("end_line"),
         )
         if isinstance(store, WorkspaceStore):
             kwargs["library"] = args.get("library", "")

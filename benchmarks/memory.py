@@ -48,7 +48,7 @@ def capabilities(store, hook):
             checks["foreign_write"] = before == {p: p.read_bytes() for p in store.root.rglob("*.md")}
         else:
             checks["foreign_write"] = False
-        for kind, text in (("index", store.read_entry("MEMORY.md")["content"]),
+        for kind, text in (("index", store.read_entry("MEMORY.md", full=True)["content"]),
                            ("hook", str(hook.index_digest(store.root)))):
             checks[kind + "_positive"] = "PublicGuide" in text
             checks[kind + "_linked_title"] = "LocalOnly" not in text

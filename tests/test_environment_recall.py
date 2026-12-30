@@ -52,7 +52,8 @@ class EnvironmentRecallTests(unittest.TestCase):
                     self.assertNotIn("Bluejay", str(hits))
                     self.assertNotIn("see_also", str(hits))
             self.assertEqual([x["path"] for x in store.list_entries()], ["methods/general.md"])
-            for kw in ({}, {"section": "L3"}, {"outline": True}):
+            for kw in ({}, {"section": "L3"}, {"outline": True}, {"full": True},
+                       {"start_line": 1, "end_line": 9999}):
                 result = store.read_entry("MEMORY.md", **kw)
                 self.assertNotIn("Bluejay", str(result))
                 self.assertNotIn("expired_refs", result)

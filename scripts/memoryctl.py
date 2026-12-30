@@ -3947,6 +3947,9 @@ def main():
             item.add_argument("paths", nargs="+", help="One or more relative paths (optionally prefixed with '<library>:').")
             item.add_argument("--section", default="", help="Read only this '## ' section.")
             item.add_argument("--outline", action="store_true", help="Return only the intro and section outline.")
+            item.add_argument("--full", action="store_true", help="Return complete files, including long entries.")
+            item.add_argument("--start-line", type=int, help="First line (1-based, including frontmatter). Requires --end-line.")
+            item.add_argument("--end-line", type=int, help="Last line (inclusive). Requires --start-line.")
         if command == "write":
             item.add_argument("--layer", choices=ALL_LAYERS, required=True)
             item.add_argument("--name", required=True)
@@ -4227,20 +4230,12 @@ def main():
             elif args.command == "lint":
                 result = store.lint(stale_days=args.stale_days, library=args.library or "personal")
             elif args.command == "read":
+                options = dict(library=args.library or "", section=args.section, outline=args.outline,
+                               full=args.full, start_line=args.start_line, end_line=args.end_line)
                 if len(args.paths) == 1:
-                    result = store.read_entry(
-                        args.paths[0],
-                        library=args.library or "",
-                        section=args.section,
-                        outline=args.outline,
-                    )
+                    result = store.read_entry(args.paths[0], **options)
                 else:
-                    result = store.read_entries(
-                        args.paths,
-                        library=args.library or "",
-                        section=args.section,
-                        outline=args.outline,
-                    )
+                    result = store.read_entries(args.paths, **options)
             else:
                 if args.body is not None and args.body_file is not None:
                     raise ValueError("Pass either --body or --body-file, not both.")

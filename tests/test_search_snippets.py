@@ -82,8 +82,68 @@ class SearchSnippetTests(unittest.TestCase):
         self.assertNotIn("description_truncated", full)
 
     def test_unsafe_legacy_line_does_not_enter_snippet(self):
-        item = {"title": "笔记", "body": "Cedar ghp_" + "aQ9Z" * 9 + "\nCedar 只读。"}
-        self.assertEqual(engine._search_snippet(item, ["cedar"]), "Cedar 只读。")
+        item = {"title": "笔记", "body_offset": 0, "body": "Cedar ghp_" + "aQ9Z" * 9 + "\nCedar 只读。"}
+        self.assertEqual(engine._search_snippet(item, ["cedar"])["snippet"], "Cedar 只读。")
+
+    def test_heading_hit_reads_the_answer_across_a_blank_line_but_stops_at_next_heading(self):
+        self.add("## 记录\n" + "过程。\n" * 2000 + "云杉已经完成验收。\n## 配色方案\n\n最终选用雾蓝。\n## 发布\n未上线。", title="云杉")
+        for ranker in engine.SEARCH_RANKERS:
+            hit = self.store.search("云杉 配色方案", ranker=ranker)[0]
+            compact = engine.compact_search_hit(hit)
+            self.assertEqual(compact["section"], "配色方案")
+            self.assertEqual(compact["snippet"], "## 配色方案\n\n最终选用雾蓝。")
+            part = self.store.read_entry(compact["ref"], start_line=compact["start_line"],
+                                         end_line=compact["end_line"])
+            self.assertEqual(part["content"].strip(), compact["snippet"])
+            self.assertNotIn("未上线", str(compact))
+            self.assertNotIn("body_offset", hit)
+
+    def test_crlf_bom_frontmatter_and_cached_offsets(self):
+        path = self.store.root / "methods" / "imported.md"
+        for header in ("\ufeff", "\ufeff---\r\ntitle: 资料\r\n---\r\n\r\n\r\n"):
+            path.write_bytes((header + "# 记录\r\n## 部署\r\n方式 Cedar\r\n周末验证。").encode())
+            with mock.patch.object(engine, "ENTRY_CACHE_SETTLE_NS", -10**10):
+                for _ in range(2):
+                    hit = self.store.search("Cedar")[0]
+                    self.assertEqual(hit["section"], "部署")
+                    self.assertEqual(hit["start_line"], 3 + header.count("\n"))
+                    text = self.store.read_entry(hit["ref"], start_line=hit["start_line"],
+                                                 end_line=hit["end_line"])["content"]
+                    self.assertEqual(text, "方式 Cedar\n周末验证。")
+
+    def test_fenced_heading_is_not_a_section_and_passages_stay_inside_boundaries(self):
+        self.add("## 真实\n```md\n## 假章节\n```\nCedar\n\n下个段落。")
+        hit = self.store.search("Cedar")[0]
+        self.assertEqual(hit["section"], "真实")
+        self.assertEqual(hit["snippet"], "Cedar")
+        self.assertEqual(hit["start_line"], hit["end_line"])
+        self.assertEqual(self.store.search("假章节")[0]["section"], "真实")
+
+    def test_no_unrelated_passage_for_metadata_and_no_credential_in_following_line(self):
+        self.add("无关内容。", title="Cedar")
+        self.assertTrue({"section", "start_line", "end_line"}.isdisjoint(self.store.search("Cedar")[0]))
+        unsafe = "ghp_" + "aQ9Z" * 9
+        path = self.store.root / "methods" / "legacy.md"
+        path.write_text("## Pine\n" + unsafe + "\n不能跳过敏感行。\n## " + unsafe + "\nMaple。")
+        hit = self.store.search("Pine")[0]
+        self.assertEqual(hit["snippet"], "## Pine")
+        self.assertEqual(hit["end_line"], 1)
+        maple = self.store.search("Maple")[0]
+        self.assertNotIn("section", maple)
+        self.assertNotIn(unsafe, str(maple))
+
+    def test_long_context_bounded_and_shared_ref_round_trip(self):
+        team = _store(self.base, "team")
+        team.upsert_entry("L1", "notes", "笔记", "资料", "## Glacier\n" + "长正文。" * 200, scope="global")
+        ws = engine.WorkspaceStore(self.store.root)
+        ws._stores = {"personal": self.store, "team": team}
+        ws._load_stores = lambda: None
+        hit = engine.compact_search_hit(engine.WorkspaceStore.search_stores([team, self.store], "Glacier")[0])
+        self.assertEqual(hit["ref"], "team:methods/notes.md")
+        self.assertLessEqual(len(hit["snippet"]), 240)
+        self.assertTrue(hit["snippet"].endswith("…"))
+        part = ws.read_entry(hit["ref"], start_line=hit["start_line"], end_line=hit["end_line"])
+        self.assertIn("长正文。" * 200, part["content"])
 
     def test_render_only_final_hits_from_their_own_library_snapshot(self):
         self.add("Cedar 个人版。")

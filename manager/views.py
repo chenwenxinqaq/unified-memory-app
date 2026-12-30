@@ -529,7 +529,7 @@ def render(
         index_scope = "全库原始索引（含所有环境）"
         if restricted:
             index_scope = "挂载范围内的适用索引"
-            markdown = library.store.read_entry("MEMORY.md")["content"]
+            markdown = library.store.read_entry("MEMORY.md", full=True)["content"]
         detail_submeta = (
             f'<p class="index-scope">MEMORY.md · {index_scope}</p>'
             f'<p class="detail-path"><code>{escape(str(library.index))}</code></p>'

@@ -62,6 +62,27 @@ class EngineParityTests(unittest.TestCase):
         if not reject:
             return json.loads(result["content"][0]["text"])
 
+    def test_progressive_reads_match_across_cli_and_mcp(self):
+        path = "methods/long.md"
+        self.cli("write", "--layer", "L1", "--name", "long", "--title", "Long guide",
+                 "--description", "Overview", "--body", "## Start\n" + "abcdefgh" * 900 + "\n## End\nEvidence")
+        hit = self.mcp("memory_search", query="End", compact=True)[0]
+        self.assertEqual(hit, self.cli("search", "End", "--compact")[0])
+        self.assertEqual(hit["section"], "End")
+        piece = self.mcp("memory_read", path=hit["ref"], start_line=hit["start_line"], end_line=hit["end_line"])
+        self.assertEqual(piece["content"].strip(), "## End\nEvidence")
+        for cli_args, opts in [((), {}), (("--full",), {"full": True}),
+                               (("--section", "End"), {"section": "End"}),
+                               (("--start-line", "1", "--end-line", "3"), {"start_line": 1, "end_line": 3})]:
+            response = self.cli("read", path, *cli_args)
+            self.assertEqual(response, self.mcp("memory_read", path=path, **opts))
+            self.assertEqual("Evidence" in response["content"], "section" in opts or "full" in opts)
+        self.cli("read", path, "--full", "--outline", reject=True)
+        self.mcp("memory_read", path=path, start_line=1, reject=True)
+        paths = [path, "team-ro:methods/manual.md"]
+        batch = self.cli("read", *paths, "--start-line", "1", "--end-line", "2")
+        self.assertEqual(batch, self.mcp("memory_read", paths=paths, start_line=1, end_line=2))
+
     @contextmanager
     def manager(self, client, device="desk-a"):
         # --desktop is the HTTP service used by Electron. Keep its parent pipe open.
