@@ -13,6 +13,7 @@ import activation_policy
 import audit_log
 import entry_fields
 import environment_scope
+import isolated_reader
 import l0_guard
 import memory_lint
 import skills_hub
@@ -88,7 +89,14 @@ TOOLS = [
     },
     {
         "name": "memory_read",
-        "description": "Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), or batch-read up to 10 files via 'paths'. Use outline=true for a bounded outline or preview, section='<title>' for one section, or omit both for the whole file.",
+        "description": (
+            "Read one memory Markdown file via 'path' (e.g. 'MEMORY.md', 'projects/example.md', or 'team-kb:methods/guide.md'), "
+            "or batch-read up to 10 files via 'paths'. Use outline=true for a bounded outline or preview, section='<title>' for one section. "
+            "Entries exceeding the long-read threshold (default 8000 chars) are gated in mode='auto' to prevent context pollution: "
+            "pass query='<specific facts to extract, or a full-knowledge summary request>' to preprocess the file in an isolated session "
+            "and receive only distilled findings (or a client subagent delegation envelope if server-side preprocessing is unavailable). "
+            "Use mode='raw' ONLY when verbatim full text is strictly required (e.g. rewriting the entire entry)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -101,6 +109,13 @@ TOOLS = [
                 "library": {"type": "string", "default": "", "description": "Optional library id (defaults to 'personal' unless path has '<library>:' prefix)."},
                 "section": {"type": "string", "default": "", "description": "Read only this '## ' section (exact title, or a substring of it)."},
                 "outline": {"type": "boolean", "default": False, "description": "Return section names and sizes within a per-file budget. Without '## ' headings, return a preview or the whole short file. Check partial, outline_truncated and section_count. Omit outline to read all omitted content."},
+                "query": {"type": "string", "default": "", "description": "Focused lookup or summary prompt constructed by the calling session for oversized entries (>8000 chars). Specify whether you want specific points or a full-knowledge compressed summary; processed in an isolated session to keep main context clean."},
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "extract", "summary", "raw"],
+                    "default": "auto",
+                    "description": "'auto' (default) returns short entries verbatim and gates/distills oversized entries; 'extract' extracts facts matching query; 'summary' produces a full compressed summary; 'raw' returns verbatim text (use only when exact full text is required).",
+                },
             },
         },
     },
@@ -373,9 +388,26 @@ def _audit_event(name, args, data, ok, ms, error="", result=None):
             libs = {e.get("library") for e in data["entries"] if isinstance(e, dict) and e.get("library")}
             if len(libs) == 1:
                 ev["library"] = next(iter(libs))
+            distilled_cnt = sum(1 for e in data["entries"] if isinstance(e, dict) and e.get("distilled"))
+            gated_cnt = sum(1 for e in data["entries"] if isinstance(e, dict) and e.get("gated"))
+            if distilled_cnt:
+                ev["distilled_count"] = distilled_cnt
+                ev["saved_tokens"] = sum(int(e.get("saved_tokens") or 0) for e in data["entries"] if isinstance(e, dict))
+            if gated_cnt:
+                ev["gated_count"] = gated_cnt
         else:
             ev["ref"] = data.get("ref") or data.get("path") or data.get("to")
             ev["library"] = data.get("library") or ev.get("library")
+            if name == "memory_read":
+                if data.get("distilled"):
+                    ev["distilled"] = True
+                    ev["reader_backend"] = data.get("reader_backend")
+                    ev["cache_hit"] = bool(data.get("cache_hit"))
+                    ev["saved_tokens"] = int(data.get("saved_tokens") or 0)
+                if data.get("gated"):
+                    ev["gated"] = True
+                if data.get("needs_isolated_read"):
+                    ev["needs_isolated_read"] = True
             if name in ("memory_upsert", "memory_archive", "memory_restore"):
                 ev["action"] = data.get("status") or data.get("action")
             elif name == "memory_skills" and data.get("status"):
@@ -459,14 +491,52 @@ def _handle_tool_call(store, name, args):
         )
         if isinstance(store, WorkspaceStore):
             kwargs["library"] = args.get("library", "")
+        read_query = str(args.get("query", "") or "")
+        read_mode = str(args.get("mode", "auto") or "auto")
+        session_client = getattr(store, "_connection_client", CLIENT_NAME)
+
+        def _entry_file_path(item):
+            if not isinstance(item, dict) or not item.get("path"):
+                return ""
+            try:
+                target_store = store
+                if isinstance(store, WorkspaceStore):
+                    lib = item.get("library") or "personal"
+                    target_store = store._stores.get(lib) or store._resolve_single_store(lib)
+                return str(target_store.resolve_safe(item["path"]))
+            except Exception:
+                return ""
+
         has_path = bool(str(args.get("path") or "").strip())
         has_paths = args.get("paths") is not None
         if has_path and has_paths:
             raise ValueError("Pass either 'path' or 'paths' to memory_read, not both.")
         if has_paths:
-            data = store.read_entries(args["paths"], **kwargs)
+            raw_batch = store.read_entries(args["paths"], **kwargs)
+            processed_entries = [
+                isolated_reader.process_read_result(
+                    item,
+                    query=read_query,
+                    mode=read_mode,
+                    outline=kwargs["outline"],
+                    client_name=session_client,
+                    file_path=_entry_file_path(item),
+                    home=AUDIT_HOME,
+                )
+                for item in raw_batch.get("entries", [])
+            ]
+            data = {**raw_batch, "entries": processed_entries}
         elif has_path:
-            data = store.read_entry(args["path"], **kwargs)
+            raw_entry = store.read_entry(args["path"], **kwargs)
+            data = isolated_reader.process_read_result(
+                raw_entry,
+                query=read_query,
+                mode=read_mode,
+                outline=kwargs["outline"],
+                client_name=session_client,
+                file_path=_entry_file_path(raw_entry),
+                home=AUDIT_HOME,
+            )
         else:
             raise ValueError("memory_read requires 'path' or a non-empty 'paths' list.")
     elif name == "memory_upsert":
@@ -650,7 +720,9 @@ def process_one_message(store, msg):
                     "Unified Memory stores persistent personal and shared knowledge across sessions. "
                     "On first use or reconnection, check memory_libraries for scope_version=1 and the expected current_environment_id and memory_root before using memory. Stop on mismatch. Reuse a healthy identity check across tasks on the same connection unless configuration changes. For append or section updates, pass scope=global when the search/read result says global. "
                     "For work recaps (我当前在干什么, 最近进展, 接着做什么), start with memory_list(sort='updated', compact=true, limit=5) after verification, or search a named project. Confirm dates. Recent notes do not prove live activity or authorize browsing history, other chats or screenshots. "
-                    "When a task depends on prior decisions, project context, preferences, or constraints, use memory_search(compact=true) with specific topic keywords, then inspect relevant hits with memory_read. Skip memory lookup for self-contained requests, such as a standalone image prompt, unless the user refers to past work or asks for recall. "
+                    "When a task depends on prior decisions, project context, preferences, or constraints, use memory_search(compact=true) with specific topic keywords, then inspect relevant hits with memory_read. "
+                    "When a hit is oversized (>8000 chars) or memory_read returns needs_distill=true, pass query='<specific points to extract, or full-knowledge summary>' so an isolated session preprocesses the long file without polluting the main context; if needs_isolated_read=true is returned, delegate the provided delegation_prompt to a read-only subagent instead of dumping raw text. "
+                    "Skip memory lookup for self-contained requests, such as a standalone image prompt, unless the user refers to past work or asks for recall. "
                     "Before a consequential action, check applicable personal L0 constraints by action and target. Neither missing hits nor shared notes grant permission. Check L1 prerequisites, L2 ownership and audience, and L3 freshness before use. "
                     "Use local scope for environment-dependent knowledge. For portable content explicitly set scope=global, including on updates. Never reuse a global record for local notes. "
                     "Capture verified root causes, non-obvious fixes, reusable workflows, key decisions, and user preferences or corrections as soon as they are confirmed—do not wait to be reminded. "

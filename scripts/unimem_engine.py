@@ -34,6 +34,7 @@ from library_paths import (
 import audit_log
 import entry_fields
 import environment_scope
+import isolated_reader
 import l0_guard
 import memory_lint
 import secret_guard
@@ -1262,6 +1263,8 @@ class MemoryStore:
                     "status": it["status"],
                     "created_at": it["created_at"],
                     "updated_at": it["updated_at"],
+                    "chars": len(it.get("body") or ""),
+                    **({"oversized": True} if len(it.get("body") or "") > isolated_reader.effective_threshold() else {}),
                     **({"verified_at": it["verified_at"]} if it.get("verified_at") else {}),
                     **({"valid_until": it["valid_until"]} if it.get("valid_until") else {}),
                     **({"expired": True} if it.get("expired") else {}),
@@ -1321,6 +1324,8 @@ class MemoryStore:
                     "status": item["status"],
                     "created_at": item["created_at"],
                     "updated_at": item["updated_at"],
+                    "chars": len(item.get("body") or ""),
+                    **({"oversized": True} if len(item.get("body") or "") > isolated_reader.effective_threshold() else {}),
                     **({"verified_at": item["verified_at"]} if item.get("verified_at") else {}),
                     **({"valid_until": item["valid_until"]} if item.get("valid_until") else {}),
                     **({"expired": True} if item.get("expired") else {}),
@@ -1385,6 +1390,8 @@ class MemoryStore:
                 "status": item["status"],
                 "created_at": item["created_at"],
                 "updated_at": item["updated_at"],
+                "chars": len(item.get("body") or ""),
+                **({"oversized": True} if len(item.get("body") or "") > isolated_reader.effective_threshold() else {}),
                 **{k: item[k] for k in entry_fields.KEYS if item.get(k)},
                 **({"verified_at": item["verified_at"]} if item.get("verified_at") else {}),
                 **({"valid_until": item["valid_until"]} if item.get("valid_until") else {}),
@@ -3267,6 +3274,7 @@ class WorkspaceStore:
 def compact_search_hit(hit):
     """Project only after final ranking/merge: qualified ref is the read address."""
     fields = ("ref", "scope", "trust", "read_only", "layer", "status", "updated_at",
+              "chars", "oversized",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "match",
               "matched_phrase", "suggestion", "matched_via", "promoted", "title", "description", "snippet", "see_also")
     result = {key: hit[key] for key in fields if key in hit}
@@ -3281,5 +3289,6 @@ def compact_search_hit(hit):
 def compact_list_entry(item):
     """Project a list_entries item to its high-signal fields for low-token browsing."""
     fields = ("ref", "scope", "layer", "status", "updated_at",
+              "chars", "oversized",
               "verified_at", "valid_until", "environment_id", "expired", "stale", "title", "description")
     return {key: item[key] for key in fields if key in item}
