@@ -617,6 +617,8 @@ test('post-update notice keeps installed version and local highlights across con
   assert.match(notices[1].detail, /重启.*重连 MCP/);
   assert.equal(notices[2].kind, 'error');
   assert.match(notices[2].detail, /尚未核实/);
+  const passages = updater.postUpgradeNotice('0.1.50', '0.1.49', 'verified');
+  assert.match(passages.highlight, /行号.*4,000.*full=true/);
   const components = updater.postUpgradeNotice('0.1.49', '0.1.48', 'verified');
   assert.match(components.highlight, /全局配置.*静默复盘.*Codex/);
   const routing = updater.postUpgradeNotice('0.1.48', '0.1.47', 'verified');

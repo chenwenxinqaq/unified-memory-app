@@ -1,6 +1,7 @@
 // English UI catalog. Source strings are also the Simplified Chinese fallback.
 (() => {
   const labels = new Map([
+    ["搜索结果可定位到小节和行号。超过 4,000 字符的长文默认返回概览，支持按行读取，需全文时用 full=true。", "Search results now point to sections and line ranges. Files over 4,000 characters open with an overview. Read specific lines or use full=true for the entire file."],
     ["在「客户端接入」保存全局配置，一键接入后可单独微调。支持 AGY 静默复盘，修正 Codex 首次复盘可能打断原任务的提示。", "Save global defaults in Clients, connect in one click and fine-tune each client. Adds quiet AGY reviews and fixes a Codex review prompt that could interrupt the original task."],
     // Client components
     ["AGY 静默复盘", "Quiet AGY review"],
