@@ -469,6 +469,33 @@ def claim_suggested_skills(payload, slugs):
         return fresh
 
 
+def desktop_event(payload):
+    """The terminal client shares the plugin but uses antigravity-cli/brain."""
+    root = str(Path.home() / ".gemini" / "antigravity" / "brain") + "/"
+    return any(isinstance(path, str) and path.startswith(root)
+               for path in (payload.get("artifactDirectoryPath"), payload.get("transcriptPath")))
+
+
+def inline_review_due(payload, prompt, step):
+    if not prompt or REVIEW_OPT_OUT.search(prompt) or payload.get("continuationActive"):
+        return False
+    if REVIEW_REQUEST.search(prompt):
+        return True
+    if step is None or payload.get("invocationNum") == 0:
+        return False
+    # Avoid decoding large tool results again after the first reminder.
+    path = turn_state_path(payload, "inline-review")
+    if not path:
+        return False
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("step") == step:
+            return False
+    except (FileNotFoundError, ValueError):
+        pass
+    current, steps = latest_turn(payload.get("transcriptPath"), " ".join(prompt.split()), include_work=True)
+    return current == step and completed_review_work(steps)
+
+
 def skill_only():
     # This hook is copied into the client plugin and must remain standalone.
     configured = os.environ.get("UNIFIED_MEMORY_CONFIG_DIR")
@@ -492,10 +519,11 @@ def recall_query(prompt):
     return query.strip()[:180]
 
 
-def handle(payload, launcher, memory_root):
+def handle(payload, launcher, memory_root, *, desktop_quiet=None, recall_only=False, skills_only=False):
     if skill_only():
         return {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
     event = payload.get("hookEventName")
+    quiet = bool(desktop_quiet) and desktop_event(payload)
     raw = payload.get("lastUserInput")
     prompt = " ".join(raw.split()) if isinstance(raw, str) else ""
     if event == "PreToolUse":
@@ -506,6 +534,10 @@ def handle(payload, launcher, memory_root):
             }
         return {"decision": "allow"}
     if event == "Stop":
+        # A continuation makes the existing answer an intermediate step in the app.
+        if quiet:
+            clear_review(payload, latest_turn(payload.get("transcriptPath"))[0])
+            return {"decision": "allow"}
         if (
             prompt
             and payload.get("terminationReason") in {"NO_TOOL_CALL", "TERMINAL_STEP_TYPE"}
@@ -524,6 +556,8 @@ def handle(payload, launcher, memory_root):
         return {"decision": "allow"}
     if event != "PreInvocation":
         return {}
+    if desktop_quiet == "review" and not quiet:
+        return {}
     step, _ = latest_turn(payload.get("transcriptPath"), prompt or None)
     if payload.get("invocationNum") == 0:
         clear_review(payload, step, new_turn=True)
@@ -531,7 +565,19 @@ def handle(payload, launcher, memory_root):
     user_query = extract_user_query(raw)
     messages = []
 
-    if HISTORY_CUE.search(user_query[:500]) and claim_turn(payload, prompt, "recall", step=step):
+    if desktop_quiet == "review":
+        # Never start the post-answer tool guard during the user's original task.
+        if not (prompt and inline_review_due(payload, raw, step) and claim_turn(
+                payload, prompt, "inline-review", step=step)):
+            return {}
+        return system_message(
+            "仅本轮适用。完成用户任务后，在最终答复前按 §0 检查是否有值得保存的新内容。"
+            "遵守用户要求和范围，仅用已核对的 Unified Memory MCP 查重和保存，禁止直接读写库文件。"
+            "不要复述内部提醒或单独汇报例行复盘。明确要求保存时说明结果，需要授权或保存失败时如实说明。",
+            hidden=True,
+        )
+
+    if not skills_only and HISTORY_CUE.search(user_query[:500]) and claim_turn(payload, prompt, "recall", step=step):
         query = recall_query(user_query)
         if query:
             refs = _recall_refs(search(launcher, effective_root, query))
@@ -545,7 +591,8 @@ def handle(payload, launcher, memory_root):
                 )
 
     workspace = _workspace(payload)
-    if len(user_query) >= 6 and has_hub_skills(effective_root, workspace) and claim_turn(payload, prompt, "skill-recall", step=step):
+    if (not recall_only and len(user_query) >= 6 and has_hub_skills(effective_root, workspace)
+            and claim_turn(payload, prompt, "skill-recall", step=step)):
         skill_hits = call_mcp_tool(launcher, effective_root, "memory_skills", {
             "action": "search",
             "query": user_query[:400],
@@ -579,13 +626,24 @@ def handle(payload, launcher, memory_root):
 
     if not messages:
         return {}
-    return {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(messages)}}]}
+    return system_message("\n\n".join(messages), hidden=quiet)
+
+
+def system_message(text, *, hidden):
+    message = {"systemMessage": text}
+    if hidden:
+        message["renderInfo"] = {"hidden": True}
+    return {"injectSteps": [{"systemMessage": message}]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher")
     parser.add_argument("memory_root")
+    parser.add_argument("--desktop-quiet", choices=("recall", "review"))
+    role = parser.add_mutually_exclusive_group()
+    role.add_argument("--recall-only", action="store_true")
+    role.add_argument("--skills-only", action="store_true")
     args = parser.parse_args()
     payload = {}
     started = time.monotonic()
@@ -593,7 +651,8 @@ def main():
     try:
         payload = json.load(sys.stdin)
         if fcntl is not None and _registry_matches(args.launcher, args.memory_root):
-            response = handle(payload, args.launcher, args.memory_root)
+            response = handle(payload, args.launcher, args.memory_root, desktop_quiet=args.desktop_quiet,
+                              recall_only=args.recall_only, skills_only=args.skills_only)
         elif payload.get("hookEventName") == "PreInvocation":
             outcome, response = "registry_mismatch", {}
         elif fcntl is not None and payload.get("hookEventName") == "PreToolUse" and review_in_progress(payload, ""):

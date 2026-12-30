@@ -909,7 +909,7 @@ def sync_client_entries(skills_dir, target, client, enabled, removed, *, disconn
     for slug in enabled:
         src, dest = skills_dir / slug, target / slug
         previous = manifest.get(str(dest), {})
-        if dest.exists() and previous and not _owns(previous, src, "personal"):
+        if dest.exists() and previous and (previous.get("independent") or not _owns(previous, src, "personal")):
             continue
         state = inspect_entry(dest, src, manifest)
         if state == "managed_copy":
@@ -930,6 +930,8 @@ def sync_client_entries(skills_dir, target, client, enabled, removed, *, disconn
             raise ValueError("Invalid skill in local restore record.")
         src, dest = skills_dir / slug, target / slug
         previous = manifest.get(str(dest), {})
+        if previous.get("independent") or (previous and previous.get("source_library") != "personal"):
+            continue
         managed = _owns(previous, src, "personal") or (disconnect and previous.get("client") == client)
         if _is_linked_to(dest, src) or (managed and _can_remove(dest, previous)):
             changes[slug] = None
@@ -1055,6 +1057,8 @@ def _change_skill(libraries, slug, *, action, library="", client="", scope="clie
                 plan["content_hash"] = digest
             changes[name] = _record(path, library, cid, scope, desired_mode, digest,
                                     resources if name == slug else (), resource=name != slug)
+            # Explicit installs are independent of a client's bulk sync preference.
+            changes[name]["independent"] = True
         if action == "update":
             plan["source_changed"] = (old["content_hash"] != plan["content_hash"]
                                       or resources != old["resources"] or len(changes) > 1)

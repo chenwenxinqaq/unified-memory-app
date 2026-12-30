@@ -42,6 +42,7 @@ from library_paths import (
     verify_scope_runtime,
 )
 import activation_policy
+import client_components as profiles
 import agent_quota
 import audit_log
 import async_sync
@@ -403,12 +404,27 @@ def _read_json_object(path, label, *, allow_empty=True):
     return data
 
 
-def desired_skill_entries(skills_dir=None, client=""):
+def requires_memory_service(item):
+    if item["folder"] == "unified-memory":
+        return True
+    with (Path(item["source_path"]) / "SKILL.md").open(encoding="utf-8", errors="replace") as source:
+        if source.readline().strip() == "---":
+            for line in source:
+                if line.strip() == "---":
+                    break
+                if re.fullmatch(r"requires_unified_memory:\s*true\s*(?:#.*)?", line.rstrip(), re.I):
+                    return True
+    return False
+
+
+def desired_skill_entries(skills_dir=None, client="", *, memory=True):
     """Return (enabled_folders, disabled_folders)."""
     sdir = skills_dir or SKILLS_DIR
     hub = discover_hub_skills(sdir, client)
-    enabled = [item["folder"] for item in hub if item["enabled"]]
-    disabled = [item["folder"] for item in hub if not item["enabled"]]
+    enabled, disabled = [], []
+    for item in hub:
+        include = item["enabled"] and (memory or not requires_memory_service(item))
+        (enabled if include else disabled).append(item["folder"])
     catalog = skills_hub.resource_catalog(sdir)
     skill_names = set(enabled + disabled)
     all_resources = {name for folders in catalog.values() for name in folders}
@@ -1089,6 +1105,8 @@ def reconcile_agy_rule_after_gemini(changes):
     spec = agent_specs()["antigravity"]
     path = spec["plugin_dir"] / "rules" / "unified-memory.md"
     restore = load_restore("antigravity")
+    if "instructions" not in restore.get("selection", ["instructions"]):
+        return
     if not path.is_file() or path.is_symlink() or not restore.get("agy_rule_hash"):
         return
     original = path.read_text(encoding="utf-8")
@@ -1167,7 +1185,7 @@ def configure_agy_mcp(spec, changes, *, connect):
         changes.append(f"removed duplicate Unified Memory MCP from {old_path}")
 
 
-def _matching_agy_handler(actual, desired):
+def _matching_agy_handler(actual, desired, plan):
     """Desktop and standalone installations may own the same stable MCP launcher."""
     if actual == desired:
         return True
@@ -1181,20 +1199,36 @@ def _matching_agy_handler(actual, desired):
         py = shlex.split(next(line for line in header if line.startswith("PY="))[3:])[0]
         if not Path(py).is_absolute() or not os.access(py, os.X_OK):
             return False
-        return actual == desired_agy_hooks(actual, python=py)
+        return actual == selected_agy_hooks(actual, plan, python=py)
     except (OSError, ValueError, StopIteration, IndexError):
         return False
 
 
-def desired_agy_hooks(current, *, python=None):
-    command = shlex.join([
-        python or resolve_python_cmd(), "-B", f"./{AGY_HOOK_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT),
-    ])
-    handler = {"type": "command", "command": command, "timeout": 5}
-    desired = {
-        AGY_RECALL_HOOK: {"PreInvocation": [handler]},
-        AGY_REVIEW_HOOK: {"Stop": [handler], "PreToolUse": [{"matcher": ".*", "hooks": [handler]}]},
-    }
+def selected_agy_hooks(current, plan, *, python=None):
+    args = [python or resolve_python_cmd(), "-B", f"./{AGY_HOOK_SCRIPT}", str(shim_path("umem-mcp")), str(MEMORY_ROOT)]
+    desired = {}
+    mode = plan.get("PreInvocation", "")
+    quiet = mode.startswith("quiet-")
+    actions = mode.removeprefix("quiet-").split("+")
+
+    def handler(role="", extra=()):
+        command = shlex.join(args + list(extra) + (["--desktop-quiet", role] if role else []))
+        return {"type": "command", "command": command, "timeout": 5}
+
+    if "start" in actions or "prompt" in actions:
+        flags = []
+        if "prompt" not in actions:
+            flags.append("--recall-only")
+        elif "start" not in actions:
+            flags.append("--skills-only")
+        desired[AGY_RECALL_HOOK] = {"PreInvocation": [handler("recall", flags)]}
+    if "Stop" in plan:
+        review = {"Stop": [handler("review" if quiet else "")],
+                  "PreToolUse": [{"matcher": ".*", "hooks": [handler()]}]}
+        if quiet:
+            # Keep review independently switchable even when the recall group is disabled.
+            review["PreInvocation"] = [handler("review")]
+        desired[AGY_REVIEW_HOOK] = review
     for name, entry in desired.items():
         previous = current.get(name)
         if isinstance(previous, dict) and previous.get("enabled") is False:
@@ -1202,42 +1236,46 @@ def desired_agy_hooks(current, *, python=None):
     return desired
 
 
-def install_agy_hooks(plugin_dir, restore=None):
-    """Install managed hooks alongside other Antigravity hook handlers."""
+def agy_quiet_command(actual):
+    for group in actual.values():
+        if isinstance(group, dict) and isinstance(group.get("PreInvocation"), list):
+            for entry in group["PreInvocation"]:
+                if isinstance(entry, dict) and str(entry.get("command", "")).endswith(" --desktop-quiet review"):
+                    return True
+    return False
+
+
+def install_agy_hooks(plugin_dir, restore):
     manifest = plugin_dir / "hooks.json"
     hooks = _read_json_object(manifest, "Antigravity hooks 配置") if manifest.exists() else {}
-    restore = restore if restore is not None else {}
+    original = dict(hooks)
+    paused = activation_policy.skill_only()
+    plan = profiles.event_plan("antigravity", restore["selection"], paused)
     saved = restore.get("agy_skill_only_hooks", {})
-    if not activation_policy.skill_only() and saved:
-        for name, entry in saved.items():
-            hooks.setdefault(name, entry)
-    expected = desired_agy_hooks(hooks)
-
+    expected = selected_agy_hooks({**saved, **hooks}, plan)
     written = []
-    for relative in AGY_HOOK_FILES:
-        script = plugin_dir / relative
-        source = (FRAMEWORK_ROOT / relative).read_text(encoding="utf-8")
-        if not script.is_file() or script.read_text(encoding="utf-8") != source:
-            atomic_write(script, source)
-            written.append(script)
-    if activation_policy.skill_only():
-        existing = {name: hooks[name] for name in expected if name in hooks}
-        if existing:
-            restore.setdefault("agy_skill_only_hooks", existing)
-            save_restore("antigravity", restore)
-            for name in expected:
-                hooks.pop(name, None)
-            atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
-            written.append(manifest)
-        return written
-    if saved:
+    for key in (AGY_RECALL_HOOK, AGY_REVIEW_HOOK):
+        previous = hooks.pop(key, None)
+        if previous is not None:
+            if AGY_HOOK_SCRIPT not in json.dumps(previous):
+                raise ValueError(f"Antigravity 同名 Hook 不属于 UniMem，请先核对 {manifest}")
+            if paused:
+                restore.setdefault("agy_skill_only_hooks", {})[key] = previous
+    if not paused:
         restore.pop("agy_skill_only_hooks", None)
-        # Persist restored entries even if their commands already match.
-        atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
-        written.append(manifest)
-    if any(hooks.get(name) != hook for name, hook in expected.items()):
+    if expected:
+        for relative in AGY_HOOK_FILES:
+            script = plugin_dir / relative
+            source = (FRAMEWORK_ROOT / relative).read_text(encoding="utf-8")
+            if not script.is_file() or script.read_text(encoding="utf-8") != source:
+                atomic_write(script, source)
+                written.append(script)
         hooks.update(expected)
-        atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
+    if hooks != original:
+        if not hooks and not paused:
+            manifest.unlink(missing_ok=True)
+        else:
+            atomic_write(manifest, json.dumps(hooks, ensure_ascii=False, indent=2) + "\n")
         written.append(manifest)
     return written
 
@@ -1245,9 +1283,9 @@ def install_agy_hooks(plugin_dir, restore=None):
 is_linked_to_hub = skills_hub._is_linked_to
 
 
-def inspect_skills_dir(target_skills_dir, agent_id):
+def inspect_skills_dir(target_skills_dir, agent_id, *, memory=True):
     """Inspect how well target_skills_dir matches enabled/disabled hub skills."""
-    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id)
+    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id, memory=memory)
     if not target_skills_dir.exists():
         return "unmanaged", 0, len(enabled_folders), []
 
@@ -1267,6 +1305,8 @@ def inspect_skills_dir(target_skills_dir, agent_id):
     for slug in disabled_folders:
         src = SKILLS_DIR / slug
         dest = target_skills_dir / slug
+        if manifest.get(str(dest), {}).get("independent"):
+            continue
         if is_linked_to_hub(dest, src) or (dest.is_dir() and manifest.get(str(dest), {}).get("source") == str(src)):
             stale_disabled.append(slug)
 
@@ -1294,7 +1334,7 @@ def _sync_skills_into_dir(agent_id, target_skills_dir, restore, changes):
     manifest = skills_hub.load_manifest()
     if (SKILLS_DIR / "disabled.json").exists() and not skills_hub.disabled_path(SKILLS_DIR).exists():
         skills_hub.set_enabled(SKILLS_DIR, [], True)
-    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id)
+    enabled_folders, disabled_folders = desired_skill_entries(client=agent_id, memory="mcp" in restore.get("selection", ["mcp"]))
     target_skills_dir.mkdir(parents=True, exist_ok=True)
     backed_up = set(restore.get("backed_up_skills", []))
     if agent_id == "antigravity":
@@ -1392,7 +1432,7 @@ def inspect_agy_plugin(agent_id, spec):
     manifest_path = pdir / "plugin.json"
     hooks_path = pdir / "hooks.json"
 
-    if not pdir.exists():
+    if not pdir.exists() and not mcp_path.is_file():
         return {
             "id": agent_id,
             "name": spec["name"],
@@ -1432,11 +1472,11 @@ def inspect_agy_plugin(agent_id, spec):
         if AGY_MCP_KEY in global_servers and not is_our_agy_mcp(entry):
             mcp_state = "modified"
             issues.append("Global Antigravity MCP already has a different unified-memory server")
-        elif entry is None or not manifest_path.is_file():
+        elif entry is None:
             mcp_state = "missing"
             issues.append("Global Antigravity Unified Memory MCP or plugin manifest needs sync")
         elif (entry == desired_agy_mcp_entry(entry) and AGY_MCP_KEY not in legacy_servers
-              and manifest_path.read_text(encoding="utf-8") == expected["plugin.json"]):
+              and (not manifest_path.exists() or manifest_path.read_text(encoding="utf-8") == expected["plugin.json"])):
             from antigravity_hook import registry_problem
             problem = registry_problem(entry, shim_path("umem-mcp"), MEMORY_ROOT)
             if problem:
@@ -1456,30 +1496,7 @@ def inspect_agy_plugin(agent_id, spec):
     skill_state, linked_cnt, total_cnt, skill_issues = inspect_skills_dir(spec["skills_dir"], agent_id)
     issues.extend(skill_issues)
 
-    hook_script = pdir / AGY_HOOK_SCRIPT
-    hook_state = "missing"
-    if not activation_policy.skill_only() and hooks_path.is_file() and hook_script.is_file():
-        try:
-            actual = _read_json_object(hooks_path, "Antigravity hooks 配置")
-            desired = desired_agy_hooks(actual)
-            hook_state = "managed" if (
-                _matching_agy_handler({name: actual.get(name) for name in desired}, desired)
-                and all((pdir / rel).is_file() and (pdir / rel).read_bytes() == (FRAMEWORK_ROOT / rel).read_bytes()
-                        for rel in AGY_HOOK_FILES)
-            ) else "drifted"
-        except (OSError, ValueError) as exc:
-            hook_state = "modified"
-            issues.append(str(exc))
-    if activation_policy.skill_only():
-        try:
-            actual = _read_json_object(hooks_path, "Antigravity hooks 配置") if hooks_path.is_file() else {}
-            hook_state = "drifted" if any(name in actual for name in (AGY_RECALL_HOOK, AGY_REVIEW_HOOK)) else "managed"
-        except (OSError, ValueError) as exc:
-            hook_state = "modified"
-            issues.append(str(exc))
-    if hook_state != "managed":
-        issues.append("Antigravity Unified Memory hooks need sync")
-
+    hook_state = "missing"  # Computed against the saved selection by inspect_agent.
     states = {inst_state, mcp_state, skill_state, hook_state}
     if states == {"managed"}:
         overall = "managed"
@@ -1508,7 +1525,7 @@ def inspect_agy_plugin(agent_id, spec):
     }
 
 
-def desired_cursor_hooks():
+def desired_cursor_hooks(plan=None):
     """Return {event: hook-entry} that wire Cursor into the memory read/write contract."""
     entries = {}
     for event in CURSOR_HOOK_EVENTS:
@@ -1516,6 +1533,10 @@ def desired_cursor_hooks():
             shlex.quote(part)
             for part in [str(shim_path("umem-hook")), event, "--memory-root", str(MEMORY_ROOT)]
         )
+        if plan is not None and event not in plan:
+            continue
+        if plan and plan[event] == "track":
+            command += " --track-only"
         entry = {"command": command, "timeout": 10}
         if event == "stop":
             entry["loop_limit"] = 1
@@ -1523,7 +1544,7 @@ def desired_cursor_hooks():
     return entries
 
 
-def desired_nested_hooks(agent_id):
+def desired_nested_hooks(agent_id, plan=None):
     """Return native command hooks (Gemini timeouts are milliseconds, not seconds)."""
     entries = {}
     events = GEMINI_HOOK_EVENTS if agent_id == "gemini" else NESTED_HOOK_EVENTS
@@ -1539,6 +1560,10 @@ def desired_nested_hooks(agent_id):
                 str(MEMORY_ROOT),
             ]
         )
+        if plan is not None and event not in plan:
+            continue
+        if plan and plan[event] == "track":
+            command += " --track-only"
         entries[event] = {"type": "command", "command": command, "timeout": 10000 if agent_id == "gemini" else 10}
         if agent_id == "gemini":
             entries[event]["name"] = f"unified-memory-{event}"
@@ -1547,7 +1572,20 @@ def desired_nested_hooks(agent_id):
 
 def _is_our_hook(entry):
     command = str(entry.get("command", "")) if isinstance(entry, dict) else ""
-    return any(marker in command for marker in CURSOR_HOOK_MARKERS)
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return False
+    if not args:
+        return False
+    if Path(args[0]).name == "umem-hook":
+        return True
+    # Older clients invoked the script directly or via the Python interpreter.
+    if re.fullmatch(r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?", Path(args[0]).name):
+        args = args[1:]
+        while args and args[0] in ("-B", "-u", "-I", "-E", "-s"):
+            args = args[1:]
+    return bool(args) and Path(args[0]).name == "cursor_hook.py" and "--memory-root" in args
 
 
 def _strip_our_nested_hooks(groups, predicate=None):
@@ -1573,140 +1611,121 @@ def _strip_our_nested_hooks(groups, predicate=None):
     return kept_groups, removed
 
 
-def inspect_cursor_hooks(hooks_path):
-    """Return (state, issues) for Cursor user hooks: managed|drifted|missing."""
-    if not hooks_path.is_file():
-        return "missing", []
-    try:
-        data = _read_json_object(hooks_path, "Cursor hooks 配置")
-    except ValueError as exc:
-        return "drifted", [str(exc)]
-    hooks = data.get("hooks") or {}
+def managed_events(agent_id, spec):
+    if agent_id not in profiles.EVENTS:
+        return {}
+    if agent_id == "antigravity":
+        path = spec["plugin_dir"] / "hooks.json"
+        data = _read_json_object(path, "Antigravity hooks 配置") if path.is_file() else {}
+        return {name: data[name] for name in (AGY_RECALL_HOOK, AGY_REVIEW_HOOK) if name in data}
+    path = spec["hooks_path"]
+    data = _read_json_object(path, "hooks") if path.is_file() else {}
+    if agent_id == "gemini":
+        _validate_gemini_settings(data, path)
+    hooks = data.get("hooks", {})
     if not isinstance(hooks, dict):
-        return "drifted", [f"{hooks_path} hooks must be a JSON object"]
-    desired = desired_cursor_hooks()
-    found, exact = 0, 0
-    for event, want in desired.items():
-        ours = [e for e in (hooks.get(event) or []) if _is_our_hook(e)]
-        if ours:
-            found += 1
-            if len(ours) == 1 and ours[0] == want:
-                exact += 1
-    if found == 0:
-        return "missing", []
-    if exact == len(desired):
-        return "managed", []
-    return "drifted", ["Cursor hooks differ from current script path/args (re-sync to fix)"]
+        raise ValueError(f"{path}: hooks must be an object")
+    result = {}
+    predicate = _is_our_gemini_hook if agent_id == "gemini" else _is_our_hook
+    for event in profiles.EVENTS[agent_id].values():
+        groups = hooks.get(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f"{path}: hook events must be arrays")
+        entries = groups if agent_id == "cursor" else [
+            entry for group in groups if isinstance(group, dict) and isinstance(group.get("hooks"), list)
+            for entry in group["hooks"]]
+        found = [entry for entry in entries if predicate(entry)]
+        if found:
+            result[event] = found
+    return result
 
 
-def inspect_nested_hooks(agent_id, spec):
-    """Return (state, issues) for Claude Code / Codex hooks: managed|drifted|missing."""
-    hooks_path = spec["hooks_path"]
-    if not hooks_path.is_file():
-        return "missing", []
-    try:
-        data = _read_json_object(hooks_path, f"{spec['name']} hooks 配置")
-        if agent_id == "gemini":
-            _validate_gemini_settings(data, hooks_path)
-    except ValueError as exc:
-        return "drifted", [str(exc)]
-    hooks = data.get("hooks")
-    if hooks is None:
-        return "missing", []
-    if not isinstance(hooks, dict):
-        return "drifted", [f"{hooks_path} hooks must be a JSON object"]
-    desired = desired_nested_hooks(agent_id)
-    found, exact = 0, 0
-    for event, want in desired.items():
-        ours = []
-        for group in hooks.get(event) or []:
-            if isinstance(group, dict) and isinstance(group.get("hooks"), list):
-                predicate = _is_our_gemini_hook if agent_id == "gemini" else _is_our_hook
-                ours.extend(h for h in group["hooks"] if predicate(h))
-        if ours:
-            found += 1
-            if len(ours) == 1 and ours[0] == want:
-                exact += 1
-    if found == 0:
-        return "missing", []
-    if exact == len(desired):
-        if agent_id == "gemini" and data.get("hooksConfig", {}).get("enabled") is False:
-            return "disabled", ["Gemini CLI hooksConfig.enabled=false；保留用户的禁用设置。"]
-        return "managed", []
-    return "drifted", [f"{spec['name']} hooks differ from current script path/args (re-sync to fix)"]
+def hook_selection(agent_id, actual):
+    if agent_id == "antigravity":
+        selected = []
+        if AGY_RECALL_HOOK in actual:
+            group = actual[AGY_RECALL_HOOK]
+            entries = group.get("PreInvocation", []) if isinstance(group, dict) else []
+            # Older handlers without a role flag ran both recall and recommendations.
+            flags = set()
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict):
+                    flags.update(shlex.split(str(entry.get("command", ""))))
+            if "--skills-only" not in flags:
+                selected.append("start")
+            if "--recall-only" not in flags:
+                selected.append("prompt")
+        if AGY_REVIEW_HOOK in actual:
+            selected.append("stop")
+        return selected
+    return [key for key, event in profiles.EVENTS.get(agent_id, {}).items()
+            if any(not item["command"].endswith(" --track-only") for item in actual.get(event, []))]
 
 
-def inspect_agent_hooks(agent_id, spec):
-    if activation_policy.skill_only():
-        path = spec["hooks_path"]
-        try:
-            data = _read_json_object(path, "hooks") if path.is_file() else {}
-            hooks = data.get("hooks", {})
-            if not isinstance(hooks, dict):
-                raise ValueError("hooks must be an object")
-            entries = []
-            for groups in hooks.values():
-                for group in groups or []:
-                    entries.extend(group.get("hooks", []) if isinstance(group, dict) and "hooks" in group else [group])
-            ours = any(_is_our_hook(entry) for entry in entries)
-            return ("drifted", ["仅 skill 模式仍有自动记忆 hooks，请同步。"]) if ours else ("managed", [])
-        except (OSError, ValueError, TypeError) as exc:
-            return "drifted", [str(exc)]
-    if spec.get("hooks_style") == "nested":
-        return inspect_nested_hooks(agent_id, spec)
-    return inspect_cursor_hooks(spec["hooks_path"])
+def hook_status(agent_id, spec, actual, plan):
+    if not plan:
+        return "drifted" if actual else ("managed" if activation_policy.skill_only() else "off")
+    if not actual:
+        return "missing"
+    if agent_id == "antigravity":
+        desired = selected_agy_hooks(actual, plan)
+        pdir = spec["plugin_dir"]
+        if not _matching_agy_handler(actual, desired, plan) or not all(
+                (pdir / rel).is_file() and (pdir / rel).read_bytes() == (FRAMEWORK_ROOT / rel).read_bytes()
+                for rel in AGY_HOOK_FILES):
+            return "drifted"
+    else:
+        desired = desired_cursor_hooks(plan) if agent_id == "cursor" else desired_nested_hooks(agent_id, plan)
+        if actual != {name: [entry] for name, entry in desired.items()}:
+            return "drifted"
+        if agent_id == "gemini" and read_json_mcp(spec["mcp_path"]).get("hooksConfig", {}).get("enabled") is False:
+            return "disabled"
+    return "managed"
 
 
-def apply_cursor_hooks(hooks_path, restore, changes):
-    """Merge managed hook entries into ~/.cursor/hooks.json, preserving unrelated hooks."""
-    existed = hooks_path.is_file()
-    data = _read_json_object(hooks_path, "Cursor hooks 配置") if existed else {}
-    if "cursor_hooks_file_existed" not in restore:
-        restore["cursor_hooks_file_existed"] = existed
-    data.setdefault("version", 1)
+def merge_events(data, agent_id, plan):
     hooks = data.setdefault("hooks", {})
     if not isinstance(hooks, dict):
-        raise ValueError(f"Cursor hooks 配置中的 hooks 必须是 JSON 对象，请检查 {hooks_path}")
-    original = json.dumps(data, sort_keys=True)
-    for event, want in desired_cursor_hooks().items():
-        kept = [e for e in (hooks.get(event) or []) if not _is_our_hook(e)]
-        hooks[event] = kept + [want]
-    if json.dumps(data, sort_keys=True) != original or not existed:
-        hooks_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(hooks_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        changes.append(f"wired Cursor hooks in {hooks_path}")
-
-
-def apply_nested_hooks(agent_id, spec, restore, changes):
-    """Merge managed hook entries into Claude Code / Codex JSON hooks, preserving unrelated config."""
-    hooks_path = spec["hooks_path"]
-    existed = hooks_path.is_file()
-    data = _read_json_object(hooks_path, f"{spec['name']} hooks 配置") if existed else {}
-    if "hooks_file_existed" not in restore:
-        restore["hooks_file_existed"] = existed
-    if "hooks_key_existed" not in restore:
-        restore["hooks_key_existed"] = "hooks" in data
-    hooks = data.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise RuntimeError(f"{hooks_path} hooks field must be a JSON object")
-    original = json.dumps(data, sort_keys=True)
-    for event, want in desired_nested_hooks(agent_id).items():
-        kept, _ = _strip_our_nested_hooks(hooks.get(event) or [])
-        hooks[event] = kept + [{"hooks": [want]}]
-    if json.dumps(data, sort_keys=True) != original or not existed:
-        hooks_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(hooks_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        changes.append(f"wired {spec['name']} hooks in {hooks_path}")
+        raise ValueError("hooks must be an object")
+    flat = agent_id == "cursor"
+    desired = desired_cursor_hooks(plan) if flat else desired_nested_hooks(agent_id, plan)
+    for event in profiles.EVENTS[agent_id].values():
+        groups = hooks.get(event, [])
+        if not isinstance(groups, list):
+            raise ValueError(f"{event}: hook events must be arrays")
+        if flat:
+            kept = [entry for entry in groups if not _is_our_hook(entry)]
+        else:
+            predicate = _is_our_gemini_hook if agent_id == "gemini" else _is_our_hook
+            kept, _ = _strip_our_nested_hooks(groups, predicate)
+        if event in desired:
+            kept.append(desired[event] if flat else {"hooks": [desired[event]]})
+        if kept != groups:
+            if kept:
+                hooks[event] = kept
+            else:
+                hooks.pop(event, None)
 
 
 def apply_agent_hooks(agent_id, spec, restore, changes):
-    if activation_policy.skill_only():
+    plan = profiles.event_plan(agent_id, restore["selection"], activation_policy.skill_only())
+    path = spec["hooks_path"]
+    if not plan:
         remove_agent_hooks(agent_id, spec, restore, changes, strict=True)
         return
-    if spec.get("hooks_style") == "nested":
-        apply_nested_hooks(agent_id, spec, restore, changes)
+    existed = path.is_file()
+    data = _read_json_object(path, "hooks") if existed else {}
+    original = json.dumps(data, sort_keys=True)
+    if agent_id == "cursor":
+        restore.setdefault("cursor_hooks_file_existed", existed)
+        data.setdefault("version", 1)
     else:
-        apply_cursor_hooks(spec["hooks_path"], restore, changes)
+        restore.setdefault("hooks_file_existed", existed)
+        restore.setdefault("hooks_key_existed", "hooks" in data)
+    merge_events(data, agent_id, plan)
+    if original != json.dumps(data, sort_keys=True):
+        atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        changes.append(f"updated {spec['name']} hooks in {path}")
 
 
 def remove_cursor_hooks(hooks_path, restore, changes, *, strict=False):
@@ -1729,8 +1748,9 @@ def remove_cursor_hooks(hooks_path, restore, changes, *, strict=False):
     touched = False
     for event in list(hooks):
         kept = [e for e in (hooks.get(event) or []) if not _is_our_hook(e)]
-        if len(kept) != len(hooks.get(event) or []):
-            touched = True
+        if len(kept) == len(hooks.get(event) or []):
+            continue
+        touched = True
         if kept:
             hooks[event] = kept
         else:
@@ -1793,7 +1813,7 @@ def remove_agent_hooks(agent_id, spec, restore, changes, *, strict=False):
         remove_cursor_hooks(spec["hooks_path"], restore, changes, strict=strict)
 
 
-def inspect_agent(agent_id, spec):
+def _inspect_agent(agent_id, spec):
     """Inspect detection and integration state without modifying anything."""
     if spec.get("mode") == "agy_plugin":
         return inspect_agy_plugin(agent_id, spec)
@@ -1915,9 +1935,7 @@ def inspect_agent(agent_id, spec):
         issues.extend(skill_issues)
         components["skill"] = {"path": str(spec["skills_dir"]), "state": skill_state, "linked": linked, "total": total}
     if "hooks_path" in spec:
-        hooks_state, hook_issues = inspect_agent_hooks(agent_id, spec)
-        issues.extend(hook_issues)
-        components["hooks"] = {"path": str(spec["hooks_path"]), "state": hooks_state}
+        components["hooks"] = {"path": str(spec["hooks_path"]), "state": "missing"}
     if agent_id == "gemini" and restore.get("instructions_path") and inst_path != spec["instructions"]:
         components["instructions"]["state"] = "drifted"
 
@@ -1940,6 +1958,99 @@ def inspect_agent(agent_id, spec):
         "components": components,
         "issues": issues,
     }
+
+
+def inspect_agent(agent_id, spec):
+    """Compare only opted-in components. Legacy enrollment is inferred without writing files."""
+    report = _inspect_agent(agent_id, spec)
+    components, issues = report["components"], report["issues"]
+    supported = profiles.capabilities(agent_id, spec)
+    report.update(supported=supported, selection=[], events={}, observed_events={}, enrolled=False)
+    try:
+        restore = load_restore(agent_id)
+        actual = managed_events(agent_id, spec)
+        saved = restore.get("selection")
+        if saved is not None:
+            selected = profiles.selection(agent_id, spec, profiles.saved_selection(saved))
+        else:
+            # Do not treat a single on-demand skill or a foreign same-name server as enrollment.
+            selected = [k for k in ("mcp", "instructions") if components.get(k, {}).get("state") == "managed"]
+            if restore:
+                if components["mcp"]["state"] == "drifted" and "mcp" not in selected:
+                    selected.append("mcp")
+                if components.get("instructions", {}).get("state") in ("modified", "drifted"):
+                    selected.append("instructions")
+            if not selected and actual and spec.get("mcp_type") == "json" and components["mcp"]["state"] == "drifted":
+                existing = read_json_mcp(spec["mcp_path"]).get("mcpServers", {}).get(spec["mcp_key"])
+                if is_our_agy_mcp(existing):
+                    selected.append("mcp")
+            if selected or restore:
+                if components.get("skill", {}).get("linked") or ("managed_skills" in restore and
+                                                               not components.get("skill", {}).get("total")):
+                    selected.append("skill")
+                selected.extend(hook_selection(agent_id, actual))
+                if agent_id == "antigravity" and "stop" in selected and (
+                        agy_quiet_command(actual) or (config_base_dir() / "antigravity-desktop-quiet").is_file()):
+                    selected.append("quiet")
+            selected = [k for k in supported if k in selected]
+        report.update(selection=selected, enrolled=bool(restore or selected))
+        plan = profiles.event_plan(agent_id, selected, activation_policy.skill_only())
+        report["events"] = plan
+        if "hooks" in components:
+            observed = {}
+            if agent_id == "antigravity":
+                registered = hook_selection(agent_id, actual)
+                if agy_quiet_command(actual):
+                    registered.append("quiet")
+                observed = profiles.event_plan(agent_id, registered)
+                live = {e for group in actual.values() if isinstance(group, dict) for e in group}
+                observed = {e: purpose for e, purpose in observed.items() if e in live}
+            else:
+                for key, event in profiles.EVENTS[agent_id].items():
+                    if event in actual:
+                        observed[event] = key if key in hook_selection(agent_id, actual) else "track"
+            report["observed_events"] = observed
+            state = hook_status(agent_id, spec, actual, plan)
+            components["hooks"]["state"] = state
+            if state == "disabled":
+                issues.append("Gemini CLI hooksConfig.enabled=false；保留用户的禁用设置。")
+            elif state in {"drifted", "missing"}:
+                issues.append(f"{spec['name']} Unified Memory hooks need sync")
+    except (ValueError, OSError, TypeError, RuntimeError) as exc:
+        if str(exc) not in issues:
+            issues.append(str(exc))
+        report.update(state="drifted", blocked=True)
+        return report
+    if not report["enrolled"] and report["state"] == "managed":
+        report["state"] = "unmanaged"
+    if not report["enrolled"]:
+        if actual and report["state"] != "drifted":
+            report["state"] = "partial"
+        elif report["state"] == "partial" and not issues:
+            report["state"] = "unmanaged"
+        return report
+
+    if "skill" in selected and "mcp" not in selected:
+        status, count, total, notes = inspect_skills_dir(spec["skills_dir"], agent_id, memory=False)
+        components["skill"].update(state=status, linked=count, total=total)
+        issues[:] = [i for i in issues if not i.startswith(("待同步技能", "待移除技能"))]
+        issues.extend(notes)
+    required = set(selected) & set(profiles.BASE)
+    if "hooks" in components and (plan or actual):
+        required.add("hooks")
+    for name in profiles.BASE:
+        if name not in selected and name in components:
+            components[name]["state"] = "off"
+    if "instructions" not in selected:
+        issues[:] = [i for i in issues if not i.startswith("plugin rules/")]
+    if "skill" not in selected:
+        issues[:] = [i for i in issues if not i.startswith(("待同步技能", "待移除技能", "Gemini CLI skills."))]
+    if "mcp" not in selected:
+        issues[:] = [i for i in issues if not i.startswith("Global Antigravity Unified Memory MCP")]
+    states = {components[k]["state"] for k in required}
+    report["state"] = ("managed" if states and states <= {"managed", "disabled"} else
+                       "drifted" if states & {"modified", "drifted", "conflict", "symlink"} else "partial")
+    return report
 
 
 def _cleanup_legacy_agy_loose_files(spec, changes):
@@ -2041,7 +2152,7 @@ def gemini_mcp_matches(current, spec, restore=None):
     return not saved or saved == sha256_text(json.dumps(current, sort_keys=True, ensure_ascii=False))
 
 
-def _gemini_settings_with_integration(data, spec):
+def _gemini_settings_with_integration(data, spec, plan=None):
     """Project our owned fields without modifying the caller's snapshot."""
     data = json.loads(json.dumps(data))
     servers = data.setdefault("mcpServers", {})
@@ -2049,19 +2160,10 @@ def _gemini_settings_with_integration(data, spec):
     entry.update(desired_json_mcp(spec))
     entry["env"] = {**servers.get(spec["mcp_key"], {}).get("env", {}), **spec["mcp_env"]}
     servers[spec["mcp_key"]] = entry
-    hooks = data.setdefault("hooks", {})
-    if activation_policy.skill_only():
-        for event in list(hooks):
-            kept, removed = _strip_our_nested_hooks(hooks[event], _is_our_gemini_hook)
-            if removed:
-                if kept:
-                    hooks[event] = kept
-                else:
-                    del hooks[event]
-        return data
-    for event, want in desired_nested_hooks("gemini").items():
-        kept, _ = _strip_our_nested_hooks(hooks.get(event, []), _is_our_gemini_hook)
-        hooks[event] = kept + [{"hooks": [want]}]
+    if plan is None:
+        plan = profiles.event_plan("gemini", profiles.HOOKS, activation_policy.skill_only())
+    if plan or "hooks" in data:
+        merge_events(data, "gemini", plan)
     return data
 
 
@@ -2149,8 +2251,11 @@ def connect_gemini(spec, restore):
         raise RuntimeError(f"Gemini CLI 指令是符号链接，已停止修改：{inst_path}")
     original_md = _gemini_file_text(inst_path)
     parsed = extract_managed_md(original_md or "", inst_path)
-    _gemini_skill_preflight(spec, restore, connecting=True)
+    selected = restore["selection"]
+    if "skill" in selected:
+        _gemini_skill_preflight(spec, restore, connecting=True)
 
+    restore.setdefault("hooks_key_existed", "hooks" in data)
     restore.setdefault("gemini_original_settings", original_settings)
     restore.setdefault("gemini_original_instructions", original_md)
     restore.setdefault("gemini_skills_dir_existed", spec["skills_dir"].exists())
@@ -2161,10 +2266,19 @@ def connect_gemini(spec, restore):
     new_md = (parsed[0] + desired_md + parsed[2]) if parsed else (original_md or "") + separator + desired_md + "\n"
     if "gemini_instruction_separator" not in restore:
         restore["gemini_instruction_separator"] = separator if parsed is None else ""
-    restore["instructions_block_hash"] = sha256_text(desired_md)
-    restore["gemini_instructions_hash"] = sha256_text(new_md)
+    if "instructions" not in selected:
+        new_md = original_md
+        if parsed and restore.get("instructions_block_hash"):
+            if sha256_text(parsed[1]) != restore["instructions_block_hash"]:
+                raise RuntimeError(f"Gemini CLI 托管指令已被修改，请先核对 {inst_path}")
+            new_md = remove_instruction_text(parsed, restore, original_md, gemini=True)
+        restore.pop("instructions_block_hash", None)
+    else:
+        restore["instructions_block_hash"] = sha256_text(desired_md)
+    restore["gemini_instructions_hash"] = sha256_text(new_md) if new_md is not None else None
 
-    data = _gemini_settings_with_integration(data, spec)
+    plan = profiles.event_plan("gemini", selected, activation_policy.skill_only())
+    data = _gemini_settings_with_integration(data, spec, plan)
     entry = data["mcpServers"][spec["mcp_key"]]
     new_settings = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     restore["gemini_settings_hash"] = sha256_text(new_settings)
@@ -2181,7 +2295,7 @@ def connect_gemini(spec, restore):
     if new_settings != original_settings:
         _write_gemini_file(settings_path, new_settings)
         changes.append(f"configured Gemini CLI MCP and hooks in {settings_path}")
-    sync_skills_into_dir("gemini", spec["skills_dir"], restore, changes)
+    reconcile_skills("gemini", spec, restore, changes)
     restore.pop("gemini_pending_settings", None)
     restore.pop("gemini_pending_instructions", None)
     restore.pop("gemini_pending_skill_moves", None)
@@ -2238,11 +2352,12 @@ def disconnect_gemini(spec, restore, force=False):
     if current is not None and not gemini_mcp_matches(current, spec, restore) \
             and not settings_untouched and not mcp_returned and not force:
         raise RuntimeError(f"Gemini CLI 同名 MCP 服务已被修改，保留所有配置，请先核对 {settings_path}")
-    if md is not None and sha256_text(md) != restore.get("gemini_instructions_hash") \
+    if restore.get("instructions_block_hash") and md is not None and sha256_text(md) != restore.get("gemini_instructions_hash") \
             and (parsed is None or sha256_text(parsed[1]) != restore.get("instructions_block_hash")) \
             and not md_untouched and not force:
         raise RuntimeError(f"Gemini CLI 托管指令已被修改，保留所有配置，请先核对 {inst_path}")
-    for event, want in desired_nested_hooks("gemini").items():
+    plan = profiles.event_plan("gemini", restore.get("selection", profiles.HOOKS), activation_policy.skill_only())
+    for event, want in desired_nested_hooks("gemini", plan).items():
         ours = [h for group in data.get("hooks", {}).get(event, []) for h in group["hooks"]
                 if _is_our_gemini_hook(h)]
         original_ours = [
@@ -2254,7 +2369,7 @@ def disconnect_gemini(spec, restore, force=False):
             raise RuntimeError(f"Gemini CLI 托管 hooks 已被修改，保留所有配置，请先核对 {settings_path}")
     _gemini_skill_preflight(spec, restore, connecting=False)
 
-    if current_settings == original_text or data == _gemini_settings_with_integration(original_data, spec):
+    if current_settings == original_text or data == _gemini_settings_with_integration(original_data, spec, plan):
         # Compare against a projection of the *first* snapshot, not the most
         # recently generated file (which may include new user-owned content).
         new_settings = original_text
@@ -2275,7 +2390,7 @@ def disconnect_gemini(spec, restore, force=False):
             kept, removed = _strip_our_nested_hooks(current_groups, _is_our_gemini_hook)
             # A skill-only switch already removed our entries; the original
             # snapshot still owns the legacy entries we must restore.
-            if removed or (activation_policy.skill_only() and had_original):
+            if removed or (had_original and event not in plan):
                 if "hooks" not in data:
                     data["hooks"] = hooks
                 if kept == original_kept:
@@ -2307,7 +2422,9 @@ def disconnect_gemini(spec, restore, force=False):
         else:
             new_settings = (json.dumps(data, ensure_ascii=False, indent=2) + "\n") if data or original_text is not None else None
 
-    if md is None or md == original_md:
+    if "instructions" not in restore.get("selection", ["instructions"]):
+        new_md = md
+    elif md is None or md == original_md:
         new_md = original_md
     elif parsed:
         if original_block:
@@ -2334,7 +2451,8 @@ def disconnect_gemini(spec, restore, force=False):
     _write_gemini_file(settings_path, new_settings)
     _write_gemini_file(inst_path, new_md)
     changes = [f"removed Gemini CLI integration from {settings_path} and {inst_path}"]
-    restore_skills_dir("gemini", spec["skills_dir"], restore, changes)
+    if "skill" in restore.get("selection", ["skill"]):
+        restore_skills_dir("gemini", spec["skills_dir"], restore, changes)
     remaining = [
         slug for slug in restore.get("backed_up_skills", [])
         if (SKILL_BACKUP_DIR / "gemini" / slug).exists() or (SKILL_BACKUP_DIR / "gemini" / slug).is_symlink()
@@ -2383,7 +2501,12 @@ def prepare_dsh_instructions(spec, restore, *, connect, force=False):
 
 
 def configure_dsh(spec, restore, changes, *, connect, force=False):
-    update = prepare_dsh_instructions(spec, restore, connect=connect, force=force)
+    update = None
+    if "instructions" in restore.get("selection", ["instructions"]) or restore.get("instructions_block_hash"):
+        enable = connect and "instructions" in restore.get("selection", ["instructions"])
+        update = prepare_dsh_instructions(spec, restore, connect=enable, force=force)
+        if not enable:
+            restore.pop("instructions_block_hash", None)
     path = spec["mcp_path"]
     if connect:
         restore.setdefault("dsh_patch_created", not path.exists() and not path.is_symlink())
@@ -2399,145 +2522,368 @@ def configure_dsh(spec, restore, changes, *, connect, force=False):
         changes.append(f"updated DeepSeek Harness instructions in {instructions}")
 
 
-def connect_agent(agent_id, spec, dry_run=False):
-    """Connect one agent safely with marker-block, MCP merge, and unified skills sync."""
-    if dry_run:
-        info = inspect_agent(agent_id, spec)
-        return {"id": agent_id, "dry_run": True, "current_state": info["state"], "issues": info["issues"]}
+def remove_instruction_text(parsed, restore, current, *, gemini=False):
+    if gemini:
+        if sha256_text(current) == restore.get("gemini_instructions_hash"):
+            return restore.get("gemini_original_instructions")
+        before, _, after = parsed
+        separator = restore.get("gemini_instruction_separator", "")
+        if separator and before.endswith(separator):
+            before = before[:-len(separator)]
+        return (before + after.removeprefix("\n")) or ("" if restore.get("gemini_original_instructions") is not None else None)
+    cleaned = strip_block(parsed[0], parsed[2])
+    backup = restore.get("instructions_backup")
+    if backup is not None and cleaned.rstrip("\n") == backup.rstrip("\n"):
+        return backup
+    return cleaned if cleaned or restore.get("instructions_existed", True) else None
 
-    changes = []
 
+def reconcile_skills(agent_id, spec, restore, changes):
+    if "skills_dir" not in spec:
+        return
+    if "skill" in restore["selection"]:
+        sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
+    elif "managed_skills" in restore:
+        restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
+        for key in ("managed_skills", "previous_skill_symlinks", "backed_up_skills"):
+            restore.pop(key, None)
+
+
+def integration_files(aid, spec):
+    paths = set(restore_record_paths(aid))
+    paths.update(spec[k] for k in ("instructions", "hooks_path", "mcp_path") if k in spec)
+    if aid == "claude-desktop":
+        paths.add(_agent_mcp_path(aid, spec, load_restore(aid)))
+    if aid == "antigravity":
+        paths.update(spec["plugin_dir"] / name for name in
+                     ("plugin.json", "hooks.json", "mcp_config.json", "rules/unified-memory.md", *AGY_HOOK_FILES))
+        paths.add(spec["legacy_gemini_md"])
+    if aid == "gemini":
+        paths.add(spec["mcp_path"].parent / "config/plugins/unified-memory/rules/unified-memory.md")
+        paths.add(restore_record_paths("antigravity")[0])
+    return paths
+
+
+def client_revision(aid, spec):
+    # No file contents or credentials are sent to the editor.
+    digest = sha256(activation_policy.activation_mode().encode())
+    paths = integration_files(aid, spec)
+    # A Gemini-owned instruction can be created by the previous row of this batch.
+    # It is read by Antigravity, but never removed as a legacy plugin rule.
+    if aid == "antigravity":
+        paths.add(config_base_dir() / "antigravity-desktop-quiet")
+        legacy = spec["legacy_gemini_md"]
+        if not legacy.exists() or (legacy.is_file() and GEMINI_MD_OWNER in legacy.read_text(encoding="utf-8")):
+            paths.discard(legacy)
+    if "skills_dir" in spec:
+        paths.update((spec["skills_dir"], SKILLS_DIR, skills_hub.disabled_path(SKILLS_DIR)))
+    for path in sorted(paths):
+        digest.update(str(path).encode())
+        try:
+            stat = path.stat()
+            digest.update(str((stat.st_ino, stat.st_size, stat.st_mtime_ns, path.resolve())).encode())
+        except OSError as exc:
+            digest.update(str(exc.errno).encode())
+    return digest.hexdigest()
+
+
+def client_defaults(home=None):
+    """Machine-local defaults. The revision protects a saved draft and one-click enrollment."""
+    path = config_base_dir(home=home) / "client-defaults.json"
+    if path.is_symlink():
+        raise ValueError("全局配置不能使用符号链接。")
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {"selection": list(profiles.DEFAULT_SELECTION), "revision": "initial-start-stop-quiet-review"}
+    value = json.loads(raw)
+    if not isinstance(value, dict) or value.get("version") != 1:
+        raise ValueError("无法识别全局配置版本。")
+    return {"selection": profiles.defaults(profiles.saved_selection(value.get("selection"))), "revision": sha256(raw).hexdigest()}
+
+
+def save_client_defaults(items, revision, home=None):
+    selected = profiles.defaults(items)
     with integration_lock():
+        if client_defaults(home)["revision"] != revision:
+            raise ValueError("全局配置已变化，请刷新后再保存。")
+        path = config_base_dir(home=home) / "client-defaults.json"
+        atomic_write(path, json.dumps({"version": 1, "selection": selected}, indent=2) + "\n")
+
+
+def client_plan(aid, spec, requested=None, *, info=None):
+    info = info or inspect_agent(aid, spec)
+    if info.get("blocked"):
+        raise ValueError("；".join(info["issues"]))
+    if requested is None:
+        if info["enrolled"] and not info["selection"]:
+            raise ValueError("无法确认原有接入项，请显式选择组件。")
+        requested = info["selection"] or profiles.project(client_defaults()["selection"], info["supported"])
+        if not requested:
+            raise ValueError(f"{spec['name']} 不支持当前全局配置，请单独选择接入项。")
+    selected = profiles.selection(aid, spec, requested)
+    return {"id": aid, "selection": selected, "previous": info["selection"],
+            "events": profiles.event_plan(aid, selected, activation_policy.skill_only()),
+            "previous_events": info["observed_events"], "revision": client_revision(aid, spec),
+            "current_state": info["state"], "issues": info["issues"]}
+
+
+def check_revision(aid, spec, revision):
+    if revision is not None and revision != client_revision(aid, spec):
+        raise ValueError(f"{spec['name']} 配置已变化，请刷新后重新预览。")
+
+
+@contextmanager
+def config_recovery(aid, spec):
+    """Rollback ordinary configuration writes. Skill swaps have their own manifest and recovery record."""
+    originals = {}
+    for path in integration_files(aid, spec):
+        dest = path.resolve()
+        if dest.is_file():
+            originals[dest] = (dest.read_bytes(), dest.stat().st_mode & 0o777)
+        elif not dest.exists():
+            originals[dest] = (None, None)
+    try:
+        yield
+    except Exception:
+        for dest, (before, mode) in originals.items():
+            if dest.is_file() and dest.read_bytes() == before:
+                continue
+            if before is None:
+                dest.unlink(missing_ok=True)
+            else:
+                atomic_write(dest, before.decode("utf-8"))
+                dest.chmod(mode)
+        raise
+
+
+def connect_agent(agent_id, spec, dry_run=False, *, components=None, revision=None, replace_existing=False):
+    if dry_run:
+        return {**client_plan(agent_id, spec, components), "dry_run": True}
+    with integration_lock():
+        check_revision(agent_id, spec, revision)
+        info = inspect_agent(agent_id, spec)
+        plan = client_plan(agent_id, spec, components, info=info)
+        selected = plan["selection"]
         restore = load_restore(agent_id)
-        if agent_id == "gemini":
-            result = connect_gemini(spec, restore)
-            reconcile_agy_rule_after_gemini(result["changes"])
-            return result
-        for changed in ensure_stable_shims():
-            changes.append(f"wrote launcher {changed}")
-        if spec.get("mode") == "agy_plugin":
-            _check_agy_plugin_dirs(spec)
-            pdir = spec["plugin_dir"]
-            expected = desired_agy_plugin_files(spec)
-            rule = pdir / "rules/unified-memory.md"
-            if rule.is_symlink():
-                raise ValueError(f"Antigravity 插件规则是符号链接：{rule}")
-            if rule.is_file() and restore.get("agy_rule_hash"):
-                current_rule = rule.read_text(encoding="utf-8")
-                if current_rule != expected["rules/unified-memory.md"] and sha256_text(current_rule) != restore["agy_rule_hash"]:
-                    raise ValueError(f"Antigravity 插件规则已有手工修改，请核对后再接入：{rule}")
-            hooks_path = pdir / "hooks.json"
-            if hooks_path.exists():
-                _read_json_object(hooks_path, "Antigravity hooks 配置")
-            configure_agy_mcp(spec, changes, connect=True)
-            for rel, content in expected.items():
-                dest = pdir / rel
-                if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
-                    atomic_write(dest, content)
-                    changes.append(f"wrote {dest}")
-            # Persist rule ownership before later config operations can fail.
-            restore["agy_rule_hash"] = sha256_text(expected["rules/unified-memory.md"])
-            save_restore(agent_id, restore)
-            changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir, restore))
-            sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
-            _cleanup_legacy_agy_loose_files(spec, changes)
-            restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
-            save_restore(agent_id, restore)
-            report = inspect_agy_plugin(agent_id, spec)
-            return {"id": agent_id, "state": report["state"], "changes": changes or ["already up to date"],
-                    **({"issues": report["issues"]} if report["issues"] else {})}
-
-        inst_path = spec.get("instructions")
-        mcp_path = _agent_mcp_path(agent_id, spec, restore)
-
-        if spec.get("mode") == "dsh_patch":
-            configure_dsh(spec, restore, changes, connect=True)
-        elif inst_path is not None:
-            if inst_path.is_symlink():
-                raise RuntimeError(f"{inst_path} is a symlink; remove or convert it to a regular file first.")
-            existed_before = inst_path.is_file()
-            orig_text = inst_path.read_text(encoding="utf-8") if existed_before else ""
-            if "instructions_existed" not in restore:
-                restore["instructions_existed"] = existed_before
-                if existed_before:
-                    restore["instructions_backup"] = orig_text
-
-            working_text = orig_text
-            parsed = extract_managed_md(working_text, inst_path)
-            if parsed is None:
-                prefix = working_text.rstrip("\n")
-                new_text = f"{prefix}\n\n{desired_agent_instructions(agent_id)}\n" if prefix else f"{desired_agent_instructions(agent_id)}\n"
-                if new_text != orig_text:
-                    atomic_write(inst_path, new_text)
-                    changes.append(f"injected managed block into {inst_path}")
-            else:
-                rebuilt = parsed[0] + desired_agent_instructions(agent_id) + parsed[2]
-                if rebuilt != orig_text:
-                    atomic_write(inst_path, rebuilt)
-                    changes.append(f"updated managed block in {inst_path}")
-            restore["instructions_block_hash"] = sha256_text(desired_agent_instructions(agent_id))
-
-        # 2. MCP config
-        if spec.get("mcp_type") == "json":
-            data = read_json_mcp(mcp_path)
-            if agent_id in {"workbuddy", "claude-desktop"} and "mcp_had_previous" not in restore:
-                restore["mcp_file_existed"] = mcp_path.exists()
-                restore["mcp_servers_existed"] = "mcpServers" in data
-            if agent_id == "claude-desktop":
-                restore["mcp_path"] = str(mcp_path)
-            servers = data.setdefault("mcpServers", {})
-            desired = desired_json_mcp(spec)
-            if "mcp_had_previous" not in restore:
-                if spec["mcp_key"] in servers and not (agent_id == "cursor" and servers[spec["mcp_key"]] == desired):
-                    restore["mcp_had_previous"] = True
-                    restore["previous_mcp"] = servers[spec["mcp_key"]]
+        if "instructions" in info["components"] and info["components"]["instructions"]["state"] == "modified":
+            raise ValueError(f"{spec['name']} 托管指令已被手动修改，请先核对。")
+        if "mcp" in selected and info["components"]["mcp"]["state"] in ("drifted", "off") and (restore or not replace_existing):
+            path = spec["mcp_path"]
+            if spec.get("mcp_type") == "json":
+                entry = read_json_mcp(path).get("mcpServers", {}).get(spec["mcp_key"])
+                if entry is not None and not is_our_agy_mcp(entry):
+                    raise ValueError(f"{spec['name']} 已有同名 MCP 服务，请先核对 {path}")
+            elif spec.get("mcp_type") == "toml":
+                loc = locate_toml_mcp(without_toml_markers(path.read_text(encoding="utf-8")), path) if path.exists() else None
+                if loc and loc["main"] and not is_our_mcp_entry(*parse_toml_mcp_section(toml_range_text(loc, loc["main"]))):
+                    raise ValueError(f"{spec['name']} 已有同名 MCP 服务，请先核对 {path}")
+        with config_recovery(agent_id, spec) if components is not None or revision is not None else nullcontext():
+            changes = []
+            if (components is not None and restore and agent_id in profiles.EVENTS
+                    and set(selected).intersection(profiles.BASE) == set(plan["previous"]).intersection(profiles.BASE)
+                    and set(selected) != set(plan["previous"]) and info["state"] == "managed"
+                    and "mcp" in selected):
+                # Editing hook preferences must not re-sync unrelated rules or skills.
+                restore["selection"] = selected
+                if plan["events"]:
+                    ensure_stable_shims()
+                if agent_id == "antigravity":
+                    _check_agy_plugin_dirs(spec)
+                    if plan["events"]:
+                        manifest = spec["plugin_dir"] / "plugin.json"
+                        if not manifest.exists():
+                            atomic_write(manifest, desired_agy_plugin_files(spec)["plugin.json"])
+                    changes.extend(f"updated {p}" for p in install_agy_hooks(spec["plugin_dir"], restore))
+                elif agent_id == "gemini":
+                    path = spec["mcp_path"]
+                    data = read_json_mcp(path)
+                    _validate_gemini_settings(data, path)
+                    merge_events(data, agent_id, plan["events"])
+                    if not data.get("hooks") and not restore.get("hooks_key_existed", False):
+                        data.pop("hooks", None)
+                    new = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+                    _write_gemini_file(path, new)
+                    restore["gemini_settings_hash"] = sha256_text(new)
+                    changes.append(f"updated hooks in {path}")
                 else:
-                    restore["mcp_had_previous"] = False
-                save_restore(agent_id, restore)  # Preserve the pre-connect entry before replacing it.
-            if servers.get(spec["mcp_key"]) != desired:
-                servers[spec["mcp_key"]] = desired
-                atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-                changes.append(f"updated mcpServers.{spec['mcp_key']} in {mcp_path}")
-        elif spec.get("mcp_type") == "toml":
-            toml_text = mcp_path.read_text(encoding="utf-8") if mcp_path.is_file() else ""
-            orig_toml = toml_text
-            toml_text = restore_legacy_codex_memories(toml_text, restore)
-            if toml_text != orig_toml:
-                changes.append(f"restored the previous Codex memory setting in {mcp_path}")
-            restore.pop("previous_codex_features_memories", None)
-
-            block = desired_toml_block()
-            exp_cmd, exp_args = desired_mcp_args()
-            toml_text = without_toml_markers(toml_text)
-            loc = locate_toml_mcp(toml_text, mcp_path)
-            if loc is None or loc["main"] is None:
-                prefix = toml_text.rstrip("\n")
-                toml_text = f"{prefix}\n\n{block}\n" if prefix else f"{block}\n"
-                changes.append(f"added {TOML_SECTION_HEADER} to {mcp_path}")
+                    apply_agent_hooks(agent_id, spec, restore, changes)
+                save_restore(agent_id, restore)
+                result = {"id": agent_id, "changes": changes or ["saved preferences"]}
+            elif "mcp" not in selected:
+                if "mcp" in plan["previous"]:
+                    changes.extend(_disconnect_locked(agent_id, spec)["changes"])
+                    restore = {}
+                restore["selection"] = selected
+                if agent_id == "antigravity":
+                    _check_agy_plugin_dirs(spec)
+                    manifest = spec["plugin_dir"] / "plugin.json"
+                    if not manifest.exists():
+                        atomic_write(manifest, desired_agy_plugin_files(spec)["plugin.json"])
+                        restore["plugin_manifest_created"] = True
+                reconcile_skills(agent_id, spec, restore, changes)
+                restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
+                save_restore(agent_id, restore)
+                result = {"id": agent_id, "changes": changes or ["already up to date"]}
             else:
-                main_text = toml_range_text(loc, loc["main"])
-                cur_cmd, cur_args = parse_toml_mcp_section(main_text)
-                if "toml_had_previous" not in restore and cur_cmd and not is_our_mcp_entry(cur_cmd, cur_args):
-                    restore["toml_had_previous"] = True
-                    restore["previous_toml_section"] = main_text.rstrip("\n")
-                if cur_cmd != exp_cmd or cur_args != exp_args or not codex_env_configured(main_text):
-                    toml_text = replace_toml_main(loc, updated_toml_main(main_text, exp_cmd, exp_args))
-                    changes.append(f"updated {TOML_SECTION_HEADER} in {mcp_path}")
-            if toml_text != orig_toml:
-                validate_toml_change(orig_toml, toml_text, mcp_path)
-                atomic_write(mcp_path, toml_text)
-            restore["expected_mcp_cmd"] = exp_cmd
-            restore["expected_mcp_args"] = exp_args
+                restore["selection"] = selected
+                result = _connect_locked(agent_id, spec, restore)
+            after = inspect_agent(agent_id, spec)
+            result.update(state=after["state"], selection=selected, events=after["events"])
+            if after["issues"]:
+                result["issues"] = after["issues"]
+            return result
 
-        # 2b. Deterministic client hooks (session context + post-turn write check)
-        if spec.get("hooks_path") is not None:
-            apply_agent_hooks(agent_id, spec, restore, changes)
 
-        if "skills_dir" in spec:
-            sync_skills_into_dir(agent_id, spec["skills_dir"], restore, changes)
-
+def _connect_locked(agent_id, spec, restore):
+    changes = []
+    selected = restore["selection"]
+    if agent_id == "gemini":
+        result = connect_gemini(spec, restore)
+        reconcile_agy_rule_after_gemini(result["changes"])
+        return result
+    for changed in ensure_stable_shims():
+        changes.append(f"wrote launcher {changed}")
+    if spec.get("mode") == "agy_plugin":
+        _check_agy_plugin_dirs(spec)
+        pdir = spec["plugin_dir"]
+        expected = desired_agy_plugin_files(spec)
+        rule = pdir / "rules/unified-memory.md"
+        if rule.is_symlink():
+            raise ValueError(f"Antigravity 插件规则是符号链接：{rule}")
+        if rule.is_file() and restore.get("agy_rule_hash"):
+            current_rule = rule.read_text(encoding="utf-8")
+            if current_rule != expected["rules/unified-memory.md"] and sha256_text(current_rule) != restore["agy_rule_hash"]:
+                raise ValueError(f"Antigravity 插件规则已有手工修改，请核对后再接入：{rule}")
+        hooks_path = pdir / "hooks.json"
+        if hooks_path.exists():
+            _read_json_object(hooks_path, "Antigravity hooks 配置")
+        configure_agy_mcp(spec, changes, connect=True)
+        if "instructions" not in selected:
+            expected.pop("rules/unified-memory.md")
+            if restore.pop("agy_rule_hash", None) and rule.exists():
+                rule.unlink()
+                changes.append(f"removed {rule}")
+        if not ({"instructions", "skill"} & set(selected) or set(profiles.HOOKS) & set(selected)):
+            expected.pop("plugin.json")
+        for rel, content in expected.items():
+            dest = pdir / rel
+            if not dest.is_file() or dest.read_text(encoding="utf-8") != content:
+                atomic_write(dest, content)
+                changes.append(f"wrote {dest}")
+        # Persist rule ownership before later config operations can fail.
+        if "instructions" in selected:
+            restore["agy_rule_hash"] = sha256_text(expected["rules/unified-memory.md"])
+        save_restore(agent_id, restore)
+        changes.extend(f"wrote {path}" for path in install_agy_hooks(pdir, restore))
+        reconcile_skills(agent_id, spec, restore, changes)
+        if "instructions" in selected:
+            _cleanup_legacy_agy_loose_files(spec, changes)
         restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
         save_restore(agent_id, restore)
+        return {"id": agent_id, "changes": changes or ["already up to date"]}
+
+    inst_path = spec.get("instructions")
+    mcp_path = _agent_mcp_path(agent_id, spec, restore)
+
+    if spec.get("mode") == "dsh_patch":
+        configure_dsh(spec, restore, changes, connect=True)
+    elif inst_path is not None and "instructions" not in selected:
+        if restore.get("instructions_block_hash") and inst_path.is_file():
+            if inst_path.is_symlink():
+                raise ValueError(f"指令是符号链接：{inst_path}")
+            current = inst_path.read_text(encoding="utf-8")
+            parsed = extract_managed_md(current, inst_path)
+            if parsed:
+                _write_gemini_file(inst_path, remove_instruction_text(parsed, restore, current))
+                changes.append(f"removed managed block from {inst_path}")
+        for key in ("instructions_existed", "instructions_backup", "instructions_block_hash"):
+            restore.pop(key, None)
+    elif inst_path is not None:
+        if inst_path.is_symlink():
+            raise RuntimeError(f"{inst_path} is a symlink; remove or convert it to a regular file first.")
+        existed_before = inst_path.is_file()
+        orig_text = inst_path.read_text(encoding="utf-8") if existed_before else ""
+        if "instructions_existed" not in restore:
+            restore["instructions_existed"] = existed_before
+            if existed_before:
+                restore["instructions_backup"] = orig_text
+
+        working_text = orig_text
+        parsed = extract_managed_md(working_text, inst_path)
+        if parsed is None:
+            prefix = working_text.rstrip("\n")
+            new_text = f"{prefix}\n\n{desired_agent_instructions(agent_id)}\n" if prefix else f"{desired_agent_instructions(agent_id)}\n"
+            if new_text != orig_text:
+                atomic_write(inst_path, new_text)
+                changes.append(f"injected managed block into {inst_path}")
+        else:
+            rebuilt = parsed[0] + desired_agent_instructions(agent_id) + parsed[2]
+            if rebuilt != orig_text:
+                atomic_write(inst_path, rebuilt)
+                changes.append(f"updated managed block in {inst_path}")
+        restore["instructions_block_hash"] = sha256_text(desired_agent_instructions(agent_id))
+
+    # 2. MCP config
+    if spec.get("mcp_type") == "json":
+        data = read_json_mcp(mcp_path)
+        if agent_id in {"workbuddy", "claude-desktop"} and "mcp_had_previous" not in restore:
+            restore["mcp_file_existed"] = mcp_path.exists()
+            restore["mcp_servers_existed"] = "mcpServers" in data
+        if agent_id == "claude-desktop":
+            restore["mcp_path"] = str(mcp_path)
+        servers = data.setdefault("mcpServers", {})
+        desired = desired_json_mcp(spec)
+        if "mcp_had_previous" not in restore:
+            if spec["mcp_key"] in servers and not (agent_id == "cursor" and servers[spec["mcp_key"]] == desired):
+                restore["mcp_had_previous"] = True
+                restore["previous_mcp"] = servers[spec["mcp_key"]]
+            else:
+                restore["mcp_had_previous"] = False
+            save_restore(agent_id, restore)  # Preserve the pre-connect entry before replacing it.
+        if servers.get(spec["mcp_key"]) != desired:
+            servers[spec["mcp_key"]] = desired
+            atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            changes.append(f"updated mcpServers.{spec['mcp_key']} in {mcp_path}")
+    elif spec.get("mcp_type") == "toml":
+        toml_text = mcp_path.read_text(encoding="utf-8") if mcp_path.is_file() else ""
+        orig_toml = toml_text
+        toml_text = restore_legacy_codex_memories(toml_text, restore)
+        if toml_text != orig_toml:
+            changes.append(f"restored the previous Codex memory setting in {mcp_path}")
+        restore.pop("previous_codex_features_memories", None)
+
+        block = desired_toml_block()
+        exp_cmd, exp_args = desired_mcp_args()
+        toml_text = without_toml_markers(toml_text)
+        loc = locate_toml_mcp(toml_text, mcp_path)
+        if loc is None or loc["main"] is None:
+            prefix = toml_text.rstrip("\n")
+            toml_text = f"{prefix}\n\n{block}\n" if prefix else f"{block}\n"
+            changes.append(f"added {TOML_SECTION_HEADER} to {mcp_path}")
+        else:
+            main_text = toml_range_text(loc, loc["main"])
+            cur_cmd, cur_args = parse_toml_mcp_section(main_text)
+            if "toml_had_previous" not in restore and cur_cmd and not is_our_mcp_entry(cur_cmd, cur_args):
+                restore["toml_had_previous"] = True
+                restore["previous_toml_section"] = main_text.rstrip("\n")
+            if cur_cmd != exp_cmd or cur_args != exp_args or not codex_env_configured(main_text):
+                toml_text = replace_toml_main(loc, updated_toml_main(main_text, exp_cmd, exp_args))
+                changes.append(f"updated {TOML_SECTION_HEADER} in {mcp_path}")
+        if toml_text != orig_toml:
+            validate_toml_change(orig_toml, toml_text, mcp_path)
+            atomic_write(mcp_path, toml_text)
+        restore["expected_mcp_cmd"] = exp_cmd
+        restore["expected_mcp_args"] = exp_args
+
+    # 2b. Deterministic client hooks (session context + post-turn write check)
+    if spec.get("hooks_path") is not None:
+        apply_agent_hooks(agent_id, spec, restore, changes)
+
+    reconcile_skills(agent_id, spec, restore, changes)
+
+    restore["connected_at"] = datetime.now().isoformat(timespec="seconds")
+    save_restore(agent_id, restore)
 
     return {"id": agent_id, "state": "managed", "changes": changes or ["already up to date"]}
 
@@ -2585,128 +2931,152 @@ def _set_activation_mode(mode, home=None):
             "restart_required": True}
 
 
-def disconnect_agent(agent_id, spec, force=False):
-    """Revert unified-memory managed blocks/keys/plugins and restore backed-up skills."""
-    changes = []
-
+def disconnect_agent(agent_id, spec, force=False, *, revision=None):
     with integration_lock():
-        restore = load_restore(agent_id)
-        if agent_id == "gemini":
-            result = disconnect_gemini(spec, restore, force=force)
-            reconcile_agy_rule_after_gemini(result["changes"])
-            return result
-        if spec.get("mode") == "agy_plugin":
-            _check_agy_plugin_dirs(spec)
-            pdir = spec["plugin_dir"]
-            rule_path = pdir / "rules" / "unified-memory.md"
-            if rule_path.is_file():
-                saved_hash = restore.get("agy_rule_hash")
-                cur_hash = sha256_text(rule_path.read_text(encoding="utf-8"))
-                if saved_hash and cur_hash != saved_hash and not force:
-                    raise RuntimeError(
-                        f"Managed rule in {rule_path} was edited manually; reconcile or re-run with --force."
-                    )
-            configure_agy_mcp(spec, changes, connect=False)
-            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
-            if pdir.exists():
-                # Only remove known plugin files. Restored skills and other user
-                # files must survive even when they are inside the plugin tree.
-                for relative in (*desired_agy_plugin_files(spec), *AGY_HOOK_FILES, "hooks.json"):
-                    (pdir / relative).unlink(missing_ok=True)
-                for directory in (pdir / "scripts", pdir / "rules", spec["skills_dir"], pdir):
-                    if directory.is_dir() and not any(directory.iterdir()):
-                        directory.rmdir()
-                changes.append(f"removed Antigravity plugin {pdir}")
-            _cleanup_legacy_agy_loose_files(spec, changes)
-            forget_restore(agent_id)
-            return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
+        check_revision(agent_id, spec, revision)
+        with config_recovery(agent_id, spec) if revision is not None else nullcontext():
+            return _disconnect_locked(agent_id, spec, force)
 
-        inst_path = spec.get("instructions")
-        mcp_path = _agent_mcp_path(agent_id, spec, restore)
 
-        if spec.get("mode") == "dsh_patch":
-            configure_dsh(spec, restore, changes, connect=False, force=force)
-        elif inst_path is not None and inst_path.is_file() and not inst_path.is_symlink():
-            text = inst_path.read_text(encoding="utf-8")
-            parsed = extract_managed_md(text, inst_path)
-            if parsed is not None:
-                saved_hash = restore.get("instructions_block_hash")
-                if saved_hash and sha256_text(parsed[1]) != saved_hash and not force:
-                    raise RuntimeError(
-                        f"Managed block in {inst_path} was edited manually; reconcile or re-run with --force."
-                    )
-                cleaned = strip_block(parsed[0], parsed[2])
-                if not cleaned and not restore.get("instructions_existed", True):
-                    inst_path.unlink()
-                    changes.append(f"removed empty {inst_path}")
-                else:
-                    atomic_write(inst_path, cleaned)
-                    changes.append(f"removed managed block from {inst_path}")
-
-        if spec.get("mcp_type") == "json" and mcp_path.is_file():
-            data = read_json_mcp(mcp_path)
-            servers = data.get("mcpServers") or {}
-            if spec["mcp_key"] in servers:
-                current = servers[spec["mcp_key"]]
-                if agent_id == "workbuddy":
-                    ours = current == desired_json_mcp(spec)
-                else:
-                    ours = current == desired_json_mcp(spec) or (
-                        isinstance(current, dict) and is_our_mcp_entry(current.get("command"), current.get("args")))
-                if not ours and not force:
-                    if not restore:
-                        return {"id": agent_id, "state": "unmanaged", "changes": ["nothing to remove"]}
-                    raise RuntimeError(f"{spec['name']} 的同名服务配置已更改，请先核对 {mcp_path}，或加 --force 移除")
-                if restore.get("mcp_had_previous"):
-                    servers[spec["mcp_key"]] = restore["previous_mcp"]
-                    changes.append(f"restored previous mcpServers.{spec['mcp_key']} in {mcp_path}")
-                else:
-                    del servers[spec["mcp_key"]]
-                    changes.append(f"removed mcpServers.{spec['mcp_key']} from {mcp_path}")
-                if not servers and restore.get("mcp_servers_existed") is False:
-                    data.pop("mcpServers")
-                if not data and restore.get("mcp_file_existed") is False:
-                    mcp_path.resolve().unlink()
-                else:
-                    atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        elif spec.get("mcp_type") == "toml" and mcp_path.is_file():
-            orig_toml = mcp_path.read_text(encoding="utf-8")
-            text = without_toml_markers(orig_toml)
-            loc = locate_toml_mcp(text, mcp_path)
-            if loc is not None and loc["main"] is not None:
-                cur_cmd, cur_args = parse_toml_mcp_section(toml_range_text(loc, loc["main"]))
-                exp_cmd = restore.get("expected_mcp_cmd")
-                exp_args = restore.get("expected_mcp_args")
-                if exp_cmd and (cur_cmd != exp_cmd or cur_args != exp_args) and not force:
-                    raise RuntimeError(
-                        f"TOML section {TOML_SECTION_HEADER} in {mcp_path} was edited manually; reconcile or re-run with --force."
-                    )
-                if not exp_cmd and not is_our_mcp_entry(cur_cmd, cur_args) and not force:
-                    # Never connected here (or the restore record is gone): the table is the user's own.
-                    changes.append(f"kept {TOML_SECTION_HEADER} in {mcp_path}: not written by Unified Memory")
-                elif restore.get("toml_had_previous") and restore.get("previous_toml_section"):
-                    prev_sec = without_toml_markers(restore["previous_toml_section"]).strip()
-                    text = replace_toml_main(loc, prev_sec)
-                    changes.append(f"restored previous {TOML_SECTION_HEADER} in {mcp_path}")
-                else:
-                    # Our table plus the subtables Codex added for it (tool approvals); nothing else.
-                    text = remove_toml_ranges(loc, [loc["main"], *loc["subs"]])
-                    changes.append(f"removed {TOML_SECTION_HEADER} from {mcp_path}")
-            restored_text = restore_legacy_codex_memories(text, restore)
-            if restored_text != text:
-                changes.append(f"restored the previous Codex memory setting in {mcp_path}")
-            text = restored_text
-            if text != orig_toml:
-                validate_toml_change(orig_toml, text, mcp_path)
-                atomic_write(mcp_path, text)
-
-        if spec.get("hooks_path") is not None:
-            remove_agent_hooks(agent_id, spec, restore, changes)
-
-        if "skills_dir" in spec:
-            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
-
+def _disconnect_locked(agent_id, spec, force=False):
+    changes = []
+    restore = load_restore(agent_id)
+    selected = restore.get("selection", profiles.ORDER)
+    if "mcp" not in selected:
+        restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
+        if agent_id == "antigravity" and restore.get("plugin_manifest_created"):
+            manifest = spec["plugin_dir"] / "plugin.json"
+            if manifest.is_file() and manifest.read_text() == desired_agy_plugin_files(spec)["plugin.json"]:
+                manifest.unlink()
         forget_restore(agent_id)
+        return {"id": agent_id, "state": "unmanaged", "changes": changes}
+    if agent_id == "gemini":
+        result = disconnect_gemini(spec, restore, force=force)
+        reconcile_agy_rule_after_gemini(result["changes"])
+        return result
+    if spec.get("mode") == "agy_plugin":
+        _check_agy_plugin_dirs(spec)
+        pdir = spec["plugin_dir"]
+        rule_path = pdir / "rules" / "unified-memory.md"
+        if rule_path.is_file():
+            saved_hash = restore.get("agy_rule_hash")
+            cur_hash = sha256_text(rule_path.read_text(encoding="utf-8"))
+            if saved_hash and cur_hash != saved_hash and not force:
+                raise RuntimeError(
+                    f"Managed rule in {rule_path} was edited manually; reconcile or re-run with --force."
+                )
+        configure_agy_mcp(spec, changes, connect=False)
+        if "skill" in selected:
+            restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
+        if pdir.exists():
+            install_agy_hooks(pdir, {"selection": []})
+            # Only remove known plugin files. Restored skills and other user
+            # files must survive even when they are inside the plugin tree.
+            files = []
+            plugin = pdir / "plugin.json"
+            if plugin.is_file() and plugin.read_text(encoding="utf-8") == desired_agy_plugin_files(spec)["plugin.json"]:
+                files.append("plugin.json")
+            if "instructions" in selected and restore.get("agy_rule_hash"):
+                files.append("rules/unified-memory.md")
+            if not (pdir / "hooks.json").exists():
+                files.extend(rel for rel in AGY_HOOK_FILES if (pdir / rel).is_file()
+                             and (pdir / rel).read_bytes() == (FRAMEWORK_ROOT / rel).read_bytes())
+            for relative in files:
+                (pdir / relative).unlink(missing_ok=True)
+            for directory in (pdir / "scripts", pdir / "rules", spec["skills_dir"], pdir):
+                if directory.is_dir() and not any(directory.iterdir()):
+                    directory.rmdir()
+            changes.append(f"removed Antigravity plugin {pdir}")
+        _cleanup_legacy_agy_loose_files(spec, changes)
+        forget_restore(agent_id)
+        return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
+
+    inst_path = spec.get("instructions")
+    mcp_path = _agent_mcp_path(agent_id, spec, restore)
+
+    if spec.get("mode") == "dsh_patch":
+        configure_dsh(spec, restore, changes, connect=False, force=force)
+    elif "instructions" in selected and inst_path is not None and inst_path.is_file() and not inst_path.is_symlink():
+        text = inst_path.read_text(encoding="utf-8")
+        parsed = extract_managed_md(text, inst_path)
+        if parsed is not None:
+            saved_hash = restore.get("instructions_block_hash")
+            if saved_hash and sha256_text(parsed[1]) != saved_hash and not force:
+                raise RuntimeError(
+                    f"Managed block in {inst_path} was edited manually; reconcile or re-run with --force."
+                )
+            cleaned = strip_block(parsed[0], parsed[2])
+            if not cleaned and not restore.get("instructions_existed", True):
+                inst_path.unlink()
+                changes.append(f"removed empty {inst_path}")
+            else:
+                atomic_write(inst_path, cleaned)
+                changes.append(f"removed managed block from {inst_path}")
+
+    if spec.get("mcp_type") == "json" and mcp_path.is_file():
+        data = read_json_mcp(mcp_path)
+        servers = data.get("mcpServers") or {}
+        if spec["mcp_key"] in servers:
+            current = servers[spec["mcp_key"]]
+            if agent_id == "workbuddy":
+                ours = current == desired_json_mcp(spec)
+            else:
+                ours = current == desired_json_mcp(spec) or (
+                    isinstance(current, dict) and is_our_mcp_entry(current.get("command"), current.get("args")))
+            if not ours and not force:
+                if not restore:
+                    return {"id": agent_id, "state": "unmanaged", "changes": ["nothing to remove"]}
+                raise RuntimeError(f"{spec['name']} 的同名服务配置已更改，请先核对 {mcp_path}，或加 --force 移除")
+            if restore.get("mcp_had_previous"):
+                servers[spec["mcp_key"]] = restore["previous_mcp"]
+                changes.append(f"restored previous mcpServers.{spec['mcp_key']} in {mcp_path}")
+            else:
+                del servers[spec["mcp_key"]]
+                changes.append(f"removed mcpServers.{spec['mcp_key']} from {mcp_path}")
+            if not servers and restore.get("mcp_servers_existed") is False:
+                data.pop("mcpServers")
+            if not data and restore.get("mcp_file_existed") is False:
+                mcp_path.resolve().unlink()
+            else:
+                atomic_write(mcp_path.resolve(), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    elif spec.get("mcp_type") == "toml" and mcp_path.is_file():
+        orig_toml = mcp_path.read_text(encoding="utf-8")
+        text = without_toml_markers(orig_toml)
+        loc = locate_toml_mcp(text, mcp_path)
+        if loc is not None and loc["main"] is not None:
+            cur_cmd, cur_args = parse_toml_mcp_section(toml_range_text(loc, loc["main"]))
+            exp_cmd = restore.get("expected_mcp_cmd")
+            exp_args = restore.get("expected_mcp_args")
+            if exp_cmd and (cur_cmd != exp_cmd or cur_args != exp_args) and not force:
+                raise RuntimeError(
+                    f"TOML section {TOML_SECTION_HEADER} in {mcp_path} was edited manually; reconcile or re-run with --force."
+                )
+            if not exp_cmd and not is_our_mcp_entry(cur_cmd, cur_args) and not force:
+                # Never connected here (or the restore record is gone): the table is the user's own.
+                changes.append(f"kept {TOML_SECTION_HEADER} in {mcp_path}: not written by Unified Memory")
+            elif restore.get("toml_had_previous") and restore.get("previous_toml_section"):
+                prev_sec = without_toml_markers(restore["previous_toml_section"]).strip()
+                text = replace_toml_main(loc, prev_sec)
+                changes.append(f"restored previous {TOML_SECTION_HEADER} in {mcp_path}")
+            else:
+                # Our table plus the subtables Codex added for it (tool approvals); nothing else.
+                text = remove_toml_ranges(loc, [loc["main"], *loc["subs"]])
+                changes.append(f"removed {TOML_SECTION_HEADER} from {mcp_path}")
+        restored_text = restore_legacy_codex_memories(text, restore)
+        if restored_text != text:
+            changes.append(f"restored the previous Codex memory setting in {mcp_path}")
+        text = restored_text
+        if text != orig_toml:
+            validate_toml_change(orig_toml, text, mcp_path)
+            atomic_write(mcp_path, text)
+
+    if spec.get("hooks_path") is not None:
+        remove_agent_hooks(agent_id, spec, restore, changes)
+
+    if "skills_dir" in spec and "skill" in selected:
+        restore_skills_dir(agent_id, spec["skills_dir"], restore, changes)
+
+    forget_restore(agent_id)
 
     return {"id": agent_id, "state": "unmanaged", "changes": changes or ["nothing to remove"]}
 
@@ -2734,9 +3104,9 @@ def set_skill_enabled(target_folder, enabled, home=None, client=""):
         if "skills_dir" not in spec or (cid and aid != cid):
             continue
         components = inspect_agent(aid, spec)["components"]
-        if any(path.is_file() for path in restore_record_paths(aid)) or any(
+        if components["skill"]["state"] != "off" and (any(path.is_file() for path in restore_record_paths(aid)) or any(
             components.get(name, {}).get("state") == "managed" for name in ("mcp", "instructions")
-        ):
+        )):
             connect_agent(aid, spec)
             synced_agents.append(aid)
     return {"skill": target_folder, "enabled": enabled, "synced_agents": synced_agents}
@@ -3284,7 +3654,7 @@ def run_doctor(fix=False, home=None):
     for agent_id, spec in specs.items():
         report = inspect_agent(agent_id, spec)
         if report["state"] in {"drifted", "partial"}:
-            if fix and "modified" not in {
+            if fix and report.get("enrolled") and not report.get("blocked") and "modified" not in {
                 c["state"] for c in report["components"].values()
             }:
                 try:
@@ -3725,6 +4095,10 @@ def main():
     p_conn = sub.add_parser("connect", help=f"Connect an agent ({', '.join(agent_specs())}, detected, or all).")
     p_conn.add_argument("target", nargs="?", default="all")
     p_conn.add_argument("--dry-run", action="store_true")
+    p_conn.add_argument("--replace-existing", action="store_true", help="Explicitly back up and replace a conflicting server on first connection.")
+    options = p_conn.add_mutually_exclusive_group()
+    options.add_argument("--preset", choices=("standard", "full", "mcp"), help="New connections use global defaults. Choose standard to disable hooks.")
+    options.add_argument("--components", help="Comma-separated selection: " + ", ".join(profiles.ORDER))
 
     p_disc = sub.add_parser("disconnect", help="Cleanly remove unified-memory integration from an agent.")
     p_disc.add_argument("target", nargs="?", default="all")
@@ -4077,7 +4451,12 @@ def main():
         if result.get("errors"):
             raise SystemExit(1)
     elif args.command == "connect":
-        results = [connect_agent(aid, spec, dry_run=args.dry_run) for aid, spec in resolve_targets(args.target)]
+        targets = list(resolve_targets(args.target))
+        requested = args.components if args.components is not None else args.preset
+        if requested is not None:
+            for aid, spec in targets:
+                profiles.selection(aid, spec, requested)
+        results = [connect_agent(aid, spec, dry_run=args.dry_run, components=requested, replace_existing=args.replace_existing) for aid, spec in targets]
         updated_docs, document_issues = refresh_stock_library_docs(fix=not args.dry_run)
         result = {"results": results}
         if updated_docs or document_issues:

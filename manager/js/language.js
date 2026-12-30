@@ -20,6 +20,7 @@
   const labels = [
     '.app-bar:not([data-screen=skill]) ~ main .detail-header h1',
     '.wb-document:not([data-selected^="topic:"]):not([data-selected^="entry:"]) #detail-title',
+    '.client-setup :is(h2,h3,p,small,strong,span), .client-combination, .client-sandbox, .defaults-copy :is(strong,p,span), .client-custom',
     '.skip, button, .btn, summary, legend, label, .required, .field-hint, .field-label',
     '.wb-rail-scroll h2, .wb-rail-scroll a > span, .wb-bottom dt, .wb-bottom p, .preview-label, .wb-status, .wb-device',
     '.library-switch small, .wb-only-library, .library-switch span, .trail a, .trail-current',

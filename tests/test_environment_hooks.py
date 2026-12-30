@@ -144,6 +144,29 @@ class EnvironmentHookTests(unittest.TestCase):
         self.assertIn("scope='local'", antigravity_hook.REVIEW_REASON)
         self.assertIn("scope='global'", antigravity_hook.REVIEW_REASON)
 
+    def test_antigravity_quiet_work_review_once_and_respects_opt_out(self):
+        log = self.home / ".gemini/antigravity/brain/work/.system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        payload = dict(hookEventName="PreInvocation", transcriptPath=str(log), conversationId="work")
+
+        def run(**fields):
+            return antigravity_hook.handle(dict(payload, **fields), "test", str(self.root), desktop_quiet="review")
+
+        for index, prompt in enumerate(("修复异常", "不要记录，修复异常", "修复异常")):
+            payload["lastUserInput"] = prompt
+            steps = [{"type": "USER_INPUT", "step_index": index * 10, "content": prompt},
+                     {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command"}] * 3}]
+            steps.extend([{"type": "GENERIC", "status": "DONE"}] * 3)
+            log.write_text("\n".join(json.dumps(s) for s in steps))
+            self.assertEqual(run(invocationNum=0), {})
+            result = run(invocationNum=1)
+            if index == 1:
+                self.assertEqual(result, {})
+            else:
+                self.assertTrue(result["injectSteps"][0]["systemMessage"]["renderInfo"]["hidden"])
+            self.assertEqual(run(invocationNum=2), {})
+            self.assertEqual(run(hookEventName="Stop", terminationReason="NO_TOOL_CALL"), {"decision": "allow"})
+
     def test_antigravity_projects_only_known_layers_and_reference_metadata(self):
         hits = [
             {"ref": "constraints/check.md", "match": "full", "layer": "L0", "trust": "personal",

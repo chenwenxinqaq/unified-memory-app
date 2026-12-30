@@ -164,6 +164,28 @@ export UNIFIED_MEMORY_ROOT="$HOME/my-private-memory"
 
 ## 接入客户端
 
+**先设置全局配置，再按客户端微调。** 初始配置启用 MCP 服务、指令规则、同步 Skills、启动摘要或调用前检索、回合复盘，并在回合复盘下启用 AGY 静默复盘。默认关闭提问时推荐技能和任务中提醒。仅接入客户端支持的项目。
+
+1. 在「客户端接入」点「编辑全局配置」，选择需要的组件并保存。配置保存在本机配置目录的 `client-defaults.json`，不会改动已接入的客户端。
+2. 勾选已安装且尚未接入的客户端，点「一键接入」直接应用。系统跳过客户端不支持的组件。如果只选同步 Skills，不支持技能同步的客户端不会加入这一批。也可以点「逐个预览」先检查和调整。
+3. 已接入的客户端保留独立配置。点「重新配置」单独调整，或点「套用全局配置」载入当前默认值，再预览并应用。「与全局不同」只表示选择有差异。更改全局配置不会把它们改回去。
+4. 保存后重启相应客户端或新建会话。仅 skill 模式仍会暂停自动 Hook。
+
+- 「仅 MCP」只保留受管的记忆服务。「关闭全部 Hook」只撤下 UniMem 的自动事件，保留当前规则与技能选择。也可以批量关闭多个客户端的 Hook。
+- 只开回合结束复盘时，部分客户端需要额外事件计时、计数或限制复盘工具。预览会列出这些事件。关闭复盘会同时移除不再需要的辅助事件。
+- 关闭 MCP 会连带关闭记忆指令和 Hook。可单独同步独立技能，跳过内置记忆技能和在 `SKILL.md` 文件头声明 `requires_unified_memory: true` 的技能。
+- 关闭 Hook 后，Agent 仍可主动使用 MCP。本机「仅 skill 模式」会暂停全部已选 Hook，切回自动模式时只恢复先前选中的项目。
+
+命令行省略选项时，已有接入沿用单独配置，首次接入使用本机全局配置。显式指定 `--preset standard` 可使用无 Hook 组合，还可选 `--preset mcp` 或 `--preset full`。用 `--components` 指定完整的目标组合，支持的项目因客户端而异。以下示例只预览，去掉 `--dry-run` 后才应用。
+
+```sh
+umem connect codex --preset mcp --dry-run
+umem connect claude --components mcp,instructions,skill,start --dry-run
+umem connect cursor --components mcp,stop --dry-run
+umem connect gemini --components skill --dry-run
+umem connect antigravity --components mcp,instructions,skill,start,stop,quiet --dry-run
+```
+
 ### 导入客户端已有记忆
 
 打开「客户端接入」，在客户端对应行使用「一键导入记忆」或「待确认与导入」。接入保留客户端自己的记忆设置。旧版本曾关闭 Codex 记忆时，「同步」可恢复仍由旧版管理的设置。
@@ -194,13 +216,28 @@ gemini mcp list
 
 接入将 `mcpServers.unified-memory` 合并到用户级 `~/.gemini/settings.json`，服务命令使用本机稳定启动器，参数指向当前选定的私有记忆库。默认在 `~/.gemini/GEMINI.md` 中加入托管指令块；如果设置了 `context.fileName`，会沿用其中安全的用户级指令文件名，不修改该设置或覆盖已有正文。遇到不安全或无法安全选择的指令路径时，接入会拒绝写入。启用的统一技能链接到 `~/.gemini/skills/`。
 
-同一份 `settings.json` 中合并 Gemini CLI 的四个 Hooks：`SessionStart` 注入简短记忆上下文，`BeforeAgent` 记录本轮开始，`AfterTool` 记录工具活动并在必要时提醒阶段沉淀，`AfterAgent` 提醒复查本轮是否有值得保存的结论。已有设置、其他 MCP 服务和其他 Hooks 保留；已有信任策略、MCP 启用状态、Skills 与 Hooks 禁用设置不会被自动改成启用。配置存在不代表客户端已经允许加载，需要时请在 Gemini CLI 中按自己的选择启用。
+选择完整接入后，同一份 `settings.json` 中会合并 Gemini CLI 的四个 Hooks：`SessionStart` 注入简短记忆上下文，`BeforeAgent` 记录本轮开始，`AfterTool` 记录工具活动并在必要时提醒阶段沉淀，`AfterAgent` 提醒复查本轮是否有值得保存的结论。已有设置、其他 MCP 服务和其他 Hooks 保留；已有信任策略、MCP 启用状态、Skills 与 Hooks 禁用设置不会被自动改成启用。配置存在不代表客户端已经允许加载，需要时请在 Gemini CLI 中按自己的选择启用。
 
 重新打开 Gemini CLI 后，`gemini mcp list` 可以验证本地服务连接，不发起模型请求，也不需要模型 API Key。确认 `unified-memory` 已连接后，在新会话请求「用 Unified Memory 搜索我的记忆」，可在应用「读写动态」中核对 `Gemini CLI` 的实际调用。模型会话本身仍需要正常的 Gemini CLI 认证。
 
 Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`、用户级指令和 `~/.gemini/skills/`，后者继续使用 `~/.gemini/config/plugins/unified-memory/` 插件目录。连接、同步或断开其中一个不会清理另一个的配置。需要解除 Gemini CLI 接入时，使用同一数据目录运行 `umem disconnect gemini`，或从其卡片断开；只移除托管内容并恢复备份，不删除私有记忆库。
 
-Antigravity 的 Unified Memory 服务器注册在全局 MCP 列表，提前加载 `memory_libraries`、`memory_search`、`memory_read` 和 `memory_upsert` 供模型直接调用。插件的 `PreInvocation` Hook 会在新问题涉及既有项目、历史决定或个人偏好时，通过本地 MCP 搜索一次，并给模型提供最多三个可核对的条目引用。`Stop` Hook 在用户明确要求记住或设定长期偏好时发起记忆复盘，也会复盘有至少三次已完成的相关工具调用、且包含编辑、命令或网页检索的轮次。简短问答和明确要求跳过记忆的轮次直接结束。复盘写入通过 `memory_upsert`。复盘期间的文件写入和终端命令会被拦截，MCP 调用失败时模型报告未保存。
+### Antigravity 的检索和复盘
+
+全局配置和 Antigravity 单独配置中，「AGY 静默复盘」是「回合复盘」的子项，初始均开启。关闭回合复盘会清除并禁用子项。检索与技能推荐不依赖复盘。桌面端会隐藏检索提示，静默复盘只改变复盘时机。
+
+| 配置 | 桌面行为 |
+| --- | --- |
+| 调用前检索 `start` | 每轮最多检索一次，命中后附加隐藏的记忆引用 |
+| 提问时推荐技能 `prompt` | 默认关闭。与检索共用 `PreInvocation`，可独立开启 |
+| 回合复盘 `stop` | 关闭静默复盘时，符合条件的回合由 `Stop` 追加一轮检查 |
+| AGY 静默复盘 `stop,quiet` | 满足条件后，下一次 `PreInvocation` 给模型一次隐藏提醒。`Stop` 直接放行 |
+
+命令行中 `quiet` 必须与 `stop` 一同指定。旧版只选检索和静默的配置仍然只做检索，不会因此开启复盘。已保存的配置优先于默认值。
+
+`SessionStart` 发生在会话开始时。`PreInvocation` 在每次调用模型前触发，一轮内可能发生多次。检索按用户轮次去重，最多提供三个记忆引用。用户明确要求记住某事、设定长期偏好，或本轮完成至少三次相关工具调用且包含编辑、命令或网页检索时，复盘才可能触发。明确要求跳过记忆时不发复盘提醒。
+
+静默提醒无法预测哪次调用会产生最终回答。如果符合条件后没有下一次调用，或者模型没有执行检查，结束时不会追加复盘。隐藏提示仍会进入模型上下文，工具活动、权限确认和必要的失败说明仍可见。桌面和终端共用插件。终端保留原复盘时机，独立复盘期间通过 `PreToolUse` 限制工具。桌面静默复盘在原任务中进行，不会把整个任务限制为只能调用记忆工具。复盘保存仅使用 Unified Memory MCP。
 
 同一 MCP 连接只需在首次使用、重连或环境变化时单独核对 `memory_libraries`。默认精简返回仍含个人库三项身份字段、可用性和错误，传 `compact=false` 可看完整权限和同步信息。`memory_search`、`memory_list` 与 `memory_read` 的 `scope` 明确区分 local 和 global。通用条目的增量写入也须显式传 global。
 

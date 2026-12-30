@@ -113,6 +113,8 @@
       allToggle.setAttribute('aria-label',allToggle.textContent);
       selection.textContent=names.length?'已选 '+names.length+' 个 · '+names.join('、'):'未勾选客户端';
       submit.disabled=!names.length;
+      const preview = one('[data-batch-editor]',batch);
+      if(preview)preview.disabled=!names.length;
     }
     allToggle.onclick=()=>{
       const check=toggles.some(t=>!t.checked);

@@ -124,7 +124,7 @@ class GeminiIntegrationTests(unittest.TestCase):
             "        raise OSError('synthetic client write failure')\n"
             "    return original_write(path, text)\n"
             "memoryctl.atomic_write = failing_write\n"
-            "memoryctl.connect_agent('gemini', memoryctl.agent_specs()['gemini'])\n"
+            "memoryctl.connect_agent('gemini', memoryctl.agent_specs()['gemini'], replace_existing=True)\n"
         )
         return subprocess.run(
             [sys.executable, "-c", script],
@@ -191,7 +191,7 @@ class GeminiIntegrationTests(unittest.TestCase):
     def test_connect_is_idempotent_and_disconnect_removes_created_files(self):
         library_before = self.snapshot(self.library)
         self.assertFalse(self.agent()["detected"])
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         info = self.agent()
         self.assertEqual(info["name"], "Gemini CLI")
         self.assertEqual(info["state"], "managed", info)
@@ -255,7 +255,7 @@ class GeminiIntegrationTests(unittest.TestCase):
         original_instructions = b"\xef\xbb\xbf# User instructions\r\n\r\nKeep every byte.\r\n\r\n"
         self.settings.write_bytes(original_settings)
         self.instructions.write_bytes(original_instructions)
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--replace-existing", "--preset", "full")
         connected = json.loads(self.settings.read_text(encoding="utf-8").lstrip("\ufeff"))
         self.assertEqual(connected["mcpServers"]["foreign"], original["mcpServers"]["foreign"])
         self.assertEqual(connected["mcpServers"]["unified-memory"]["trust"], False)
@@ -282,7 +282,7 @@ class GeminiIntegrationTests(unittest.TestCase):
     def test_original_managed_and_foreign_hooks_keep_their_group_on_disconnect(self):
         # Obtain an actual managed command for this isolated home, then use it
         # as a pre-existing user configuration in a fresh connection.
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         seed = json.loads(self.settings.read_text(encoding="utf-8"))
         managed = seed["hooks"]["AfterTool"][0]["hooks"][0]
         self.cli("disconnect", "gemini")
@@ -298,7 +298,7 @@ class GeminiIntegrationTests(unittest.TestCase):
         original = {"keep": True, "hooks": {"AfterTool": [group]}}
         original_bytes = ("\ufeff" + json.dumps(original, indent=4) + "\r\n\r\n").encode("utf-8")
         self.settings.write_bytes(original_bytes)
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         self.cli("disconnect", "gemini")
         self.assertEqual(self.settings.read_bytes(), original_bytes)
         self.assertFalse(self.restore.exists())
@@ -317,7 +317,7 @@ class GeminiIntegrationTests(unittest.TestCase):
     def test_user_additions_outside_managed_content_survive_disconnect(self):
         self.write_settings({"ui": {"theme": "original"}})
         self.instructions.write_text("# Original instruction\n\n", encoding="utf-8")
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         data = json.loads(self.settings.read_text(encoding="utf-8"))
         data["customAfterConnect"] = {"keep": True}
         data["mcpServers"]["later"] = {"command": "/bin/later"}
@@ -343,7 +343,7 @@ class GeminiIntegrationTests(unittest.TestCase):
         self.write_settings({"ui": {"theme": "original"}})
         original_md = "# Original user context\n\n"
         self.instructions.write_text(original_md, encoding="utf-8")
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         data = json.loads(self.settings.read_text(encoding="utf-8"))
         data["ui"]["theme"] = "user-edited-theme"
         data["userAfterConnect"] = {"keep": True}
@@ -714,7 +714,7 @@ class GeminiIntegrationTests(unittest.TestCase):
         self.write_settings({"keep": True, "mcpServers": {"unified-memory": old_mcp}})
         original_md = b"# Original user instruction\r\n\r\n"
         self.instructions.write_bytes(original_md)
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--replace-existing")
         data = json.loads(self.settings.read_text(encoding="utf-8"))
         data["laterUserSetting"] = {"preserve": True}
         data["mcpServers"]["later-user-server"] = {"command": "/bin/later-user-mcp"}

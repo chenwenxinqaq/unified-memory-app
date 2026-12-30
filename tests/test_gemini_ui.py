@@ -126,6 +126,15 @@ class GeminiUIImportTests(unittest.TestCase):
                         self.assertIn("view=clients", response.geturl())
                         return response.read().decode()
 
+                # Existing same-name servers require an explicit replacement decision.
+                from urllib.error import HTTPError
+                with self.assertRaises(HTTPError) as conflict:
+                    click("connect")
+                self.assertEqual(conflict.exception.code, 409)
+                self.assertEqual(json.loads(config.read_text()), original)
+                import memoryctl
+                original["mcpServers"]["unified-memory"]["command"] = str(memoryctl.shim_path("umem-mcp"))
+                config.write_text(json.dumps(original), encoding="utf-8")
                 connected = click("connect")
                 self.assertIn("请重新打开 Gemini CLI", connected)
                 self.assertIn("gemini mcp list", connected)

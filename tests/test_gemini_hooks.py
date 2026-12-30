@@ -331,6 +331,22 @@ class GeminiHookTests(unittest.TestCase):
         )
         self.assertEqual(blocked_state.read_text(encoding="utf-8"), "preserve")
 
+    def test_codex_first_stop_keeps_the_original_task_in_scope(self):
+        session = {"session_id": "demo", "last_assistant_message": "处理中，仍需验证结果。"}
+        path = self.state_path.parent / "codex_demo.json"
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(json.dumps({"prompt_t": time.time() - 120, "tool_calls": 14}))
+        result = self.hook("Stop", session, client="codex")
+        self.assertEqual(result["decision"], "block")
+        reason = result["reason"]
+        self.assertTrue(reason.startswith(NUDGE_MARKER))
+        for expected in ("memory_upsert", "已保存、跳过还是无法访问记忆", "用户最新要求",
+                         "继续已获授权的剩余工作", "保留原任务的交付内容"):
+            self.assertIn(expected, reason)
+        for forbidden in ("本轮无需沉淀", "只回复一句", "不要做其他操作"):
+            self.assertNotIn(forbidden, reason)
+        self.assertEqual(self.hook("Stop", session, client="codex"), {})
+
     def test_codex_wrapped_review_does_not_start_a_turn(self):
         prompt = f'<hook_prompt hook_run_id="stop:4:test">{NUDGE_MARKER}review</hook_prompt>'
         self.hook("UserPromptSubmit", {"session_id": "review", "prompt": prompt}, client="codex")

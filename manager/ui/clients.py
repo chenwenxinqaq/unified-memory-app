@@ -1,6 +1,10 @@
 """Cross-agent integration cards, memory import inbox, L0 review, and upkeep panels."""
 
+from itertools import combinations
 import difflib
+import json
+import os
+import client_components as profiles
 from html import escape
 import time
 
@@ -19,6 +23,8 @@ from markdown_render import hidden, query
 def format_comp_chip(label, state, suffix=""):
     text = f"{label}{suffix}"
     sep = " " if text and text[-1].isascii() and text[-1].isalnum() else ""
+    if state == "off":
+        return f'<span class="chip-off">{escape(label)} · 已关闭</span>'
     if state == "managed":
         return f'<span class="chip-ok">✓ {escape(text)}</span>'
     if state in {"drifted", "modified", "conflict", "symlink"}:
@@ -28,7 +34,8 @@ def format_comp_chip(label, state, suffix=""):
 
 
 def can_batch_connect(info):
-    return info.get("detected") and info["state"] == "unmanaged" and not info.get("issues")
+    return (info.get("detected") and info["state"] == "unmanaged" and not info.get("issues")
+            and not info.get("enrolled") and not info.get("blocked"))
 
 
 def _recent_clients(home):
@@ -49,9 +56,19 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
         import memoryctl
         import activation_policy
 
-        agents = {aid: memoryctl.inspect_agent(aid, spec)
-                  for aid, spec in memoryctl.agent_specs(home=agent_home).items()}
-        selectable = {aid for aid, info in agents.items() if can_batch_connect(info)}
+        specs = memoryctl.agent_specs(home=agent_home)
+        agents = {aid: memoryctl.inspect_agent(aid, spec) for aid, spec in specs.items()}
+        paused = activation_policy.skill_only()
+        removable = 0
+        defaults_error = ""
+        try:
+            defaults = memoryctl.client_defaults(agent_home)
+        except (ValueError, OSError) as exc:
+            defaults_error = f"全局配置读取失败，请检查 client-defaults.json。{exc}"
+            defaults = {"selection": [], "revision": ""}
+        projected = {aid: profiles.project(defaults["selection"], info["supported"]) for aid, info in agents.items()}
+        selectable = [aid for aid, info in agents.items() if can_batch_connect(info) and projected[aid]]
+        revisions = {}
         batch = len(selectable) > 1
         priority_cards = []
         uninstalled_cards = []
@@ -152,6 +169,34 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                         hooks_chip = '<span class="chip-off">○ 自动记忆 Hooks 未配</span>'
                 else:
                     hooks_chip = format_comp_chip("自动读写 Hooks", hooks_state)
+            hooks = [k for k in info["selection"] if k in profiles.HOOKS]
+            removable += bool(hooks)
+            label = ""
+            if info["enrolled"]:
+                applied = {"mcp": "MCP", "instructions": "指令", "skill": "Skills"}
+                parts = [value for k, value in applied.items() if k in info["selection"]]
+                if "hooks" in comp:
+                    parts.append(("Hook 已暂停" if paused else f"{len(hooks)} 项 Hook") if hooks else "无 Hook")
+                if "quiet" in info["selection"]:
+                    parts.append("静默复盘")
+                label = f'<span class="client-combination">{escape(" · ".join(parts))}</span>'
+                if projected[aid] and info["selection"] != projected[aid]:
+                    label += '<span class="client-custom">与全局不同</span>'
+            elif can_batch_connect(info) and not projected[aid] and not defaults_error:
+                label = '<span class="client-combination">全局配置不适用，请单独接入</span>'
+            available = [k for k in info["supported"] if k not in profiles.BASE]
+            plans = {",".join(keys): profiles.event_plan(aid, keys, paused)
+                     for n in range(len(available) + 1) for keys in combinations(available, n)}
+            editor = {"plans": plans, "defaults": projected[aid],
+                "resumeEvents": list(profiles.event_plan(aid, info["selection"])),
+                "supported": info["supported"], "selection": info["selection"], "current": info["observed_events"],
+                "enrolled": info["enrolled"], "paused": paused, "blocked": info.get("blocked", False),
+                "events": profiles.EVENTS.get(aid, {}),
+                "revision": "" if info.get("blocked") else memoryctl.client_revision(aid, specs[aid]),
+                "paths": {k: str(v["path"]) for k, v in comp.items()},
+            }
+            revisions[aid] = editor["revision"]
+            metadata = escape(json.dumps(editor, ensure_ascii=False, separators=(",", ":")))
             chips = "".join(
                 [
                     format_comp_chip("指令规则", comp["instructions"]["state"]) if "instructions" in comp else "",
@@ -166,12 +211,13 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 else ""
             )
             card_html = f"""
-            <li class="agent-item intent-row" data-agent="{escape(aid)}" data-state="{escape(state)}" data-pending="{pending_count}">
+            <li class="agent-item intent-row" data-agent="{escape(aid)}" data-setup="{metadata}" data-state="{escape(state)}" data-pending="{pending_count}">
               <div class="agent-info">
                 <div class="agent-name-row">
                   {name}
                   <span class="{pill_cls}">{pill_txt}</span>
                 </div>
+                {label}
                 <details class="stray-files"><summary>配置详情</summary>
                   <div class="check-chips">{chips}</div>
                 </details>
@@ -228,17 +274,43 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
             </details>
           </section>"""
 
-        detected_banner = ""
-        if batch:
-            detected_banner = f"""
-          <form id="connect-selected" class="ops-callout-head" method="post" action="/agent#feedback" aria-label="接入已安装的客户端">
+        names = dict(mcp="MCP 服务", instructions="指令规则", skill="同步 Skills", start="启动摘要 / 检索",
+                     prompt="技能推荐", checkpoint="任务中提醒", stop="回合复盘")
+        if "quiet" in defaults["selection"]:
+            names["stop"] = "回合复盘 · AGY 静默"
+        summary = [names[k] for k in defaults["selection"] if k != "quiet"]
+        if not set(defaults["selection"]).intersection(profiles.HOOKS):
+            summary.append("无 Hook")
+        elif paused:
+            summary.append("Hook 已暂停")
+        tags = "".join(f'<span>{escape(value)}</span>' for value in summary)
+        revision_fields = "".join(hidden("revision_" + aid, revisions[aid]) for aid in selectable)
+        default_data = escape(json.dumps({**defaults, "supported": list(profiles.ORDER)}))
+        actions = ""
+        if selectable:
+            if not batch:
+                revision_fields += hidden("include_" + selectable[0], "1")
+            actions = f"""
+              <button type="button" class="btn btn-ghost btn-compact" data-batch-editor aria-label="接入所选客户端">逐个预览</button>
+              <button type="submit" class="btn btn-primary btn-compact">一键接入</button>"""
+        scope = (f"{len(selectable)} 个客户端已安装，尚未接入。只接入勾选项，跳过不支持的组件。" if batch else
+                 "仅接入下方已安装且未接入的客户端，跳过不支持的组件。" if selectable else
+                 "暂无可一键接入的客户端。已接入的客户端可单独调整。")
+        detected_banner = f"""
+          <form id="{'connect-selected' if batch else 'client-defaults'}" class="client-defaults"
+                data-defaults="{default_data}" method="post" action="/agent#feedback" aria-label="全局接入配置">
             {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
-            {hidden("target", "selected")}{hidden("op", "connect")}
-            <div>
-              <strong>{len(selectable)} 个客户端已安装，尚未接入</strong>
-              <p>只更新勾选的客户端配置。接入后请重启对应客户端。</p>
+            {hidden("target", "selected")}{hidden("op", "apply-defaults")}
+            {hidden("defaults_revision", defaults["revision"])}{revision_fields}
+            <div class="defaults-copy">
+              <strong>全局配置</strong>
+              <div class="defaults-tags">{tags}</div>
+              <p>{escape(defaults_error or scope)}</p>
             </div>
-            <button class="btn btn-primary btn-compact" type="submit">接入所选客户端</button>
+            <div class="defaults-actions">
+              <button type="button" class="btn btn-secondary btn-compact" data-edit-defaults{" disabled" if defaults_error else ""}>编辑全局配置</button>
+              {actions}
+            </div>
           </form>"""
         agent_chip = '<span class="chip-off">尚未配置客户端</span>'
         if managed_count or drifted_count:
@@ -290,9 +362,12 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
               </form>
             </div>
           </section>"""
+        quick_off = '<button type="button" class="btn btn-secondary btn-compact" data-remove-hooks>批量关闭 Hook</button>' if removable else ""
+        sandbox = ('<div class="client-sandbox">隔离试用 · 保存只会修改示例客户端，不影响日用配置。</div>'
+                   if os.environ.get("UNIFIED_MEMORY_TRIAL_HOME") else "")
         actions_html = f"""
                 <div class="agents-global-actions" role="group" aria-label="客户端管理操作">
-                  {rebuild_btn}
+                  {quick_off}{rebuild_btn}
                   <form method="post" action="/doctor#feedback">
                     {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
                     <button class="btn btn-secondary btn-compact" type="submit">检查并修复记忆库和接入配置</button>
@@ -313,6 +388,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
         if flat:
             return f"""
         <div class="ops-flat">
+          {sandbox}
           <div class="agents-ribbon-top">
             <div class="check-chips">{sync_chips}{agent_chip}</div>
             {actions_html}

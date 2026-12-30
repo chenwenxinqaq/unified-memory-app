@@ -135,7 +135,9 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
     if key == "primary":
         links.append(f'<a href="{escape(query(library=key, view="l0_review"))}"'
                      f'{CUR_ATTR if section == "l0_review" else ""}>{icon("l0_review")}<span>约束审批</span></a>')
-    if os.environ.get("UNIFIED_MEMORY_UI_PREVIEW") == "1":
+    if os.environ.get("UNIFIED_MEMORY_TRIAL_HOME"):
+        update = '<span class="preview-label">隔离试用</span>'
+    elif os.environ.get("UNIFIED_MEMORY_UI_PREVIEW") == "1":
         update = ('<span class="preview-label" title="使用本机记忆库，保存和确认操作会生效。">'
                   '本地预览</span>')
     elif desktop:

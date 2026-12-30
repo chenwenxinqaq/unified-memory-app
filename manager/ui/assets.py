@@ -39,6 +39,7 @@ SCRIPT_PARTS = (
     "reader.js",
     "writing.js",
     "catalog.js",
+    "client-setup.js",
     "activity.js",
     "sharing.js",
     "illustrations.js",

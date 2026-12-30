@@ -297,6 +297,7 @@ class SkillsHubTests(unittest.TestCase):
         result = skills_hub.install_skill(self.memory_root, slug, client="antigravity", confirm=True)
         self.assertEqual(result["status"], "conflict")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
+        (plugin / "scripts").mkdir(exist_ok=True)
         (plugin / "scripts/user-note").write_text("mine")
         self.cli("disconnect", "antigravity")
         self.assertEqual((plugin / "scripts/user-note").read_text(), "mine")
@@ -540,6 +541,14 @@ class SkillsHubTests(unittest.TestCase):
                 text=True, encoding="utf-8", input=json.dumps(payload),
             ))
 
+        # Default recall must not recommend a skill, even if the prompt is an exact match.
+        task = "帮我 SSH 连 bare-metal Linux host 检查 docker 和 systemd 服务"
+        self.assertIn("--recall-only", command)
+        self.assertEqual(invoke(task, 0), {})
+        self.cli("connect", "antigravity", "--components", "mcp,prompt")
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
+        command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        self.assertIn("--skills-only", command)
         # Casual prompt returns empty.
         self.assertEqual(invoke("你好", 0), {})
         # Task prompt matching uninstalled skill injects recommendation.

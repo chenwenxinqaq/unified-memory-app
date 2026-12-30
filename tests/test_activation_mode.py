@@ -93,7 +93,7 @@ class ActivationModeTests(unittest.TestCase):
         original_md = "# User instructions\n"
         self.settings.write_text(original_settings)
         self.instructions.write_text(original_md)
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         result = self.cli("activation", "skill-only")
         self.assertFalse(result["errors"])
         data = json.loads(self.settings.read_text())
@@ -145,7 +145,7 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
 
     def test_claude_codex_cursor_transitions(self):
         for client in ("claude", "codex", "cursor"):
-            self.cli("connect", client)
+            self.cli("connect", client, "--preset", "full")
         self.assertFalse(self.cli("activation", "skill-only")["errors"])
         for client in ("claude", "codex", "cursor"):
             info = self.agent(client)
@@ -217,7 +217,7 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
             self.assertEqual((self.skills / "unified-memory/SKILL.md").read_text(), original)
 
     def test_cursor_custom_top_level_fields_survive(self):
-        self.cli("connect", "cursor")
+        self.cli("connect", "cursor", "--preset", "full")
         path = self.home / ".cursor/hooks.json"
         data = json.loads(path.read_text())
         data["userOption"] = {"keep": True}
@@ -226,7 +226,7 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
         self.assertEqual(json.loads(path.read_text())["userOption"], {"keep": True})
 
     def test_claude_hook_error_is_reported(self):
-        self.cli("connect", "claude")
+        self.cli("connect", "claude", "--preset", "full")
         path = self.home / ".claude/settings.json"
         original = path.read_text()
         path.write_text("{invalid")
@@ -252,7 +252,7 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
         self.assertEqual(path.read_bytes(), bytes([0xff]))
 
     def test_antigravity_invalid_hooks_do_not_break_roundtrip(self):
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         rule = plugin / "rules/unified-memory.md"
         hooks = plugin / "hooks.json"
@@ -268,13 +268,13 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
         self.assertEqual(self.agent("antigravity")["state"], "managed")
 
     def test_gemini_disconnect_restores_original_hook_after_mode_switch(self):
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         generated = json.loads(self.settings.read_text())["hooks"]["BeforeAgent"]
         self.cli("disconnect", "gemini")
         self.settings.parent.mkdir(exist_ok=True)
         original = {"hooks": {"BeforeAgent": generated}}
         self.settings.write_text(json.dumps(original))
-        self.cli("connect", "gemini")
+        self.cli("connect", "gemini", "--preset", "full")
         self.assertFalse(self.cli("activation", "skill-only")["errors"])
         edited = json.loads(self.settings.read_text())
         edited["newUserSetting"] = True
@@ -303,7 +303,7 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
         self.assertFalse(rule.exists())
 
     def test_antigravity_hooks_roundtrip_and_standalone_guard(self):
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         manifest = plugin / "hooks.json"
         hooks = json.loads(manifest.read_text())

@@ -62,12 +62,17 @@ CLIENT_PROFILES = {
 }
 
 REVIEW_ACCESS = "只用已核对环境编号、库根及 scope_version=1 的 MCP，无法核实时停止复盘。"
-NUDGE_MESSAGE = (
+NUDGE_REVIEW = (
     f"{NUDGE_MARKER}{REVIEW_ACCESS}请按 unified_memory 的 MEMORY.md §0 复查本轮对话："
     "是否产生了可跨会话复用的根因/踩坑/方法、用户长期偏好或约束、项目关键决策或进展？"
     "若有：先 memory_search 同主题，再用 memory_upsert 保存"
     "（已有条目沿用原 name，局部补充可用 mode='append' 或 section='小节名'）；"
-    "若没有：只回复一句“本轮无需沉淀”，不要做其他操作。"
+)
+NUDGE_MESSAGE = NUDGE_REVIEW + "若没有：只回复一句“本轮无需沉淀”，不要做其他操作。"
+CODEX_NUDGE_MESSAGE = NUDGE_REVIEW + (
+    "若无新增内容，跳过保存。无论已保存、跳过还是无法访问记忆，都应遵循用户最新要求。"
+    "原任务尚未完成时，继续已获授权的剩余工作，遇到阻塞时说明原因。"
+    "已完成时保留原任务的交付内容，不要用记忆状态替代答复，也不要单独追加复盘报告。"
 )
 
 CHECKPOINT_MESSAGE = (
@@ -315,7 +320,7 @@ def _normalize_event(event):
     return mapping.get(str(event or "").strip().lower(), "")
 
 
-def handle(event, payload, memory_root, client="cursor"):
+def handle(event, payload, memory_root, client="cursor", *, track_only=False):
     if activation_policy.skill_only():
         return {}
     client_key, client_name, protocol = _resolve_client(client, event)
@@ -371,6 +376,9 @@ def handle(event, payload, memory_root, client="cursor"):
         state["prompt_t"] = time.time()
         state["tool_calls"] = 0
         state["tools_since_write"] = 0
+        if track_only:
+            save_state(state_key, state)
+            return {}
         already_suggested = state.get("suggested_skills") or []
         skill_hint, matched_slugs = skills_hub.prompt_skill_hint(
             memory_root,
@@ -423,6 +431,7 @@ def handle(event, payload, memory_root, client="cursor"):
         should_checkpoint = (
             protocol in {"nested", "gemini"}
             and NUDGE_ENABLED
+            and not track_only
             and CHECKPOINT_TOOL_INTERVAL > 0
             and state["tools_since_write"] >= CHECKPOINT_TOOL_INTERVAL
             and now - float(state.get("checkpoint_t") or 0) >= CHECKPOINT_COOLDOWN_SECONDS
@@ -516,7 +525,7 @@ def handle(event, payload, memory_root, client="cursor"):
         if protocol == "gemini":
             return {"decision": "deny", "reason": NUDGE_MESSAGE.replace("unified_memory", "unified-memory")}
         if protocol == "nested":
-            return {"decision": "block", "reason": NUDGE_MESSAGE}
+            return {"decision": "block", "reason": CODEX_NUDGE_MESSAGE if client_key == "codex" else NUDGE_MESSAGE}
         return {"followup_message": NUDGE_MESSAGE}
 
     return {}
@@ -527,6 +536,7 @@ def main(argv=None):
     parser.add_argument("event")
     parser.add_argument("--memory-root", help="Memory root (defaults to UNIFIED_MEMORY_ROOT or ~/UnifiedMemory).")
     parser.add_argument("--client", default="")
+    parser.add_argument("--track-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         raw = sys.stdin.read()
@@ -535,6 +545,7 @@ def main(argv=None):
             args.event,
             payload if isinstance(payload, dict) else {},
             data_root(args.memory_root),
+            track_only=args.track_only,
             client=args.client or (
                 "gemini" if args.event in {"BeforeAgent", "AfterTool", "AfterAgent"} else
                 "cursor" if args.event in {"sessionStart", "beforeSubmitPrompt", "stop"} else "codex"

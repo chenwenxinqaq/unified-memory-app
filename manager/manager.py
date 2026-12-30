@@ -202,6 +202,58 @@ def selected_agent_targets(fields, home):
     return targets
 
 
+def connect_with_defaults(fields, home):
+    """Only eligible checked clients receive a snapshot. Never accept client-supplied components."""
+    import memoryctl
+    import client_components as profiles
+
+    defaults = memoryctl.client_defaults(home)
+    if fields.get("defaults_revision") != defaults["revision"]:
+        raise InvalidEntry("全局配置已变化，请刷新后重新接入。")
+    choices = {}
+    for aid, spec in selected_agent_targets(fields, home):
+        items = profiles.project(defaults["selection"], profiles.capabilities(aid, spec))
+        if not items:
+            raise InvalidEntry(f"{spec['name']} 不支持当前全局配置，请单独选择接入项。")
+        choices[aid] = {"selection": items, "revision": fields.get("revision_" + aid)}
+    return configure_clients({"choices": json.dumps(choices)}, home)
+
+
+def configure_clients(fields, home):
+    import memoryctl
+
+    requests = json.loads(fields.get("choices", "{}"))
+    specs = memoryctl.agent_specs(home=home)
+    if not isinstance(requests, dict) or not requests or not requests.keys() <= specs.keys():
+        raise InvalidEntry("请选择要配置的客户端。")
+    for aid, request in requests.items():
+        spec = specs[aid]
+        if not isinstance(request, dict) or not isinstance(request.get("selection"), list) or not request.get("revision"):
+            raise InvalidEntry("请刷新后重新选择接入项。")
+        memoryctl.check_revision(aid, spec, request["revision"])
+        if request["selection"]:
+            memoryctl.client_plan(aid, spec, request["selection"])
+        elif not memoryctl.inspect_agent(aid, spec)["enrolled"]:
+            raise InvalidEntry("不能断开尚未接入的客户端。")
+    applied, failures = [], []
+    for aid, request in requests.items():
+        spec = specs[aid]
+        try:
+            if request["selection"]:
+                result = memoryctl.connect_agent(aid, spec, components=request["selection"], revision=request["revision"])
+                if result["state"] != "managed":
+                    raise RuntimeError("已保存，配置仍待检查。" + "；".join(result.get("issues", [])))
+            else:
+                memoryctl.disconnect_agent(aid, spec, revision=request["revision"])
+            applied.append(spec["name"])
+        except (ValueError, RuntimeError, OSError) as exc:
+            failures.append(f"{spec['name']} · {exc}")
+    if failures:
+        done = ("已完成 " + "、".join(applied) + "。") if applied else ""
+        raise RuntimeError(done + "；".join(failures))
+    return "connected" if any(r["selection"] for r in requests.values()) else "disconnected"
+
+
 def approve_import(library, client, import_id, revision, draft, merge_target=""):
     """File one reviewed candidate into the library, record its receipt, return the topic path."""
     if library.role == "shared":
@@ -615,6 +667,7 @@ class Handler(BaseHTTPRequestHandler):
             "workbuddy_connected": "WorkBuddy 配置已保存。如果当前会话还看不到记忆工具，请重新打开 WorkBuddy 会话。",
             "gemini_connected": "Gemini CLI 配置已保存。请重新打开 Gemini CLI，用 gemini mcp list 核对 unified-memory。已有信任、MCP 启用状态、Skills 与 Hooks 禁用设置均保留；需要使用时请按自己的选择启用。",
             "deepseek_connected": "DeepSeek Harness 配置已保存。重启 Harness 后，在新会话中试用 Unified Memory。",
+            "defaults_saved": "全局配置已保存。已接入的客户端保持原有配置。",
             "activation_saved": "记忆启用方式已保存并同步到已接入客户端。请重启客户端或打开新会话，使规则与 MCP 提示生效。",
             "disconnected": "客户端接入已干净移除，原备份已还原。",
             "doctored": "自检完成，所有可自动修复项已同步对齐。",
@@ -1520,7 +1573,15 @@ class Handler(BaseHTTPRequestHandler):
                     if target in {"", "all", "detected", "selected"}:
                         raise InvalidEntry("请刷新页面并明确选择要修改的客户端。")
                     targets = memoryctl.resolve_targets(target, home=agent_home)
-                if op == "activation":
+                if op == "save-defaults":
+                    memoryctl.save_client_defaults(json.loads(fields.get("selection", "null")),
+                                                   fields.get("defaults_revision"), agent_home)
+                    notice = "defaults_saved"
+                elif op == "apply-defaults":
+                    notice = connect_with_defaults(fields, agent_home)
+                elif op == "configure":
+                    notice = configure_clients(fields, agent_home)
+                elif op == "activation":
                     result = memoryctl.set_activation_mode(fields.get("activation_mode", ""), home=agent_home)
                     if result["errors"]:
                         raise RuntimeError("启用方式已保存，部分客户端配置待检查。" + "、".join(item["id"] + " " + item["error"] for item in result["errors"]))

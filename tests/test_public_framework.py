@@ -181,7 +181,7 @@ class PublicFrameworkTests(unittest.TestCase):
         original = ('model = "x"\n\n[mcp_servers."unified_memory"] # hand written\n'
                     'command = "/bin/old"\nargs = []\n\n[other]\nk = 1\n')
         config.write_text(original, encoding="utf-8")
-        self.cli("connect", "codex")
+        self.cli("connect", "codex", "--replace-existing")
         connected = config.read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"^\[mcp_servers\.", connected, re.M)), 1, connected)
         self.assertNotIn("/bin/old", connected)
@@ -264,7 +264,11 @@ class PublicFrameworkTests(unittest.TestCase):
                 shared_config = self.home / "shared-config.json"
                 shared_config.write_text(json.dumps(original))
                 config.symlink_to(shared_config)
-                click("connect")
+                with self.assertRaises(HTTPError) as conflict:
+                    click("connect")
+                self.assertEqual(conflict.exception.code, 409)
+                self.assertEqual(json.loads(config.read_text()), original)
+                self.cli("connect", "workbuddy", "--replace-existing")
                 click("connect")
                 updated = json.loads(config.read_text())
                 self.assertEqual(updated["mcpServers"]["other"], original["mcpServers"]["other"])
@@ -336,8 +340,13 @@ class PublicFrameworkTests(unittest.TestCase):
                 self.assertFalse((self.home / ".claude.json").exists())
                 self.assertFalse((self.home / ".gemini/config/plugins/unified-memory").exists())
                 self.assertIn("unified_memory", (self.home / ".workbuddy/mcp.json").read_text(encoding="utf-8"))
-                self.assertIn("hooks", json.loads((self.home / ".cursor/hooks.json").read_text(encoding="utf-8")))
-                self.assertIn("hooks", json.loads((self.home / ".codex/hooks.json").read_text(encoding="utf-8")))
+                cursor = json.loads((self.home / ".cursor/hooks.json").read_text(encoding="utf-8"))["hooks"]
+                codex = json.loads((self.home / ".codex/hooks.json").read_text(encoding="utf-8"))["hooks"]
+                self.assertEqual(set(cursor), {"sessionStart", "beforeSubmitPrompt", "stop"})
+                self.assertIn("--track-only", cursor["beforeSubmitPrompt"][0]["command"])
+                self.assertEqual(set(codex), {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"})
+                for event in ("UserPromptSubmit", "PostToolUse"):
+                    self.assertIn("--track-only", codex[event][0]["hooks"][0]["command"])
                 # A different tab configured Cursor since the form was loaded.
                 # Validate the entire selection before touching Claude.
                 with self.assertRaises(HTTPError) as stale:
@@ -732,7 +741,7 @@ class PublicFrameworkTests(unittest.TestCase):
         hooks_file = self.home / ".cursor/hooks.json"
         mine = {"command": "./hooks/mine.sh"}
         hooks_file.write_text(json.dumps({"version": 1, "hooks": {"stop": [mine]}}), encoding="utf-8")
-        self.cli("connect", "cursor")
+        self.cli("connect", "cursor", "--preset", "full")
         data = json.loads(hooks_file.read_text())
         self.assertEqual(set(data["hooks"]), {"stop", "sessionStart", "beforeSubmitPrompt"})
         self.assertEqual(data["hooks"]["stop"][0], mine)
@@ -753,7 +762,7 @@ class PublicFrameworkTests(unittest.TestCase):
 
         # When we created the file ourselves, disconnect removes it entirely.
         hooks_file.unlink()
-        self.cli("connect", "cursor")
+        self.cli("connect", "cursor", "--preset", "full")
         self.assertTrue(hooks_file.is_file())
         self.cli("disconnect", "cursor")
         self.assertFalse(hooks_file.exists())
@@ -770,8 +779,8 @@ class PublicFrameworkTests(unittest.TestCase):
         )
         codex_hooks.write_text(json.dumps({"hooks": {"SessionStart": [foreign_hook]}}), encoding="utf-8")
 
-        self.cli("connect", "claude")
-        self.cli("connect", "codex")
+        self.cli("connect", "claude", "--preset", "full")
+        self.cli("connect", "codex", "--preset", "full")
 
         claude_data = json.loads(claude_settings.read_text(encoding="utf-8"))
         self.assertEqual(claude_data["theme"], "dark")
@@ -903,7 +912,7 @@ class PublicFrameworkTests(unittest.TestCase):
 
         # If we created ~/.codex/hooks.json from scratch, disconnect removes it cleanly.
         codex_hooks.unlink()
-        self.cli("connect", "codex")
+        self.cli("connect", "codex", "--preset", "full")
         self.assertTrue(codex_hooks.is_file())
         self.cli("disconnect", "codex")
         self.assertFalse(codex_hooks.exists())
@@ -1179,7 +1188,7 @@ class PublicFrameworkTests(unittest.TestCase):
                                        description="打包约定", body="从标签构建", scope="global", library="team"))
         self.tool("memory_upsert", dict(layer="L1", name="tailscale-connect", title="Tailscale 连接方法",
                                        description="内网互联", body="先核对接入配置。"))
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         hooks_path = plugin / "hooks.json"
         hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
@@ -1219,6 +1228,18 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertEqual([(e["client"], e["hits"]) for e in searches],
                          [("Antigravity", 1), ("Antigravity", 1), ("Antigravity", 0), ("Antigravity", 1)])
 
+        # Quiet recall keeps the same model-visible references, with no review hook.
+        self.cli("connect", "antigravity", "--components", "mcp,start")
+        quiet_hooks = json.loads(hooks_path.read_text())
+        command = shlex.split(quiet_hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
+        result = subprocess.check_output(command, cwd=plugin, text=True, env=self.environment(),
+            input=json.dumps(dict(hookEventName="PreInvocation", invocationNum=0, lastUserInput=prompt,
+                                  conversationId="desktop", artifactDirectoryPath=str(self.home / ".gemini/antigravity/brain/desktop"))))
+        quiet = json.loads(result)["injectSteps"][0]["systemMessage"]
+        self.assertEqual(quiet["systemMessage"], message)
+        self.assertTrue(quiet["renderInfo"]["hidden"])
+        self.cli("connect", "antigravity", "--preset", "full")
+
         hooks["unified-memory-recall"]["enabled"] = False
         hooks["unified-memory-review"]["enabled"] = False
         hooks["my-hook"] = {"enabled": False, "Stop": []}
@@ -1231,7 +1252,7 @@ class PublicFrameworkTests(unittest.TestCase):
         title = "Frostlane from env-A"
         self.tool("memory_upsert", dict(layer="L1", name="frostlane-a", title=title,
                                        description="Frostlane", body="local only", scope="local"))
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         config = self.home / ".gemini/config"
         plugin = config / "plugins/unified-memory"
         hooks = json.loads((plugin / "hooks.json").read_text())
@@ -1292,7 +1313,7 @@ class PublicFrameworkTests(unittest.TestCase):
         history = self.tool("memory_search", {"query": "Frostlane", "limit": 3, "include_expired": True})
         self.assertEqual(len(history), 3)
         self.assertTrue(all(hit.get("expired") for hit in history))
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
         command = shlex.split(hooks["unified-memory-recall"]["PreInvocation"][0]["command"])
@@ -1312,7 +1333,7 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertNotIn("Frostlane", str(turn))
 
     def test_antigravity_stop_invites_one_memory_review_per_eligible_turn(self):
-        self.cli("connect", "antigravity")
+        self.cli("connect", "antigravity", "--preset", "full")
         plugin = self.home / ".gemini/config/plugins/unified-memory"
         hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
         command = shlex.split(hooks["unified-memory-review"]["Stop"][0]["command"])
