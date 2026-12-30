@@ -1,5 +1,6 @@
 """Tests for local logs and optional AGY quota tracking (Codex, Antigravity, Claude Code)."""
 
+from functools import partial
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 import json
@@ -545,6 +546,10 @@ class AgentQuotaLocalTests(unittest.TestCase):
         server.libraries = {"primary": lib}
         server.token = "test-csrf-token"
         server.agent_home = self.home
+        # Keep the fixture inside its seven-day window regardless of the run date.
+        server.quota_service = agent_quota.QuotaService(home=self.home)
+        service = server.quota_service
+        service.status_payload = partial(service.status_payload, now_dt=self.now)
         server.environment_id = None
         server.sync_jobs = {}
         server.sync_jobs_lock = threading.RLock()
