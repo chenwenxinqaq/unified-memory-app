@@ -279,6 +279,9 @@ class VaultTests(unittest.TestCase):
         with patch('vault.Vault', return_value=self.v), patch.object(server.audit_log, 'record'), patch('vault._crypto', side_effect=AssertionError('Memory discovery must not decrypt')):
             inventory = json.loads(server.handle_tool_call(Store(), 'memory_libraries', {})['content'][0]['text'])
             self.assertEqual(inventory[0]['vault']['lookup_tool'], 'vault_lookup')
+            self.assertEqual(set(inventory[0]['vault']), {'enabled', 'state', 'lookup_tool'})
+            detailed = vault.augment_memory_result('memory_libraries', {'compact': False}, [{'id': 'personal'}])
+            self.assertIn('plaintext_fallback', detailed[0]['vault'])
             hits = json.loads(server.handle_tool_call(Store(), 'memory_search', {'query': 'QQ 邮箱', 'compact': True})['content'][0]['text'])
             self.assertEqual(hits[0]['ref'], 'vault://qq-mail')
             reference = json.loads(server.handle_tool_call(Store(), 'memory_read', {'path': 'vault://qq-mail'})['content'][0]['text'])

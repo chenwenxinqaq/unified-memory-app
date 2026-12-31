@@ -662,7 +662,9 @@ def augment_memory_result(name, args, data):
     if name == 'memory_libraries' and isinstance(data, list):
         for item in data:
             if isinstance(item, dict) and (item.get('id') == 'personal' or item.get('role') == 'personal'):
-                item['vault'] = v.discovery()
+                info = v.discovery()
+                item['vault'] = ({key: info[key] for key in ('enabled', 'state', 'lookup_tool') if key in info}
+                                 if args.get('compact') is not False else info)
         return data
     if args.get('library', '') not in ('', 'personal', 'primary', '*', 'all'):
         return data
