@@ -53,6 +53,7 @@ import secret_guard  # noqa: E402
 import session_api  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
+import vault_view  # noqa: E402
 import upkeep  # noqa: E402
 from async_sync import AsyncSyncScheduler, record_external_result  # noqa: E402
 from markdown_render import (  # noqa: E402
@@ -489,7 +490,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; "
+            "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; "
             "form-action 'self'; frame-ancestors 'none'",
         )
         if location:
@@ -563,6 +564,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN, "地址无效。", "text/plain; charset=utf-8")
             return
         url = urlsplit(self.path)
+        if url.path == '/vault':
+            self.respond(HTTPStatus.FOUND, '', location='/?library=primary&view=vault')
+            return
         if url.path == "/cli_update/status" and not DESKTOP:
             self.respond_json(HTTPStatus.OK, {"version": self.server.running_version})
             return
@@ -627,7 +631,8 @@ class Handler(BaseHTTPRequestHandler):
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
                 or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
-                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "sessions"}
+                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "sessions", "vault"}
+                or (view == 'vault' and (key != 'primary' or self.libraries[key].role != 'personal' or tab != 'memory' or topic_path or 'entry' in params))
                 or (view == "sessions" and (key != "primary" or self.libraries[key].role != "personal"
                                             or tab != "memory" or topic_path or "entry" in params or raw_mode))
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or import_client not in memory_import.CLIENTS))
@@ -724,6 +729,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请从本机工作台发起会话查证。"})
             return
         allowed_routes = {
+            "/vault",
             *session_api.ROUTES,
             "/save",
             "/save_index",
@@ -826,6 +832,18 @@ class Handler(BaseHTTPRequestHandler):
             self.respond_json(status, result)
             return
         self._draft_memory_scope = fields.get("memory_scope", "")
+        if self.path == '/vault':
+            key = fields.get('library', 'primary')
+            if key != 'primary' or getattr(self.libraries.get(key), 'role', '') != 'personal':
+                self.respond(HTTPStatus.FORBIDDEN, '密钥箱仅在个人统一记忆中使用。', 'text/plain; charset=utf-8')
+                return
+            target = 'sync_hub' if fields.get('op') in ('configure', 'disable') else 'vault'
+            try:
+                result = vault_view.action(fields)
+                self.page(key=key, view=target, vault_result=result, notice='密钥箱操作完成，密码未缓存。')
+            except (ValueError, OSError, subprocess.SubprocessError):
+                self.page(HTTPStatus.BAD_REQUEST, key=key, view=target, error='密钥箱操作未完成。请检查密码、条目 ID、JSON 内容及同步状态；远端若有更新，先保留本地修改再处理冲突。')
+            return
         if self.path == "/memory_import":
             self.handle_memory_import(fields)
             return

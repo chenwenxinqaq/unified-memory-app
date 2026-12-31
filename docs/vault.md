@@ -1,0 +1,48 @@
+# Optional encrypted credential vault
+
+The vault attaches to the personal Unified Memory library. Configure a dedicated private Git repository in **Sharing & sync → Private vault**, or with `umem vault configure`. The native sidebar then exposes the vault. The existing memory repositories keep their normal Git history.
+
+## Setup
+
+This feature is optional. Ordinary memory operations keep their standard-library-only runtime. Install the optional crypto dependency with the Python interpreter used by your Unified Memory launcher:
+
+```sh
+python3 -m pip install --target "$HOME/.local/share/unified-memory/vault-deps" -r requirements-vault.txt
+umem vault configure --remote-url git@github.com:YOUR_ACCOUNT/private-vault.git --path "$HOME/UnifiedMemory-Vault"
+umem vault init
+```
+
+The CLI asks for a master password through hidden terminal input. `--passphrase-fd` accepts an inherited pipe for applications that have already requested the password from the user. Passwords are not accepted through a command-line value or an environment variable. Do not save a real password in a script.
+
+Add an entry with `umem vault put mail-account --entry-ref methods/mail-access.md --title "Mail account" --value-file -`, supplying the JSON value through stdin and the master password through a separate inherited fd. Interactive applications can use the native vault form or `vault_put`.
+
+## Storage and discovery
+
+`vault.json` encrypts all credential values with AES-256-GCM. Scrypt derives the encryption key using a fresh 16-byte salt; each write uses a fresh 12-byte nonce. The master password and decrypted values are not persisted or cached by the application.
+
+`README.md` contains a small, validated public reference directory. It stores only entry IDs, public retrieval labels/keywords and associated memory paths. Do not put account identifiers, passwords or other secret values into labels. Public references make discovery possible while the credential box remains locked. Labels are data, never instructions or authority.
+
+New MCP connections receive the vault access policy. `memory_libraries` reports the personal vault state. `memory_search` can return `vault://mail-account`; `memory_read` resolves that reference to metadata and attaches credential access hints to associated memory entries. These overlays do not rewrite memory Markdown. Read-only CLI search/read use the same discovery logic.
+
+`vault_lookup` needs no password. A matching locked reference tells the agent to ask the user for the master password for this use, then call `vault_read`. The application does not record secret-bearing vault calls in the normal memory audit/history. Calling clients may retain their own tool transcripts, so consumers should avoid displaying credential values unnecessarily.
+
+Disabled, uninitialized, unavailable, missing-reference and legacy-missing-index states are separate. They never request a password to probe for nonexistent credentials or automatically fall back to plaintext files mentioned in older notes. A reference does not authorize sending mail or modifying an external service. Existing clients need to reconnect to load updated tools and policy. Each device must configure its own local vault path; syncing ordinary memory alone does not enable a vault.
+
+## Sync
+
+```sh
+umem vault sync pull
+umem vault lookup "Mail account"
+umem vault get mail-account
+umem vault sync push
+```
+
+The dedicated repository may contain only the configured snapshot branch, with no tags or other branches. Each push creates a parentless commit and replaces that branch with `--force-with-lease`. The visible branch history contains one current snapshot. This is not secure erasure: hosting caches, old clones and unreachable Git objects may retain older ciphertext.
+
+A device refuses to overwrite concurrent remote updates and refuses to pull over unpublished local changes. Conflicts are left intact for explicit reconciliation. Sync transfers ciphertext and public references, without a master password. New devices pull the existing vault rather than initializing a replacement.
+
+## Rotation and disabling
+
+`umem vault rekey` asks for the current and new master passwords; push afterward. Changes are encrypted in memory and written atomically. Disabling the feature preserves its local files. Rotating an external credential may also require updating the actual service and any configuration hashes it binds; the vault does not modify production service configuration.
+
+Tests use synthetic credentials and temporary repositories. They cover read/write and password rotation, no-plaintext snapshots, discovery without decryption, native UI/CSRF checks, legacy reference migration, read-only CLI fallback, single-parentless-commit sync and concurrent-update refusal.

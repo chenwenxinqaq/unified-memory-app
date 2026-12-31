@@ -1,0 +1,2 @@
+# Optional dependency. The rest of Unified Memory remains standard-library only.
+cryptography>=44,<52

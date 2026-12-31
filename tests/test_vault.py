@@ -1,0 +1,341 @@
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from http.server import ThreadingHTTPServer
+import threading
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'mcp'), str(ROOT / 'manager')]
+import vault
+
+PASSWORD = 'synthetic-test-password'
+SECRET = 'synthetic-mail-secret-not-real'
+
+
+class VaultTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name).resolve()
+        self.remote = self.root / 'remote.git'
+        subprocess.run(['git', 'init', '--bare', str(self.remote)], check=True, capture_output=True)
+        subprocess.run(['git', '--git-dir=' + str(self.remote), 'symbolic-ref', 'HEAD', 'refs/heads/main'], check=True, capture_output=True)
+        self.v = self.client('first')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def client(self, name):
+        v = vault.Vault(self.root / (name + '-config.json'))
+        v.configure(str(self.remote), str(self.root / name))
+        return v
+
+    def initialized(self):
+        self.v.initialize(PASSWORD)
+        self.v.put(PASSWORD, 'qq-mail', {'password': SECRET}, 'methods/mail.md')
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '--git-dir=' + str(self.remote), *args], text=True).strip()
+
+    def test_disabled_without_configuration(self):
+        v = vault.Vault(self.root / 'missing.json')
+        self.assertFalse(v.status()['enabled'])
+        with self.assertRaises(vault.VaultError):
+            v.read(PASSWORD, 'x')
+
+    def test_encrypt_whole_document_and_reference(self):
+        self.initialized()
+        disk = (self.v.root() / 'vault.json').read_text()
+        self.assertNotIn(PASSWORD, disk)
+        self.assertNotIn(SECRET, disk)
+        self.assertNotIn('qq-mail', disk)
+        self.assertNotIn('methods/mail.md', disk)
+        self.assertEqual(self.v.read(PASSWORD, 'qq-mail')['value']['password'], SECRET)
+        self.assertEqual(self.v.list_entries(PASSWORD)[0]['entry_ref'], 'methods/mail.md')
+        self.assertNotIn('value', self.v.list_entries(PASSWORD)[0])
+
+    def test_wrong_password_leaves_file_untouched(self):
+        self.initialized()
+        before = (self.v.root() / 'vault.json').read_bytes()
+        with self.assertRaises(vault.VaultError):
+            self.v.put('wrong', 'qq-mail', 'changed')
+        self.assertEqual(before, (self.v.root() / 'vault.json').read_bytes())
+
+    def test_master_password_rotation(self):
+        self.initialized()
+        self.v.rekey(PASSWORD, 'new-synthetic-password')
+        with self.assertRaises(vault.VaultError):
+            self.v.read(PASSWORD, 'qq-mail')
+        self.assertEqual(self.v.read('new-synthetic-password', 'qq-mail')['value']['password'], SECRET)
+
+    def test_delete_is_encrypted_and_persistent(self):
+        self.initialized()
+        self.v.delete(PASSWORD, 'qq-mail')
+        self.assertEqual(self.v.list_entries(PASSWORD), [])
+
+    def test_snapshots_have_one_root_and_only_encrypted_files(self):
+        self.initialized()
+        first = self.v.push()['commit']
+        second = self.client('second')
+        self.assertEqual(second.read(PASSWORD, 'qq-mail')['value']['password'], SECRET)
+        self.v.put(PASSWORD, 'qq-mail', {'password': 'updated-synthetic-secret'})
+        second_oid = self.v.push()['commit']
+        self.assertNotEqual(first, second_oid)
+        self.assertEqual(self.git('rev-list', '--count', 'main'), '1')
+        self.assertNotIn('\nparent ', '\n' + self.git('cat-file', '-p', 'main').split('\n\n')[0])
+        self.assertEqual(set(self.git('ls-tree', '--name-only', 'main').splitlines()), {'vault.json', 'README.md'})
+        self.assertNotIn(SECRET, self.git('show', 'main:vault.json'))
+        self.assertNotIn(PASSWORD, self.git('show', 'main:vault.json'))
+        second.pull()
+        self.assertEqual(second.read(PASSWORD, 'qq-mail')['value']['password'], 'updated-synthetic-secret')
+        self.assertEqual(subprocess.check_output(['git', '-C', str(second.root()), 'rev-list', '--all', '--count'], text=True).strip(), '1')
+
+    def test_concurrent_update_is_not_overwritten(self):
+        self.initialized()
+        self.v.push()
+        second = self.client('second')
+        self.v.put(PASSWORD, 'new', 'first-device')
+        self.v.push()
+        second.put(PASSWORD, 'new', 'second-device')
+        with self.assertRaises(vault.VaultError):
+            second.push()
+        with self.assertRaises(vault.VaultError):
+            second.pull()
+        self.assertEqual(second.read(PASSWORD, 'new')['value'], 'second-device')
+
+    def test_repeated_push_without_changes_is_noop(self):
+        self.initialized()
+        self.v.push()
+        self.assertFalse(self.v.push()['pushed'])
+
+    def test_plaintext_disguised_as_envelope_is_not_pushed(self):
+        self.initialized()
+        p = self.v.root() / 'vault.json'
+        data = json.loads(p.read_text())
+        data['plaintext'] = SECRET
+        p.write_text(json.dumps(data))
+        with self.assertRaises(vault.VaultError):
+            self.v.push()
+        self.assertEqual(self.v._remote_oid(), '')
+
+    def test_refuses_to_use_existing_nonempty_directory(self):
+        p = self.root / 'ordinary-project'
+        p.mkdir()
+        (p / 'important.txt').write_text('keep')
+        v = vault.Vault(self.root / 'bad-config.json')
+        with self.assertRaises(vault.VaultError):
+            v.configure(str(self.remote), str(p))
+        self.assertEqual((p / 'important.txt').read_text(), 'keep')
+
+    def test_symlink_vault_is_not_overwritten(self):
+        self.initialized()
+        p = self.v.root() / 'vault.json'
+        protected = self.root / 'protected'
+        p.rename(protected)
+        p.symlink_to(protected)
+        with self.assertRaises(vault.VaultError):
+            self.v.put(PASSWORD, 'x', 'y')
+
+    def test_mcp_values_do_not_enter_audit(self):
+        server = importlib.import_module('server')
+        self.initialized()
+        with patch('vault.Vault', return_value=self.v), patch.object(server.audit_log, 'record') as record:
+            result = server.handle_tool_call(None, 'vault_read', {'master_password': PASSWORD, 'id': 'qq-mail'})
+            self.assertIn(SECRET, result['content'][0]['text'])
+            record.assert_not_called()
+        with patch('vault.Vault', return_value=self.v), self.assertRaises(vault.VaultError):
+            vault.mcp_call('vault_read', {'id': 'qq-mail'})
+
+    def test_ui_does_not_echo_master_password_and_escapes_secret(self):
+        import vault_view
+        self.initialized()
+        with patch('vault.Vault', return_value=self.v):
+            html = vault_view.render('csrf-test', result={'secret': '<script>test</script>'})
+        self.assertNotIn(PASSWORD, html)
+        self.assertNotIn('<script>test</script>', html)
+        self.assertIn('&lt;script&gt;', html)
+        self.assertIn('type="password"', html)
+
+    def test_cli_status_and_help_do_not_load_crypto(self):
+        env = dict(os.environ, UNIFIED_MEMORY_CONFIG_DIR=str(self.root / 'unused-config'))
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), 'vault', 'status'], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)['enabled'])
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), 'vault', 'get', 'x'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(PASSWORD, result.stderr)
+
+    def test_http_vault_requires_csrf_and_same_origin(self):
+        import manager
+        self.initialized()
+        memory = self.root / 'test-memory'
+        memory.mkdir()
+        (memory / 'MEMORY.md').write_text('# Test memory\n\n## L1 methods\n', encoding='utf-8')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), manager.Handler)
+        server.token = 'test-csrf'
+        server.libraries = {'primary': manager.Library(memory, 'Test memory')}
+        server.agent_home = self.root / 'test-agent-home'
+        server.reload_mounts = lambda force=False: None
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = 'http://127.0.0.1:' + str(server.server_port)
+        try:
+            with patch('vault.Vault', return_value=self.v):
+                with urlopen(base + '/vault') as response:
+                    html = response.read().decode()
+                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
+                    self.assertNotIn(SECRET, html)
+                    self.assertIn('Unified Memory', html)
+                    self.assertIn('view=sync_hub', html)
+                    self.assertNotIn('/vault.css', html)
+                    self.assertIn('view=vault', response.url)
+                    if (ROOT / 'manager/ui/workbench.py').exists():
+                        self.assertIn('id="wb-rail"', html)
+                        self.assertIn('data-screen="vault"', html)
+                with urlopen(base + '/?library=primary&view=sync_hub') as response:
+                    html = response.read().decode()
+                    self.assertIn('id="vault-settings"', html)
+                    self.assertIn('管理密钥箱', html)
+                for fields, headers in [({'op': 'use'}, {}), ({'csrf': server.token, 'op': 'disable'}, {'Origin': 'https://example.com'})]:
+                    request = Request(base + '/vault', data=urlencode(fields).encode(), headers=headers)
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(request)
+                    self.assertEqual(caught.exception.code, 403)
+                fields = {'csrf': server.token, 'library': 'primary', 'op': 'use', 'action': 'list', 'master_password': PASSWORD}
+                with urlopen(Request(base + '/vault', data=urlencode(fields).encode())) as response:
+                    html = response.read().decode()
+                    self.assertIn('qq-mail', html)
+                    self.assertNotIn(PASSWORD, html)
+                    self.assertNotIn(SECRET, html)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    def test_vault_is_a_fragment_and_disabled_config_is_in_sync_settings(self):
+        import vault_view
+        self.initialized()
+        with patch('vault.Vault', return_value=self.v):
+            panel = vault_view.render_panel('csrf-test')
+            self.assertNotIn('<html', panel)
+            self.assertNotIn('<head', panel)
+            self.assertNotIn('<style', panel)
+            self.assertIn('hub-section', panel)
+            self.v.disable()
+            self.assertFalse(vault_view.enabled())
+            self.assertIn('配置', vault_view.render_panel('csrf-test'))
+            setup = vault_view.render_settings('csrf-test')
+            self.assertIn('连接仓库并启用密钥箱', setup)
+            self.assertNotIn('master_password', setup)
+
+    def test_discovery_states_do_not_require_password_or_crypto(self):
+        with patch('vault._crypto', side_effect=AssertionError('Discovery must not decrypt')):
+            self.assertEqual(self.v.lookup(entry_id='qq-mail')['state'], 'uninitialized')
+            self.assertFalse(self.v.lookup(entry_id='qq-mail')['ask_for_master_password'])
+            with patch('vault.Vault', return_value=self.v):
+                self.assertEqual(vault.mcp_call('vault_read', {'id': 'qq-mail'})['state'], 'uninitialized')
+            self.v.disable()
+            self.assertEqual(self.v.lookup(entry_id='qq-mail')['state'], 'disabled')
+            self.assertFalse(self.v.lookup(entry_id='qq-mail')['ask_for_master_password'])
+            with patch('vault.Vault', return_value=self.v):
+                self.assertEqual(vault.mcp_call('vault_read', {'id': 'qq-mail'})['state'], 'disabled')
+
+    def test_locked_reference_and_missing_entry_are_distinct(self):
+        self.v.initialize(PASSWORD)
+        self.v.put(PASSWORD, 'qq-mail', {'password': SECRET}, 'methods/mail.md', title='QQ 邮箱凭据', aliases=['QQ邮箱'])
+        with patch('vault._crypto', side_effect=AssertionError('Lookup must not decrypt')):
+            found = self.v.lookup('QQ 邮箱')
+            self.assertEqual(found['state'], 'locked')
+            self.assertTrue(found['ask_for_master_password'])
+            self.assertEqual(found['matches'][0]['ref'], 'vault://qq-mail')
+            missing = self.v.lookup(entry_id='not-there')
+            self.assertEqual(missing['state'], 'entry_missing')
+            self.assertFalse(missing['ask_for_master_password'])
+            self.assertFalse(missing['plaintext_fallback'])
+            with patch('vault.Vault', return_value=self.v):
+                self.assertEqual(vault.mcp_call('vault_read', {'id': 'not-there'})['state'], 'entry_missing')
+        self.assertNotIn(SECRET, (self.v.root() / 'README.md').read_text())
+        self.assertNotIn(PASSWORD, (self.v.root() / 'README.md').read_text())
+
+    def test_memory_discovery_and_link_overlay(self):
+        server = importlib.import_module('server')
+        self.v.initialize(PASSWORD)
+        self.v.put(PASSWORD, 'qq-mail', {'password': SECRET}, 'methods/mail.md', title='QQ 邮箱凭据')
+        class Store:
+            def list_libraries(self):
+                return [{'id': 'personal', 'role': 'personal'}]
+            def search(self, **kwargs):
+                return []
+            def read_entry(self, path, **kwargs):
+                return {'path': path, 'ref': path, 'content': 'Legacy note mentions a local credentials file.'}
+        with patch('vault.Vault', return_value=self.v), patch.object(server.audit_log, 'record'), patch('vault._crypto', side_effect=AssertionError('Memory discovery must not decrypt')):
+            inventory = json.loads(server.handle_tool_call(Store(), 'memory_libraries', {})['content'][0]['text'])
+            self.assertEqual(inventory[0]['vault']['lookup_tool'], 'vault_lookup')
+            hits = json.loads(server.handle_tool_call(Store(), 'memory_search', {'query': 'QQ 邮箱', 'compact': True})['content'][0]['text'])
+            self.assertEqual(hits[0]['ref'], 'vault://qq-mail')
+            reference = json.loads(server.handle_tool_call(Store(), 'memory_read', {'path': 'vault://qq-mail'})['content'][0]['text'])
+            self.assertTrue(reference['credential_access']['ask_for_master_password'])
+            legacy = json.loads(server.handle_tool_call(Store(), 'memory_read', {'path': 'methods/mail.md'})['content'][0]['text'])
+            self.assertEqual(legacy['credential_access']['matches'][0]['credential_source'], 'vault')
+            private_hits = json.loads(server.handle_tool_call(Store(), 'memory_search', {'query': 'QQ 邮箱', 'library': 'team'})['content'][0]['text'])
+            self.assertEqual(private_hits, [])
+            with self.assertRaises(vault.VaultError):
+                server.handle_tool_call(Store(), 'memory_read', {'path': 'vault://qq-mail', 'library': 'team'})
+
+    def test_reference_only_migration_syncs_without_decrypting(self):
+        self.initialized()
+        (self.v.root() / 'README.md').write_text(vault.README)
+        self.v.push()
+        other = self.client('second')
+        self.assertEqual(other.discovery()['state'], 'reference_index_missing')
+        before = (self.v.root() / 'vault.json').read_bytes()
+        with patch('vault._crypto', side_effect=AssertionError('Reference registration must not decrypt')):
+            self.v.register_reference('qq-mail', 'methods/mail.md', 'QQ 邮箱凭据')
+            self.assertTrue(self.v.status()['dirty'])
+            self.v.push()
+            other.pull()
+            self.assertTrue(other.lookup('QQ 邮箱')['ask_for_master_password'])
+        self.assertEqual(before, (self.v.root() / 'vault.json').read_bytes())
+        self.assertEqual(before, (other.root() / 'vault.json').read_bytes())
+        self.assertEqual(self.git('rev-list', '--count', 'main'), '1')
+
+    def test_malformed_reference_directory_fails_closed(self):
+        self.initialized()
+        raw = (self.v.root() / 'README.md').read_text()
+        (self.v.root() / 'README.md').write_text(raw.replace('"title": "qq-mail"', '"title": "qq-mail", "password": "not-allowed"'))
+        info = self.v.lookup(entry_id='qq-mail')
+        self.assertEqual(info['state'], 'unavailable')
+        self.assertFalse(info['ask_for_master_password'])
+        with self.assertRaises(vault.VaultError):
+            self.v.push()
+
+    def test_readonly_cli_fallback_can_discover_vault_references(self):
+        self.v.initialize(PASSWORD)
+        self.v.put(PASSWORD, 'qq-mail', {'password': SECRET}, 'methods/mail.md', title='QQ 邮箱凭据')
+        config = self.root / 'cli-config';config.mkdir()
+        (config / 'vault.json').write_bytes(self.v.config_path.read_bytes())
+        memory = self.root / 'cli-memory';memory.mkdir()
+        (memory / 'MEMORY.md').write_text('# Synthetic memory\n\n## L1\n', encoding='utf-8')
+        env = dict(os.environ, UNIFIED_MEMORY_CONFIG_DIR=str(config), UNIFIED_MEMORY_ROOT=str(memory), UNIFIED_MEMORY_STATE_DIR=str(self.root / 'cli-state'))
+        for arguments in [('search', 'QQ 邮箱', '--compact'), ('read', 'vault://qq-mail')]:
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), *arguments], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout)
+            if isinstance(payload, list):
+                self.assertEqual(payload[0]['ref'], 'vault://qq-mail')
+            else:
+                self.assertTrue(payload['credential_access']['ask_for_master_password'])
+            self.assertNotIn(SECRET, result.stdout)
+            self.assertNotIn(PASSWORD, result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

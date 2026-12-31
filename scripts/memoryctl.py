@@ -51,6 +51,7 @@ import environment_scope
 from entry_metadata import INDEX_LAYER_RE, INDEX_LINK_RE
 import skills_hub
 import sync_git
+import vault
 
 SCOPE_CONTRACT_VERSION = 1
 
@@ -3918,6 +3919,7 @@ def main():
     parser = argparse.ArgumentParser(prog="umem", description=__doc__,
                                      epilog="Run 'umem web' to open the local memory library in your browser.")
     sub = parser.add_subparsers(dest="command", required=True)
+    vault.add_cli(sub)
 
     web = sub.add_parser("web", help="Open the local Web manager in your browser.",
                          description="Start the local Web manager. Press Ctrl+C to stop.")
@@ -4172,6 +4174,14 @@ def main():
         return
     args = parser.parse_args()
 
+    if args.command == 'vault':
+        try:
+            print(json.dumps(vault.cli(args), ensure_ascii=False, indent=2))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            print(json.dumps({'error': str(exc) if isinstance(exc, vault.VaultError) else 'Vault operation failed.'}), file=sys.stderr)
+            raise SystemExit(1)
+        return
+
     if args.command == "session":
         import session_access
         try:
@@ -4233,7 +4243,9 @@ def main():
                 options = dict(library=args.library or "", section=args.section, outline=args.outline,
                                full=args.full, start_line=args.start_line, end_line=args.end_line)
                 if len(args.paths) == 1:
-                    result = store.read_entry(args.paths[0], **options)
+                    result = vault.reference_read({'path': args.paths[0], 'library': args.library or ''})
+                    if result is None:
+                        result = store.read_entry(args.paths[0], **options)
                 else:
                     result = store.read_entries(args.paths, **options)
             else:
@@ -4268,6 +4280,9 @@ def main():
         finally:
             if store is not None:
                 store.shutdown()
+        if args.command in ('search', 'read'):
+            discovery_args = {**vars(args), 'library': args.library or ('*' if args.command == 'search' else '')}
+            result = vault.augment_memory_result('memory_' + args.command, discovery_args, result)
         output_text = json.dumps(entry_fields.public_result(result), ensure_ascii=False, indent=2)
         elapsed_ms = int((time.monotonic() - started) * 1000)
         _record_cli_audit(args.command, args, result, True, elapsed_ms, output_text=output_text)
@@ -4360,6 +4375,7 @@ def main():
                     "version": cli_updater.current_version(),
                     "python_command": resolve_python_cmd(),
                     "capabilities": {
+                        "encrypted_vault": 1,
                         "scope_version": SCOPE_CONTRACT_VERSION,
                         "web": True,
                         "marker_block_injection": True,

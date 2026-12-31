@@ -110,6 +110,7 @@ PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
 
 
 from ui import chrome
+import vault_view
 
 
 def configure_ui(*, desktop=False, template=None):
@@ -154,6 +155,7 @@ def render(
     import_draft=None,
     import_client="codex",
     quota_service=None,
+    vault_result=None,
 ):
     if entry is None:
         entry = _EMPTY_ENTRY
@@ -498,6 +500,9 @@ def render(
     elif view == "quotas":
         heading = "Agent 用量"
         reader = render_quotas_panel(key, token, service=quota_service, agent_home=agent_home)
+    elif view == 'vault':
+        heading = '密钥箱'
+        reader = vault_view.render_panel(token, key, result=vault_result)
     elif view == "clients":
         heading = "客户端接入"
         reader = render_agent_panel(token, key, agent_home=agent_home, library=library, flat=True)
@@ -516,7 +521,7 @@ def render(
     elif view == "sync_hub":
         heading = "共享记忆库与 Git 同步中心"
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">返回记忆库</a>'
-        reader = render_sync_hub_html(token, key, libraries, agent_home=agent_home)
+        reader = render_sync_hub_html(token, key, libraries, agent_home=agent_home) + vault_view.render_settings(token, key)
     elif view == "conflicts":
         heading = f"同步冲突对比与合并 · {library.label}"
         detail_toolbar = (
@@ -685,7 +690,7 @@ def render(
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)
-    settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas", "sessions"}
+    settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas", "sessions", "vault"}
     reading = not (home or settings or editor_html)
     memory_tab = not settings and section != "index"
     mode_tabs = (

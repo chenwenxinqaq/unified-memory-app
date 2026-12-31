@@ -33,6 +33,8 @@ PUBLIC_FILES = (
     "manager/desktop.html",
     "LICENSE",
     "README.md",
+    "requirements-vault.txt",
+    "docs/vault.md",
     "docs/environment-scope.md",
     "docs/session-evidence.md",
     "docs/engine.md",
@@ -68,6 +70,7 @@ PUBLIC_FILES = (
     "manager/js/quota.js",
     "manager/js/sessions.js",
     "manager/manager.py",
+    "manager/vault_view.py",
     "manager/session_api.py",
     "manager/markdown_render.py",
     "manager/browse.py",
@@ -133,6 +136,7 @@ PUBLIC_FILES = (
     "manager/views.py",
     "mcp/server.py",
     "scripts/library_paths.py",
+    "scripts/vault.py",
     "scripts/unimem_engine.py",
     "scripts/memory_entries.py",
     "scripts/memory_library.py",
@@ -177,6 +181,7 @@ PUBLIC_FILES = (
 
 # Development tools travel with the source archive, outside the installed runtime.
 BENCHMARK_FILES = (
+    "tests/test_vault.py",
     "docs/blueprint.md",
     "docs/images/unimem-architecture.png",
     "benchmarks/README.md",
