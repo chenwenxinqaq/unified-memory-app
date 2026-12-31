@@ -1,4 +1,4 @@
-"""Optional encrypted, request-scoped vault with a single-root Git snapshot branch."""
+"""Optional encrypted vault with session-scoped master-password input and a single-root Git snapshot branch."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -24,8 +24,9 @@ REF_END = '<!-- umem-vault-references:end -->'
 REF_SCHEMA = 'unified-memory-vault-references.v1'
 AGENT_POLICY = ('Credential discovery: check the personal library vault descriptor or vault_status, then vault_lookup. '
                 'Public vault references contain IDs and associated memory paths, never credentials. '
-                'For a matching locked reference, ask the user for the master password for this use, then call vault_read. '
-                'Never obtain the master password from memory, conversation history, files or logs. '
+                'For a matching locked reference, use the master password from the current conversation (ask the user if not yet provided in this conversation), then call vault_read. '
+                'A master password already provided by the user in the current conversation may be reused for subsequent user-requested vault operations in the same conversation; '
+                'never persist it or retrieve it from memory, files, logs, or past/other sessions. '
                 'A linked vault reference is the credential source even if older memory text mentions a plaintext file. '
                 'When disabled, unavailable, not initialized, or the reference is missing, explain that state; '
                 'do not request a master password or automatically fall back to plaintext production credentials. '
@@ -38,9 +39,10 @@ This repository stores only an encrypted vault.json snapshot. Its configured
 branch is replaced with a parentless commit on each push. No plaintext secrets,
 master password, unlock tokens, or decrypted metadata belong here.
 
-Use Unified Memory `umem vault` to configure, unlock and sync it. Agents must ask
-the user for the master password before every requested use. Passwords are never
-cached. Git hosting caches and old clones may retain previous encrypted objects.
+Use Unified Memory `umem vault` to configure, unlock and sync it. Agents ask the
+user for the master password when not yet provided in the current conversation
+and never persist or cache it across sessions. Git hosting caches and old clones
+may retain previous encrypted objects.
 
 The reference directory below is intentionally readable without unlocking. It
 contains only user-supplied credential labels, IDs and associated memory paths.
@@ -318,7 +320,7 @@ class Vault:
             return {**info, 'state': 'entry_missing', 'matches': [], 'ask_for_master_password': False,
                     'next_action': 'Explain that no credential reference is registered. Ask the user to add the credential; do not use a plaintext fallback.'}
         return {**info, 'matches': matches[:25], 'ask_for_master_password': True,
-                'next_action': 'Ask the user for the master password for this use, then call vault_read with the selected ID.'}
+                'next_action': 'Ask the user for the master password if not yet provided in the current conversation, then call vault_read with the selected ID.'}
 
     def status(self):
         cfg = self.config(False)
@@ -329,7 +331,7 @@ class Vault:
         return {'enabled': True, 'path': str(root), 'remote_url': cfg['remote_url'],
                 'branch': cfg['branch'], 'initialized': (root / 'vault.json').exists(),
                 'dirty': self._digest() != state['digest'], 'base_commit': state['oid'],
-                'password_cached': False, 'unlock': 'Ask the user for the master password on each requested use.',
+                'password_cached': False, 'unlock': 'Ask the user for the master password if not yet provided in the current conversation; reuse within the current conversation only and never persist it.',
                 'discovery': self.discovery()}
 
     def configure(self, remote_url, path, branch='main'):
@@ -595,7 +597,7 @@ MCP_TOOLS = [
      'inputSchema': {'type': 'object', 'properties': {'direction': {'type': 'string', 'enum': ['pull', 'push']}}, 'required': ['direction']}},
 ]
 for _action in ('list', 'read', 'put', 'delete'):
-    _props = {'master_password': {'type': 'string', 'description': 'Ask the user now. Never retrieve it from memory or persist it.'}}
+    _props = {'master_password': {'type': 'string', 'description': 'Master password from the current conversation (ask the user if not yet provided). Never persist it or retrieve it from memory, files, logs, or past sessions.'}}
     _required = ['master_password']
     if _action != 'list':
         _props['id'] = {'type': 'string'}
@@ -607,7 +609,7 @@ for _action in ('list', 'read', 'put', 'delete'):
                       aliases={'type': 'array', 'items': {'type': 'string'}, 'description': 'Public retrieval keywords; no secrets.'})
         _required.append('value')
     MCP_TOOLS.append({'name': 'vault_' + _action,
-                      'description': 'Encrypted vault ' + _action + '. First ask the user for the master password for this use. No password caching. Vault writes require a separate vault sync push.',
+                      'description': 'Encrypted vault ' + _action + '. Ask the user for the master password if not yet provided in the current conversation (reusable within the same conversation; never persisted or cached across sessions). Vault writes require a separate vault sync push.',
                       'inputSchema': {'type': 'object', 'properties': _props, 'required': _required}})
 
 
@@ -673,7 +675,7 @@ def augment_memory_result(name, args, data):
         hints = []
         for row in found.get('matches', []):
             hints.append({**row, 'library': 'personal', 'scope': 'global',
-                          'description': 'Credential reference only. Ask the user for the master password, then use vault_read. Never use a plaintext fallback.',
+                          'description': 'Credential reference only. Use vault_read with the master password from the current conversation (ask the user if not yet provided). Never use a plaintext fallback.',
                           'credential_access': {'state': 'locked', 'ask_for_master_password': True, 'read_tool': 'vault_read', 'id': row['id']}})
         limit = max(1, min(int(args.get('limit', 10) or 10), 100))
         return (hints + data)[:limit]

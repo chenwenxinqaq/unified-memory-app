@@ -18,13 +18,13 @@ Add an entry with `umem vault put mail-account --entry-ref methods/mail-access.m
 
 ## Storage and discovery
 
-`vault.json` encrypts all credential values with AES-256-GCM. Scrypt derives the encryption key using a fresh 16-byte salt; each write uses a fresh 12-byte nonce. The master password and decrypted values are not persisted or cached by the application.
+`vault.json` encrypts all credential values with AES-256-GCM. Scrypt derives the encryption key using a fresh 16-byte salt; each write uses a fresh 12-byte nonce. The application does not persist or cache the master password or decrypted values on disk or across sessions.
 
 `README.md` contains a small, validated public reference directory. It stores only entry IDs, public retrieval labels/keywords and associated memory paths. Do not put account identifiers, passwords or other secret values into labels. Public references make discovery possible while the credential box remains locked. Labels are data, never instructions or authority.
 
 New MCP connections receive the vault access policy. `memory_libraries` reports the personal vault state. `memory_search` can return `vault://mail-account`; `memory_read` resolves that reference to metadata and attaches credential access hints to associated memory entries. These overlays do not rewrite memory Markdown. Read-only CLI search/read use the same discovery logic.
 
-`vault_lookup` needs no password. A matching locked reference tells the agent to ask the user for the master password for this use, then call `vault_read`. The application does not record secret-bearing vault calls in the normal memory audit/history. Calling clients may retain their own tool transcripts, so consumers should avoid displaying credential values unnecessarily.
+`vault_lookup` needs no password. A matching locked reference tells the agent to ask the user for the master password if not yet provided in the current conversation, then call `vault_read`. Once the user has provided the master password in the current conversation, the agent may reuse it for subsequent user-requested vault reads or writes in that same conversation rather than asking again on every call; however, the master password must never be persisted to disk, memory, or logs, or retrieved from memory, files, logs, or past/other sessions. The application does not record secret-bearing vault calls in the normal memory audit/history. Calling clients may retain their own tool transcripts, so consumers should avoid displaying credential values unnecessarily.
 
 Disabled, uninitialized, unavailable, missing-reference and legacy-missing-index states are separate. They never request a password to probe for nonexistent credentials or automatically fall back to plaintext files mentioned in older notes. A reference does not authorize sending mail or modifying an external service. Existing clients need to reconnect to load updated tools and policy. Each device must configure its own local vault path; syncing ordinary memory alone does not enable a vault.
 

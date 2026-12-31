@@ -339,6 +339,28 @@ class VaultTests(unittest.TestCase):
             self.assertNotIn(SECRET, result.stdout)
             self.assertNotIn(PASSWORD, result.stdout)
 
+    def test_current_conversation_password_reuse_policy_and_no_persistence(self):
+        server = importlib.import_module('server')
+        self.initialized()
+        self.assertIn('current conversation', vault.AGENT_POLICY)
+        self.assertIn('reused', vault.AGENT_POLICY)
+        self.assertIn('past/other sessions', vault.AGENT_POLICY)
+        self.assertNotIn('from memory, conversation history', vault.AGENT_POLICY)
+        self.assertFalse(self.v.status()['password_cached'])
+        self.assertIn('current conversation', self.v.status()['unlock'])
+        self.assertIn('current conversation', self.v.lookup('qq-mail')['next_action'])
+        by_name = {tool['name']: tool for tool in vault.MCP_TOOLS}
+        for name in ('vault_list', 'vault_read', 'vault_put', 'vault_delete'):
+            self.assertIn('current conversation', by_name[name]['description'])
+            self.assertIn('reusable within the same conversation', by_name[name]['description'])
+            self.assertIn('past sessions', by_name[name]['inputSchema']['properties']['master_password']['description'])
+        with patch('vault.Vault', return_value=self.v), patch.object(server.audit_log, 'record') as record:
+            read_res = server.handle_tool_call(None, 'vault_read', {'master_password': PASSWORD, 'id': 'qq-mail'})
+            put_res = server.handle_tool_call(None, 'vault_put', {'master_password': PASSWORD, 'id': 'second-cred', 'value': {'k': 'v'}, 'title': 'Second'})
+            self.assertIn(SECRET, read_res['content'][0]['text'])
+            self.assertTrue(json.loads(put_res['content'][0]['text'])['saved'])
+            record.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

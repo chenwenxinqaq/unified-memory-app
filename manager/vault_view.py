@@ -88,7 +88,7 @@ def render_panel(token, key='primary', result=None):
                 '<pre class="markdown-raw">' + escape(json.dumps(result, ensure_ascii=False, indent=2)) + '</pre></section>')
     out += ('<section class="hub-section"><div class="hub-toolbar"><h2 class="hub-section-title">主密码解锁 · 用完即锁定</h2>'
             f'<a class="btn btn-ghost btn-compact" href="{settings}">仓库与启用设置</a></div>'
-            '<p>密钥箱是统一记忆的一部分。主密码只用于当前操作，不保存、不缓存；agent 使用前应主动向你询问。</p>')
+            '<p>密钥箱是统一记忆的一部分。主密码不落盘保存、不跨会话缓存；agent 仅在当前会话尚未提供主密码时向你询问（同会话后续操作可复用）。</p>')
     if not status['initialized']:
         fields = _password('init') + _field('confirm_password', '再次输入主密码', kind='password', required=True, prefix='init') + _button('建立加密密钥箱')
         out += _form(token, 'init', fields)
