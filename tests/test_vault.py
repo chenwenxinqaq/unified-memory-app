@@ -361,6 +361,126 @@ class VaultTests(unittest.TestCase):
             self.assertTrue(json.loads(put_res['content'][0]['text'])['saved'])
             record.assert_not_called()
 
+    def test_auto_sync_defaults_off_and_can_toggle(self):
+        self.assertFalse(self.v.status()['auto_sync'])
+        self.assertFalse(self.v.auto_sync_enabled())
+        self.initialized()
+        # With auto_sync off (default), put does not push to remote.
+        self.assertEqual(self.v._remote_oid(), '')
+        self.assertTrue(self.v.status()['dirty'])
+        # Toggle on and back off.
+        st_on = self.v.set_auto_sync(True)
+        self.assertTrue(st_on['auto_sync'])
+        self.assertTrue(self.v.auto_sync_enabled())
+        st_off = self.v.set_auto_sync(False)
+        self.assertFalse(st_off['auto_sync'])
+        self.assertFalse(self.v.auto_sync_enabled())
+
+    def test_auto_sync_multi_device_push_and_pull(self):
+        self.v.set_auto_sync(True)
+        init_res = self.v.initialize(PASSWORD)
+        self.assertTrue(init_res['auto_sync']['pushed'])
+        self.assertFalse(init_res['sync_required'])
+
+        second = self.client('second')
+        second.set_auto_sync(True)
+
+        # Device 1 writes entry-a -> auto-pushed immediately.
+        put_a = self.v.put(PASSWORD, 'entry-a', {'k': 'val-a'}, 'methods/a.md', title='Alpha Cred', aliases=['alpha'])
+        self.assertTrue(put_a['auto_sync']['pushed'])
+        self.assertFalse(put_a['sync_required'])
+        self.assertFalse(self.v.status()['dirty'])
+
+        # Device 2 lookup immediately discovers entry-a via auto-pull (no manual sync needed).
+        with patch.object(vault, 'AUTO_PULL_COOLDOWN_SECONDS', 0.0), patch.object(vault, 'AUTO_PULL_MISSING_COOLDOWN_SECONDS', 0.0):
+            found = second.lookup('alpha')
+            self.assertEqual(found['state'], 'locked')
+            self.assertEqual(found['matches'][0]['id'], 'entry-a')
+            self.assertEqual(second.read(PASSWORD, 'entry-a')['value']['k'], 'val-a')
+
+            # Device 2 writes entry-b -> pre-write auto-pull + auto-push preserves both entries.
+            put_b = second.put(PASSWORD, 'entry-b', {'k': 'val-b'}, 'methods/b.md', title='Beta Cred', aliases=['beta'])
+            self.assertTrue(put_b['auto_sync']['pushed'])
+            self.assertFalse(put_b['sync_required'])
+
+            # Device 1 sees both entries automatically on lookup & list.
+            found_b = self.v.lookup('beta')
+            self.assertEqual(found_b['state'], 'locked')
+            self.assertEqual(found_b['matches'][0]['id'], 'entry-b')
+            self.assertEqual([e['id'] for e in self.v.list_entries(PASSWORD)], ['entry-a', 'entry-b'])
+
+    def test_auto_sync_preserves_local_write_on_offline_or_conflict(self):
+        self.v.set_auto_sync(True)
+        self.v.initialize(PASSWORD)
+        self.v.put(PASSWORD, 'entry-a', {'k': 'v1'}, title='Alpha')
+        second = self.client('second')
+        second.set_auto_sync(True)
+
+        # Simulate Device 2 offline during write: local write must still succeed and stay dirty.
+        with patch.object(second, '_push', side_effect=vault.VaultError('offline')):
+            res = second.put(PASSWORD, 'entry-local', {'k': 'local-only'}, title='Local')
+        self.assertTrue(res['saved'])
+        self.assertTrue(res['sync_required'])
+        self.assertFalse(res['auto_sync']['pushed'])
+        self.assertTrue(second.status()['dirty'])
+        self.assertEqual(second.read(PASSWORD, 'entry-local')['value']['k'], 'local-only')
+
+        # Meanwhile Device 1 pushes a concurrent change; Device 2 auto-push must refuse to overwrite remote.
+        self.v.put(PASSWORD, 'entry-remote', {'k': 'remote-only'}, title='Remote')
+        res2 = second.put(PASSWORD, 'entry-local-2', {'k': 'local-2'}, title='Local2')
+        self.assertTrue(res2['saved'])
+        self.assertTrue(res2['sync_required'])
+        self.assertFalse(res2['auto_sync']['pushed'])
+        self.assertIn('Another device changed the remote', res2['auto_sync']['error'])
+        # Remote still has Device 1's entry intact.
+        self.assertEqual(self.v.read(PASSWORD, 'entry-remote')['value']['k'], 'remote-only')
+
+    def test_cli_and_umem_sync_respect_auto_sync(self):
+        import memoryctl
+        self.initialized()
+        self.v.push()
+        config_dir = self.root / 'sync-cfg'
+        config_dir.mkdir()
+        (config_dir / 'vault.json').write_bytes(self.v.config_path.read_bytes())
+        mem_dir = self.root / 'sync-mem'
+        mem_dir.mkdir()
+        (mem_dir / 'MEMORY.md').write_text('# Sync mem\n\n## L1\n', encoding='utf-8')
+        env = dict(os.environ, UNIFIED_MEMORY_CONFIG_DIR=str(config_dir), UNIFIED_MEMORY_ROOT=str(mem_dir),
+                   UNIFIED_MEMORY_STATE_DIR=str(self.root / 'sync-state'))
+
+        # CLI auto-sync status defaults off.
+        st = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), 'vault', 'auto-sync', 'status'],
+                            env=env, text=True, capture_output=True)
+        self.assertEqual(st.returncode, 0, st.stderr)
+        self.assertFalse(json.loads(st.stdout)['auto_sync'])
+
+        # With auto_sync off, sync_libraries does not attach vault key.
+        with patch.object(memoryctl, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
+            res_off = memoryctl.sync_libraries(target='personal', status_only=True)
+        self.assertNotIn('vault', res_off)
+
+        # CLI auto-sync on enables it, and sync_libraries includes vault sync.
+        on = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), 'vault', 'auto-sync', 'on'],
+                            env=env, text=True, capture_output=True)
+        self.assertEqual(on.returncode, 0, on.stderr)
+        self.assertTrue(json.loads(on.stdout)['auto_sync'])
+        with patch.object(memoryctl, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
+            res_on = memoryctl.sync_libraries(target='personal')
+        self.assertIn('vault', res_on)
+        self.assertTrue(res_on['vault']['auto_sync'])
+        self.assertFalse(res_on['vault']['dirty'])
+
+    def test_ui_toggle_auto_sync(self):
+        import vault_view
+        self.initialized()
+        with patch('vault.Vault', return_value=self.v):
+            self.assertIn('自动同步：已关闭（默认）', vault_view.render_settings('csrf-test'))
+            self.assertIn('自动同步：已关闭（默认）', vault_view.render_panel('csrf-test'))
+            res = vault_view.action({'op': 'auto_sync', 'auto_sync': 'true'})
+            self.assertTrue(res['auto_sync'])
+            self.assertIn('自动同步：已开启', vault_view.render_settings('csrf-test'))
+            self.assertIn('自动同步：已开启', vault_view.render_panel('csrf-test'))
+
 
 if __name__ == '__main__':
     unittest.main()

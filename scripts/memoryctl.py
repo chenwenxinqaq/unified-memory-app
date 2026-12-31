@@ -3545,7 +3545,19 @@ def sync_libraries(target="all", *, pull_only=False, push_only=False, status_onl
             except OSError as exc:
                 res["status_warning"] = f"未能更新本地同步状态：{exc}"
         results.append({"library": lib["id"], **res})
-    return {"results": results}
+    payload = {"results": results}
+    if target in ("all", "personal"):
+        try:
+            v = vault.Vault()
+            if v.auto_sync_enabled():
+                payload["vault"] = (
+                    v.status()
+                    if status_only
+                    else v.sync_if_auto(pull_only=pull_only, push_only=push_only)
+                )
+        except (vault.VaultError, ValueError, OSError) as exc:
+            payload["vault"] = {"status": "error", "error": str(exc)}
+    return payload
 
 
 def probe_mcp_environment(launcher):

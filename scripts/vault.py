@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 from library_paths import config_base_dir, lock_file, unlock_file
 from sync_git import validate_remote_url
@@ -32,6 +33,10 @@ AGENT_POLICY = ('Credential discovery: check the personal library vault descript
                 'do not request a master password or automatically fall back to plaintext production credentials. '
                 'A reference does not authorize sending messages or changing external state. ')
 N = 2 ** 17
+AUTO_PULL_COOLDOWN_SECONDS = 30.0
+AUTO_PULL_MISSING_COOLDOWN_SECONDS = 5.0
+AUTO_SYNC_PULL_TIMEOUT = 12
+AUTO_SYNC_PUSH_TIMEOUT = 25
 ID = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$')
 README = '''# Unified Memory Vault
 
@@ -235,9 +240,12 @@ class Vault:
             raise VaultError('Vault directory must be absolute and contain no symlinks.')
         return root
 
-    def _git(self, *args, input=None, env=None, check=True):
-        result = subprocess.run(['git', '-C', str(self.root()), *args], input=input,
-                                capture_output=True, text=True, timeout=45, env=env)
+    def _git(self, *args, input=None, env=None, check=True, timeout=45):
+        try:
+            result = subprocess.run(['git', '-C', str(self.root()), *args], input=input,
+                                    capture_output=True, text=True, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired:
+            raise VaultError('Vault Git operation timed out; check SSH access and network.') from None
         if check and result.returncode:
             # Never include raw Git output, environment or request input in errors.
             raise VaultError('Vault Git operation failed; check SSH access and remote snapshot state.')
@@ -248,7 +256,110 @@ class Vault:
 
     def _state(self):
         p = self._state_path()
-        return _json(p.read_bytes()) if p.exists() else {'oid': '', 'digest': ''}
+        base = {'oid': '', 'digest': '', 'last_pull_at': 0.0, 'last_auto_sync': None}
+        if not p.exists():
+            return base
+        loaded = _json(p.read_bytes())
+        if isinstance(loaded, dict):
+            base.update(loaded)
+        return base
+
+    def _save_state(self, oid, digest, *, last_pull_at=None, last_auto_sync=None):
+        prev = self._state()
+        payload = {
+            'oid': oid,
+            'digest': digest,
+            'last_pull_at': prev.get('last_pull_at', 0.0) if last_pull_at is None else float(last_pull_at),
+            'last_auto_sync': prev.get('last_auto_sync') if last_auto_sync is None else last_auto_sync,
+        }
+        _atomic(self._state_path(), _encode(payload))
+
+    def auto_sync_enabled(self):
+        try:
+            cfg = self.config(False)
+            return bool(cfg.get('enabled') and cfg.get('auto_sync', False))
+        except (ValueError, OSError):
+            return False
+
+    def set_auto_sync(self, enabled):
+        with self.locked():
+            cfg = self.config(False)
+            if not cfg:
+                raise VaultError('Configure a dedicated vault repository before changing auto_sync.')
+            cfg['auto_sync'] = bool(enabled)
+            _atomic(self.config_path, _encode(cfg))
+        return self.status()
+
+    def _maybe_auto_pull(self, *, already_locked=False, force=False, min_interval=AUTO_PULL_COOLDOWN_SECONDS):
+        if not self.auto_sync_enabled():
+            return None
+        def _run():
+            state, digest = self._state(), self._digest()
+            if digest != state['digest']:
+                return {'attempted': False, 'skipped': 'dirty'}
+            now = time.time()
+            if not force and (now - float(state.get('last_pull_at') or 0.0)) < float(min_interval):
+                return {'attempted': False, 'skipped': 'cooldown'}
+            try:
+                res = self._pull(timeout=AUTO_SYNC_PULL_TIMEOUT)
+                info = {'attempted': True, 'direction': 'pull', 'ok': True, **res,
+                        'at': datetime.now(timezone.utc).isoformat()}
+                self._save_state(self._state()['oid'], self._digest(), last_pull_at=now, last_auto_sync=info)
+                return info
+            except VaultError as exc:
+                info = {'attempted': True, 'direction': 'pull', 'ok': False, 'pulled': False, 'error': str(exc),
+                        'at': datetime.now(timezone.utc).isoformat()}
+                if (self.root() / '.git').is_dir():
+                    self._save_state(state['oid'], state['digest'], last_pull_at=now, last_auto_sync=info)
+                return info
+        if already_locked:
+            return _run()
+        with self.locked():
+            return _run()
+
+    def _maybe_auto_push(self, *, already_locked=False):
+        if not self.auto_sync_enabled():
+            return None
+        def _run():
+            try:
+                res = self._push(timeout=AUTO_SYNC_PUSH_TIMEOUT)
+                info = {'attempted': True, 'direction': 'push', 'ok': True, **res,
+                        'at': datetime.now(timezone.utc).isoformat()}
+                st = self._state()
+                self._save_state(st['oid'], st['digest'], last_auto_sync=info)
+                return info
+            except VaultError as exc:
+                info = {'attempted': True, 'direction': 'push', 'ok': False, 'pushed': False, 'error': str(exc),
+                        'at': datetime.now(timezone.utc).isoformat()}
+                st = self._state()
+                if (self.root() / '.git').is_dir():
+                    self._save_state(st['oid'], st['digest'], last_auto_sync=info)
+                return info
+        if already_locked:
+            return _run()
+        with self.locked():
+            return _run()
+
+    def sync_if_auto(self, *, pull_only=False, push_only=False):
+        if not self.auto_sync_enabled():
+            return None
+        with self.locked():
+            result = {'enabled': True, 'auto_sync': True}
+            dirty = self._digest() != self._state()['digest']
+            if not push_only and not dirty:
+                try:
+                    result['pull'] = self._pull(timeout=AUTO_SYNC_PULL_TIMEOUT)
+                except VaultError as exc:
+                    result['pull'] = {'pulled': False, 'error': str(exc)}
+            dirty = self._digest() != self._state()['digest']
+            if not pull_only and dirty:
+                try:
+                    result['push'] = self._push(timeout=AUTO_SYNC_PUSH_TIMEOUT)
+                except VaultError as exc:
+                    result['push'] = {'pushed': False, 'error': str(exc)}
+            result['dirty'] = self._digest() != self._state()['digest']
+            result['commit'] = self._state()['oid']
+            return result
 
     def _digest(self):
         p = self.root() / 'vault.json'
@@ -272,12 +383,18 @@ class Vault:
     def register_reference(self, entry_id, entry_ref='', title='', aliases=None):
         """Publish a metadata-only pointer; never reads or verifies a credential value."""
         with self.locked():
+            self._maybe_auto_pull(already_locked=True, force=True)
             if not (self.root() / 'vault.json').exists():
                 raise VaultError('Initialize the encrypted vault before registering references.')
             refs = self.references() or {}
             refs[entry_id] = {'title': title or entry_id, 'entry_ref': entry_ref, 'aliases': aliases or []}
             _atomic(self.root() / 'README.md', _reference_readme(refs))
-        return {'registered': True, 'ref': 'vault://' + entry_id, 'credential_value_verified': False, 'sync_required': True}
+            auto = self._maybe_auto_push(already_locked=True)
+        out = {'registered': True, 'ref': 'vault://' + entry_id, 'credential_value_verified': False,
+               'sync_required': not bool(auto and auto.get('pushed'))}
+        if auto is not None:
+            out['auto_sync'] = auto
+        return out
 
     def discovery(self):
         try:
@@ -299,7 +416,7 @@ class Vault:
             return {'enabled': True, 'state': 'unavailable', 'ask_for_master_password': False,
                     'next_action': 'Explain that the vault or its reference directory is unavailable.', 'plaintext_fallback': False}
 
-    def lookup(self, query='', entry_id='', entry_ref=''):
+    def _lookup_local(self, query='', entry_id='', entry_ref=''):
         info = self.discovery()
         if info['state'] != 'locked':
             return info
@@ -322,19 +439,35 @@ class Vault:
         return {**info, 'matches': matches[:25], 'ask_for_master_password': True,
                 'next_action': 'Ask the user for the master password if not yet provided in the current conversation, then call vault_read with the selected ID.'}
 
+    def lookup(self, query='', entry_id='', entry_ref=''):
+        pull_info = self._maybe_auto_pull(min_interval=AUTO_PULL_COOLDOWN_SECONDS)
+        result = self._lookup_local(query=query, entry_id=entry_id, entry_ref=entry_ref)
+        if (result.get('state') in ('entry_missing', 'uninitialized')
+                and self.auto_sync_enabled()
+                and not (pull_info and pull_info.get('attempted'))):
+            retry = self._maybe_auto_pull(min_interval=AUTO_PULL_MISSING_COOLDOWN_SECONDS)
+            if retry and retry.get('pulled'):
+                result = self._lookup_local(query=query, entry_id=entry_id, entry_ref=entry_ref)
+        return result
+
     def status(self):
         cfg = self.config(False)
         if not cfg.get('enabled'):
-            return {'enabled': False, 'configured': bool(cfg), 'password_cached': False, 'discovery': self.discovery()}
+            return {'enabled': False, 'configured': bool(cfg), 'auto_sync': bool(cfg.get('auto_sync', False)),
+                    'password_cached': False, 'discovery': self.discovery()}
         root = self.root()
         state = self._state()
-        return {'enabled': True, 'path': str(root), 'remote_url': cfg['remote_url'],
-                'branch': cfg['branch'], 'initialized': (root / 'vault.json').exists(),
-                'dirty': self._digest() != state['digest'], 'base_commit': state['oid'],
-                'password_cached': False, 'unlock': 'Ask the user for the master password if not yet provided in the current conversation; reuse within the current conversation only and never persist it.',
-                'discovery': self.discovery()}
+        out = {'enabled': True, 'path': str(root), 'remote_url': cfg['remote_url'],
+               'branch': cfg['branch'], 'auto_sync': bool(cfg.get('auto_sync', False)),
+               'initialized': (root / 'vault.json').exists(),
+               'dirty': self._digest() != state['digest'], 'base_commit': state['oid'],
+               'password_cached': False, 'unlock': 'Ask the user for the master password if not yet provided in the current conversation; reuse within the current conversation only and never persist it.',
+               'discovery': self.discovery()}
+        if state.get('last_auto_sync'):
+            out['last_auto_sync'] = state['last_auto_sync']
+        return out
 
-    def configure(self, remote_url, path, branch='main'):
+    def configure(self, remote_url, path, branch='main', auto_sync=None):
         remote_url = validate_remote_url(remote_url)
         if not remote_url or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,79}', branch):
             raise VaultError('A remote repository and a simple branch name are required.')
@@ -348,7 +481,9 @@ class Vault:
             if not old and p.exists() and any(p.iterdir()):
                 raise VaultError('Choose a new empty directory for the dedicated vault repository.')
             p.mkdir(parents=True, exist_ok=True, mode=0o700)
-            cfg = {'schema': SCHEMA, 'enabled': True, 'path': str(p), 'remote_url': remote_url, 'branch': branch}
+            resolved_auto = bool(old.get('auto_sync', False)) if auto_sync is None else bool(auto_sync)
+            cfg = {'schema': SCHEMA, 'enabled': True, 'path': str(p), 'remote_url': remote_url,
+                   'branch': branch, 'auto_sync': resolved_auto}
             _atomic(self.config_path, _encode(cfg))
             if not (p / '.git').exists():
                 self._git('init')
@@ -381,17 +516,28 @@ class Vault:
                 raise VaultError('Vault already exists; unlock it instead of overwriting.')
             _atomic(p, encrypt({'schema': SCHEMA, 'entries': {}}, password))
             _atomic(self.root() / 'README.md', _reference_readme({}))
-        return {'initialized': True, 'password_cached': False}
+            auto = self._maybe_auto_push(already_locked=True)
+        out = {'initialized': True, 'password_cached': False}
+        if auto is not None:
+            out['auto_sync'] = auto
+            out['sync_required'] = not bool(auto.get('pushed'))
+        return out
 
     def list_entries(self, password):
         with self.locked():
+            self._maybe_auto_pull(already_locked=True, min_interval=AUTO_PULL_COOLDOWN_SECONDS)
             data = self._load(password)
             return [{'id': k, 'entry_ref': v.get('entry_ref', ''), 'updated_at': v.get('updated_at', '')}
                     for k, v in sorted(data['entries'].items())]
 
     def read(self, password, entry_id):
         with self.locked():
+            pull_info = self._maybe_auto_pull(already_locked=True, min_interval=AUTO_PULL_COOLDOWN_SECONDS)
             data = self._load(password)
+            if entry_id not in data['entries'] and self.auto_sync_enabled() and not (pull_info and pull_info.get('attempted')):
+                retry = self._maybe_auto_pull(already_locked=True, min_interval=AUTO_PULL_MISSING_COOLDOWN_SECONDS)
+                if retry and retry.get('pulled'):
+                    data = self._load(password)
             if entry_id not in data['entries']:
                 raise VaultError('Vault entry not found.')
             return dict(data['entries'][entry_id], id=entry_id)
@@ -402,6 +548,7 @@ class Vault:
         if not isinstance(entry_ref, str) or len(entry_ref) > 500:
             raise VaultError('Invalid memory entry reference.')
         with self.locked():
+            self._maybe_auto_pull(already_locked=True, force=True)
             data = self._load(password)
             refs = self.references() or {}
             previous = refs.get(entry_id, {})
@@ -412,10 +559,16 @@ class Vault:
                                          'updated_at': datetime.now(timezone.utc).isoformat()}
             _atomic(self.root() / 'vault.json', encrypt(data, password))
             _atomic(self.root() / 'README.md', readme)
-        return {'saved': True, 'id': entry_id, 'entry_ref': entry_ref, 'sync_required': True}
+            auto = self._maybe_auto_push(already_locked=True)
+        out = {'saved': True, 'id': entry_id, 'entry_ref': entry_ref,
+               'sync_required': not bool(auto and auto.get('pushed'))}
+        if auto is not None:
+            out['auto_sync'] = auto
+        return out
 
     def delete(self, password, entry_id):
         with self.locked():
+            self._maybe_auto_pull(already_locked=True, force=True)
             data = self._load(password)
             if entry_id not in data['entries']:
                 raise VaultError('Vault entry not found.')
@@ -424,46 +577,58 @@ class Vault:
             refs.pop(entry_id, None)
             _atomic(self.root() / 'vault.json', encrypt(data, password))
             _atomic(self.root() / 'README.md', _reference_readme(refs))
-        return {'deleted': True, 'id': entry_id, 'sync_required': True}
+            auto = self._maybe_auto_push(already_locked=True)
+        out = {'deleted': True, 'id': entry_id, 'sync_required': not bool(auto and auto.get('pushed'))}
+        if auto is not None:
+            out['auto_sync'] = auto
+        return out
 
     def rekey(self, password, new_password):
         with self.locked():
+            self._maybe_auto_pull(already_locked=True, force=True)
             data = self._load(password)
             _atomic(self.root() / 'vault.json', encrypt(data, new_password))
-        return {'rekeyed': True, 'sync_required': True, 'password_cached': False}
+            auto = self._maybe_auto_push(already_locked=True)
+        out = {'rekeyed': True, 'sync_required': not bool(auto and auto.get('pushed')), 'password_cached': False}
+        if auto is not None:
+            out['auto_sync'] = auto
+        return out
 
-    def _remote_oid(self):
+    def _remote_oid(self, timeout=45):
         branch = self.config()['branch']
-        raw = self._git('ls-remote', '--refs', 'origin')
+        raw = self._git('ls-remote', '--refs', 'origin', timeout=timeout)
         if any(line.split()[1] != 'refs/heads/' + branch for line in raw.splitlines()):
             raise VaultError('Use a dedicated vault repository with only the configured snapshot branch and no tags.')
         return raw.split()[0] if raw else ''
 
-    def _pull(self):
+    def _pull(self, timeout=45):
         state, digest = self._state(), self._digest()
         if digest != state['digest']:
             raise VaultError('Vault has unpublished local changes. Push before pulling.')
-        oid = self._remote_oid()
+        oid = self._remote_oid(timeout=timeout)
+        now = time.time()
         if oid == state['oid']:
+            if (self.root() / '.git').is_dir():
+                self._save_state(oid, digest, last_pull_at=now)
             return {'pulled': False, 'commit': oid}
         if not oid:
             raise VaultError('The configured remote branch disappeared; refusing to discard the local vault.')
         branch = self.config()['branch']
-        self._git('fetch', '--no-tags', '--depth=1', 'origin', 'refs/heads/' + branch)
-        fetched = self._git('rev-parse', 'FETCH_HEAD')
+        self._git('fetch', '--no-tags', '--depth=1', 'origin', 'refs/heads/' + branch, timeout=timeout)
+        fetched = self._git('rev-parse', 'FETCH_HEAD', timeout=timeout)
         if fetched != oid:
             raise VaultError('Remote changed while fetching. Retry pull.')
-        if any(l.startswith('parent ') for l in self._git('cat-file', '-p', oid).split('\n\n', 1)[0].splitlines()):
+        if any(l.startswith('parent ') for l in self._git('cat-file', '-p', oid, timeout=timeout).split('\n\n', 1)[0].splitlines()):
             raise VaultError('Vault remote must contain a single parentless snapshot commit.')
         files = {}
-        for line in self._git('ls-tree', '-r', oid).splitlines():
+        for line in self._git('ls-tree', '-r', oid, timeout=timeout).splitlines():
             meta, name = line.split('\t', 1)
             mode, kind, blob = meta.split()
             if name not in {'vault.json', 'README.md'} or mode != '100644' or kind != 'blob':
                 raise VaultError('Unexpected files in remote vault snapshot.')
-            if int(self._git('cat-file', '-s', blob)) > MAX_SIZE:
+            if int(self._git('cat-file', '-s', blob, timeout=timeout)) > MAX_SIZE:
                 raise VaultError('Remote vault file exceeds size limit.')
-            files[name] = self._git('show', oid + ':' + name).encode() + b'\n'
+            files[name] = self._git('show', oid + ':' + name, timeout=timeout).encode() + b'\n'
         if 'vault.json' not in files:
             raise VaultError('Remote snapshot has no encrypted vault.')
         validate_envelope(_json(files['vault.json']))
@@ -471,48 +636,51 @@ class Vault:
             _parse_refs(files['README.md'])
         for name, raw in files.items():
             _atomic(self.root() / name, raw)
-        self._git('update-ref', 'refs/heads/' + branch, oid)
-        self._git('update-ref', 'refs/remotes/origin/' + branch, oid)
-        _atomic(self._state_path(), _encode({'oid': oid, 'digest': self._digest()}))
+        self._git('update-ref', 'refs/heads/' + branch, oid, timeout=timeout)
+        self._git('update-ref', 'refs/remotes/origin/' + branch, oid, timeout=timeout)
+        self._save_state(oid, self._digest(), last_pull_at=now)
         return {'pulled': True, 'commit': oid}
 
     def pull(self):
         with self.locked():
             return self._pull()
 
+    def _push(self, timeout=45):
+        cfg, state = self.config(), self._state()
+        if not self._digest():
+            raise VaultError('Initialize the encrypted vault before pushing.')
+        if self._remote_oid(timeout=timeout) != state['oid']:
+            raise VaultError('Another device changed the remote. Preserve your local changes and reconcile explicitly.')
+        if self._digest() == state['digest']:
+            return {'pushed': False, 'commit': state['oid']}
+        validate_envelope(_json((self.root() / 'vault.json').read_bytes()))
+        refs = self.references()
+        _atomic(self.root() / 'README.md', _reference_readme(refs) if refs is not None else README.encode())
+        fd, index = tempfile.mkstemp(prefix='umem-vault-index-')
+        os.close(fd)
+        os.unlink(index)
+        env = dict(os.environ, GIT_INDEX_FILE=index,
+                   GIT_AUTHOR_NAME='Unified Memory Vault', GIT_COMMITTER_NAME='Unified Memory Vault',
+                   GIT_AUTHOR_EMAIL='vault@localhost', GIT_COMMITTER_EMAIL='vault@localhost')
+        try:
+            self._git('read-tree', '--empty', env=env, timeout=timeout)
+            self._git('add', '--', 'vault.json', 'README.md', env=env, timeout=timeout)
+            tree = self._git('write-tree', env=env, timeout=timeout)
+            oid = self._git('commit-tree', tree, '-m', 'vault: current encrypted snapshot', env=env, timeout=timeout)
+            ref = 'refs/heads/' + cfg['branch']
+            self._git('push', '--force-with-lease=' + ref + ':' + state['oid'], 'origin', oid + ':' + ref, timeout=timeout)
+            self._git('update-ref', ref, oid, timeout=timeout)
+            self._git('update-ref', 'refs/remotes/origin/' + cfg['branch'], oid, timeout=timeout)
+            self._save_state(oid, self._digest(), last_pull_at=time.time())
+            return {'pushed': True, 'commit': oid, 'visible_history_commits': 1}
+        finally:
+            for p in (index, index + '.lock'):
+                if os.path.exists(p):
+                    os.unlink(p)
+
     def push(self):
         with self.locked():
-            cfg, state = self.config(), self._state()
-            if not self._digest():
-                raise VaultError('Initialize the encrypted vault before pushing.')
-            if self._remote_oid() != state['oid']:
-                raise VaultError('Another device changed the remote. Preserve your local changes and reconcile explicitly.')
-            if self._digest() == state['digest']:
-                return {'pushed': False, 'commit': state['oid']}
-            validate_envelope(_json((self.root() / 'vault.json').read_bytes()))
-            refs = self.references()
-            _atomic(self.root() / 'README.md', _reference_readme(refs) if refs is not None else README.encode())
-            fd, index = tempfile.mkstemp(prefix='umem-vault-index-')
-            os.close(fd)
-            os.unlink(index)
-            env = dict(os.environ, GIT_INDEX_FILE=index,
-                       GIT_AUTHOR_NAME='Unified Memory Vault', GIT_COMMITTER_NAME='Unified Memory Vault',
-                       GIT_AUTHOR_EMAIL='vault@localhost', GIT_COMMITTER_EMAIL='vault@localhost')
-            try:
-                self._git('read-tree', '--empty', env=env)
-                self._git('add', '--', 'vault.json', 'README.md', env=env)
-                tree = self._git('write-tree', env=env)
-                oid = self._git('commit-tree', tree, '-m', 'vault: current encrypted snapshot', env=env)
-                ref = 'refs/heads/' + cfg['branch']
-                self._git('push', '--force-with-lease=' + ref + ':' + state['oid'], 'origin', oid + ':' + ref)
-                self._git('update-ref', ref, oid)
-                self._git('update-ref', 'refs/remotes/origin/' + cfg['branch'], oid)
-                _atomic(self._state_path(), _encode({'oid': oid, 'digest': self._digest()}))
-                return {'pushed': True, 'commit': oid, 'visible_history_commits': 1}
-            finally:
-                for p in (index, index + '.lock'):
-                    if os.path.exists(p):
-                        os.unlink(p)
+            return self._push()
 
 
 def add_cli(sub):
@@ -528,6 +696,10 @@ def add_cli(sub):
     cfg.add_argument('--remote-url', required=True)
     cfg.add_argument('--path', required=True)
     cfg.add_argument('--branch', default='main')
+    cfg.add_argument('--auto-sync', choices=['true', 'false'], default=None,
+                     help='Optional automatic ciphertext pull/push for this device (default: false).')
+    auto_sync = commands.add_parser('auto-sync', help='Inspect or toggle optional automatic ciphertext sync (default off).')
+    auto_sync.add_argument('mode', nargs='?', choices=['status', 'on', 'off'], default='status')
     sync = commands.add_parser('sync')
     sync.add_argument('direction', choices=['pull', 'push'])
     for name in ('init', 'list', 'get', 'put', 'delete', 'rekey'):
@@ -567,7 +739,14 @@ def cli(args):
     if cmd == 'lookup':
         return v.lookup(args.query, args.id, args.entry_ref)
     if cmd == 'configure':
-        return v.configure(args.remote_url, args.path, args.branch)
+        auto_flag = None if args.auto_sync is None else (args.auto_sync == 'true')
+        return v.configure(args.remote_url, args.path, args.branch, auto_sync=auto_flag)
+    if cmd == 'auto-sync':
+        if args.mode == 'status':
+            st = v.status()
+            return {'enabled': st.get('enabled', False), 'auto_sync': st.get('auto_sync', False),
+                    'dirty': st.get('dirty', False)}
+        return v.set_auto_sync(args.mode == 'on')
     if cmd == 'disable':
         return v.disable()
     if cmd == 'sync':
@@ -609,7 +788,7 @@ for _action in ('list', 'read', 'put', 'delete'):
                       aliases={'type': 'array', 'items': {'type': 'string'}, 'description': 'Public retrieval keywords; no secrets.'})
         _required.append('value')
     MCP_TOOLS.append({'name': 'vault_' + _action,
-                      'description': 'Encrypted vault ' + _action + '. Ask the user for the master password if not yet provided in the current conversation (reusable within the same conversation; never persisted or cached across sessions). Vault writes require a separate vault sync push.',
+                      'description': 'Encrypted vault ' + _action + '. Ask the user for the master password if not yet provided in the current conversation (reusable within the same conversation; never persisted or cached across sessions). When auto_sync is disabled (default), vault writes require a separate vault sync push.',
                       'inputSchema': {'type': 'object', 'properties': _props, 'required': _required}})
 
 

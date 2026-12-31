@@ -37,6 +37,19 @@ umem vault get mail-account
 umem vault sync push
 ```
 
+Automatic ciphertext sync is optional and **disabled by default** (`auto_sync: false` in `vault.json`), matching the opt-in model of Git `auto_push` for ordinary memory libraries. Enable or disable it per device with `umem vault auto-sync on|off` (or `umem vault configure ... --auto-sync true|false`, or the toggle in **Sharing & sync → Private vault** / **Vault**):
+
+```sh
+umem vault auto-sync on
+umem vault auto-sync status
+umem vault auto-sync off
+```
+
+When `auto_sync` is enabled on a device:
+- Discovery and read operations (`vault_lookup`, `vault_read`, `vault_list`) perform a throttled, best-effort ciphertext pull when the local vault has no unpublished edits (with a short retry cooldown when an entry is missing).
+- Mutations (`put`, `delete`, `rekey`, `register_reference`) pull first when clean, write atomically, and push the encrypted snapshot afterward. If the network is offline or another device updated the remote concurrently, local encrypted writes remain preserved (`dirty: true`) without overwriting remote changes.
+- Running `umem sync` for `all` or `personal` also syncs the vault when `auto_sync` is enabled; when disabled, `umem sync` does not touch the vault.
+
 The dedicated repository may contain only the configured snapshot branch, with no tags or other branches. Each push creates a parentless commit and replaces that branch with `--force-with-lease`. The visible branch history contains one current snapshot. This is not secure erasure: hosting caches, old clones and unreachable Git objects may retain older ciphertext.
 
 A device refuses to overwrite concurrent remote updates and refuses to pull over unpublished local changes. Conflicts are left intact for explicit reconciliation. Sync transfers ciphertext and public references, without a master password. New devices pull the existing vault rather than initializing a replacement.

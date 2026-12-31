@@ -58,16 +58,24 @@ def render_settings(token, key='primary'):
                f'<h2 class="hub-section-title">私有密钥箱</h2><span class="meta-chip">{state}</span></div>'
                '<p class="field-hint">为统一记忆关联一个专用私有仓库后启用。凭据通过密钥 ID 与记忆条目关联，整个密钥箱使用主密码加密。</p>')
     if on:
+        auto_on = bool(status.get('auto_sync', False))
+        auto_chip = '自动同步：已开启' if auto_on else '自动同步：已关闭（默认）'
         content += (f'<article class="hub-card"><div class="hub-card-head"><h3>密钥箱仓库</h3>'
                     f'<a class="btn btn-primary btn-compact" href="{escape(_link("vault"))}">管理密钥箱</a></div>'
                     f'<p class="hub-card-path">{escape(status["remote_url"])}</p>'
                     f'<p class="hub-card-path">本机目录：<code>{escape(status["path"])}</code></p>'
-                    '<p class="field-hint">使用统一记忆的界面与 MCP。独立仓库只存密文，当前分支仅保留一个最新版提交。</p></article>')
+                    f'<p class="field-hint"><span class="meta-chip">{auto_chip}</span> 独立仓库只存密文，当前分支仅保留一个最新版提交。</p></article>')
+        toggle_val = 'false' if auto_on else 'true'
+        toggle_label = '关闭自动同步' if auto_on else '开启自动同步（读写与 umem sync 自动同步密文）'
+        content += _form(token, 'auto_sync', f'<input type="hidden" name="auto_sync" value="{toggle_val}">' + _button(toggle_label, True), return_view='sync_hub')
         content += _form(token, 'disable', _button('停用密钥箱（保留数据）', True), return_view='sync_hub')
     else:
         fields = (_field('remote_url', '密钥箱私有 Git 仓库', value=cfg.get('remote_url', ''), required=True, placeholder='git@github.com:you/vault.git')
                   + _field('path', '独立本地目录（绝对路径）', value=cfg.get('path', ''), required=True)
                   + _field('branch', '分支', value=cfg.get('branch', 'main'), required=True)
+                  + '<div class="field-group"><label class="field-label" for="vault-auto_sync">自动同步密文（可选，默认关闭）</label>'
+                    '<select id="vault-auto_sync" name="auto_sync"><option value="false" selected>关闭（手动拉取/推送）</option>'
+                    '<option value="true">开启（读写与 umem sync 自动拉取/推送密文）</option></select></div>'
                   + _button('连接仓库并启用密钥箱'))
         content += _form(token, 'configure', fields, return_view='sync_hub')
     return content + '</section>'
@@ -102,10 +110,15 @@ def render_panel(token, key='primary', result=None):
                   + '<div class="field-group"><label class="field-label" for="vault-value">凭据内容（写入时填写 JSON）</label><textarea id="vault-value" name="value" rows="5" spellcheck="false" autocomplete="off" placeholder="{}"></textarea></div>'
                   + _password('use') + _button('解锁并执行本次操作'))
         out += _form(token, 'use', fields)
-    out += '</section><section class="hub-section"><h2 class="hub-section-title">密文跨设备同步</h2>'
+    auto_on = bool(status.get('auto_sync', False))
+    out += '</section><section class="hub-section"><div class="hub-toolbar"><h2 class="hub-section-title">密文跨设备同步</h2>'
+    out += f'<span class="meta-chip">{"自动同步：已开启" if auto_on else "自动同步：已关闭（默认）"}</span></div>'
     out += '<p>' + ('有本地修改，等待推送。' if status['dirty'] else '本地与上次同步版本一致。') + '</p>'
+    toggle_val = 'false' if auto_on else 'true'
+    toggle_label = '关闭自动同步' if auto_on else '开启自动同步'
+    out += _form(token, 'auto_sync', f'<input type="hidden" name="auto_sync" value="{toggle_val}">' + _button(toggle_label, True))
     out += _form(token, 'pull', _button('拉取最新版密文', True)) + _form(token, 'push', _button('推送为唯一当前版本'))
-    out += '<p class="field-hint">此仓库的当前分支只有一个无父提交。远端缓存或旧克隆仍可能保留旧密文。</p></section>'
+    out += '<p class="field-hint">开启自动同步后，查询/读取与写入前会自动拉取最新密文，写入后自动推送，且随 umem sync 联动；此仓库当前分支仅保留一个无父提交。</p></section>'
     if status['initialized']:
         fields = (_password('rekey') + _field('new_password', '新主密码', kind='password', required=True, prefix='rekey')
                   + _field('confirm_password', '再次输入新主密码', kind='password', required=True, prefix='rekey')
@@ -122,7 +135,11 @@ def render(token, result=None, **kwargs):
 def action(fields):
     v, op = vault.Vault(), fields.get('op')
     if op == 'configure':
-        return v.configure(fields.get('remote_url', ''), fields.get('path', ''), fields.get('branch', 'main'))
+        auto_raw = fields.get('auto_sync')
+        auto_flag = None if auto_raw in (None, '') else (str(auto_raw).lower() == 'true')
+        return v.configure(fields.get('remote_url', ''), fields.get('path', ''), fields.get('branch', 'main'), auto_sync=auto_flag)
+    if op == 'auto_sync':
+        return v.set_auto_sync(str(fields.get('auto_sync', '')).lower() == 'true')
     if op == 'disable':
         return v.disable()
     if op == 'pull':
