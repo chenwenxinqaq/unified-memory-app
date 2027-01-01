@@ -366,7 +366,8 @@ class EnvironmentNavigationTests(unittest.TestCase):
         self.lib.store.upsert_entry("L0", "policy", "Release", "人工确认", "值班负责人确认", scope="global")
         item = self.lib.read_topic("constraints/policy.md")
         self.start()
-        html = self.fetch("/?topic=constraints/policy.md")[1]
+        from tests.native_page import rendered
+        html = rendered(self.fetch("/?topic=constraints/policy.md")[1])
         select = html.split('id="share-target-layer"')[1].split("</select>")[0]
         self.assertIn('<option value="">', select)
         self.assertIn('<option value="L1">', select)

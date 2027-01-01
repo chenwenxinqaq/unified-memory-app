@@ -6,7 +6,7 @@ Domain-specific renderers live under ``manager/ui/``:
 - ``ui.skills``: skill search, documents and client status
 - ``ui.navigation``: desktop navigation, status strip and result layout
 - ``ui.editor``: memory/index forms, detail metadata, entry cards, links, version history
-- ``ui.sync_views``: Git sync status bar, Sync Hub, conflict diff/merge, share dialog
+- ``unimem.app``: sync, conflict, sharing, skills and client snapshots
 - ``ui.pages``: JSON page boundary for native ES modules
 - ``ui.activity``: AI activity feed, usage stats, 7-day trend, lint health, overview
 """
@@ -49,9 +49,7 @@ from ui.editor import (
 )
 from unimem.app.sync_service import hub_state
 from unimem.app.conflicts import conflict_state
-from ui.sync_views import (
-    render_share_dialog_html,
-)
+from unimem.app.sharing import share_state
 from ui.review_actions import render_l0_review, render_upkeep_panel
 from unimem.app.import_service import inbox_state
 from ui.activity import activity_state, _ref_link
@@ -591,16 +589,11 @@ def render(
                         {return_fields}{hidden("topic", t_entry.path)}{hidden("revision", t_entry.revision)}
                         <button class="action-menu-item" type="submit">归档至 L4</button>
                       </form>"""
-                writable_shared = [
-                    (lk, lib)
-                    for lk, lib in libraries.items()
-                    if lib.role == "shared" and not lib.is_readonly
-                ]
-                share_btn = ""
-                share_dialog = ""
-                if library.role == "personal" and writable_shared and not t_entry.environment_id:
+                share = share_state(libraries, key, t_entry)
+                share_btn = share_dialog = ""
+                if share:
                     share_btn = '<button class="btn btn-secondary btn-compact" type="button" commandfor="share-dialog" command="show-modal" aria-label="分享到共享库">分享</button>'
-                    share_dialog = render_share_dialog_html(token, key, t_entry, writable_shared)
+                    share_dialog = Page("share", share).mount(token, embedded=True)
                 detail_toolbar = f"""
                   <a class="btn wb-compose btn-compact" href="{escape(edit_topic_href)}" aria-label="编辑记忆">{workbench.icon("edit")}编辑</a>
                   {verify_btn if not signal.needs_review else ""}

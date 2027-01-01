@@ -126,7 +126,6 @@ from views import (  # noqa: E402
     render_layer_radios,
     render_memory_editor_html,
     render_scope_radios,
-    render_share_dialog_html,
     render_skills_tab,
     render_topic_links_html,
     render_topic_versions_html,

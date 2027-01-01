@@ -2,68 +2,6 @@
 (() => {
   const { currentLibraryKey } = window.__umemUi;
 
-  function bindShare(root) {
-    const share = root.querySelector("#share-dialog .share-form");
-    if (!share) return;
-    const library = share.elements.target_library;
-    const layer = share.elements.target_layer;
-    const source = layer.dataset.source;
-    const confirmChange = share.elements.confirm_layer_change;
-    const hint = share.querySelector("#share-layer-hint");
-    const existingHint = share.querySelector("#share-existing");
-    const overwrite = share.elements.overwrite;
-
-    function updateShare() {
-      const changed = !!layer.value && layer.value !== source;
-      const selected = library.selectedOptions[0].dataset;
-      const existing = JSON.parse(selected.existing);
-      const canOverwrite = !!existing.revision && existing.layer === layer.value;
-      const blocked = existing.blocked || (!!existing.revision && !canOverwrite);
-      share.elements.target_mount.value = selected.mount;
-      share.elements.target_revision.value = canOverwrite ? existing.revision : "";
-      overwrite.checked = false;
-      overwrite.disabled = !canOverwrite;
-      overwrite.required = canOverwrite;
-      share.querySelector("#share-overwrite").hidden = !canOverwrite;
-      share.querySelector("button[type=submit]").disabled = !!blocked;
-      existingHint.hidden = !blocked && !canOverwrite;
-      existingHint.textContent = "";
-      if (existing.blocked) {
-        existingHint.textContent = "此库无法使用同名条目，请换一个目标库。";
-      } else if (existing.revision) {
-        const link = document.createElement("a");
-        link.href = "/?" + new URLSearchParams({library: library.value, topic: existing.path}) + "#detail-title";
-        link.target = "_blank";
-        link.rel = "noopener";
-        link.textContent = "查看「" + existing.title + "」";
-        existingHint.append(link, " · " + existing.layer);
-        if (existing.updated) existingHint.append(" · 更新于 " + existing.updated.slice(0, 16).replace("T", " "));
-        if (!canOverwrite) existingHint.append("。请核对同名条目，只有选择相同类别才能覆盖。");
-      }
-      confirmChange.checked = false;
-      confirmChange.required = changed;
-      share.querySelector("#share-layer-change").hidden = !changed;
-      if (layer.options.length === 1) hint.textContent = "此库没有可写类别，请换一个目标库。";
-      else if (!layer.value) hint.textContent = "请为副本选择合适的类别。";
-      else hint.textContent = changed ? "仅更改副本的类别，个人记忆保留原类别。" : "副本与原文的类别相同。";
-    }
-
-    function selectLibrary() {
-      const labels = JSON.parse(library.selectedOptions[0].dataset.layers);
-      layer.replaceChildren(new Option("请选择共享副本的类别", ""));
-      for (const [id, label] of Object.entries(labels)) layer.add(new Option(label, id));
-      layer.value = Object.hasOwn(labels, source) ? source : "";
-      updateShare();
-      if (!layer.value && layer.options.length > 1) hint.textContent = "此库不接受原类别，请为副本选择合适的类别。";
-    }
-    library.addEventListener("change", selectLibrary);
-    layer.addEventListener("change", updateShare);
-    share.closest("dialog").addEventListener("close", selectLibrary);
-    selectLibrary();
-  }
-  bindShare(document);
-  window.__umemUi.bindShare = bindShare;
-
   const syncNotices = document.getElementById("sync-notices");
   const syncCards = new Map();
   let dismissedJobs = [];

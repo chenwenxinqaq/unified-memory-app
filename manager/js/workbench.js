@@ -141,7 +141,7 @@
       const hadFocus = documentPane().contains(document.activeElement);
       documentPane().replaceWith(article);
       window.__umemUi.bindDialogs(article);
-      window.__umemUi.bindShare(article);
+      document.dispatchEvent(new CustomEvent("umem:document", {detail:article}));
       reader.scrollTop = 0;
       if (mode === "history") {
         const explicit = Boolean(identity(location.href));
@@ -352,6 +352,7 @@
       } else if (successor) successor.focus({ preventScroll: true });
       stopPreview();
       documentPane().replaceWith(page.querySelector(".wb-document"));
+      document.dispatchEvent(new CustomEvent("umem:document", {detail:documentPane()}));
       reader.querySelector(".wb-placeholder").replaceWith(page.querySelector(".wb-placeholder"));
       reader.scrollTop = 0;
       list.dataset.listUrl = nextList.dataset.listUrl;

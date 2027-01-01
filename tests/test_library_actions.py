@@ -1,6 +1,5 @@
 """Open manager forms against disposable libraries, then change their targets."""
 
-from html import unescape
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -170,12 +169,28 @@ class LibraryActionTests(unittest.TestCase):
         return err.exception.read().decode()
 
     def share_fields(self):
-        html = self.request("/?topic=" + self.path).split('class="share-form">')[1]
-        existing = json.loads(unescape(re.search(r'data-existing="([^"]*)"', html)[1]))
+        html = rendered(self.request("/?topic=" + self.path)).split('class="share-form">')[1]
+        inputs = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', html))
         return dict(library="primary", target_library="team", target_layer="L1", topic=self.path,
-                    revision=re.search(r'name="revision" value="([^"]+)"', html)[1],
-                    target_mount=re.search(r'data-mount="([^"]+)"', html)[1],
-                    target_revision=existing.get("revision", ""))
+                    revision=inputs["revision"], target_mount=inputs["target_mount"],
+                    target_revision=inputs["target_revision"])
+
+    def test_shared_preview_does_not_offer_personal_or_blocked_content(self):
+        from unimem.app.sharing import share_state
+        from tests.native_page import view
+
+        entry = self.personal.read_topic(self.path)
+        self.assertIsNone(share_state(self.libs, "team", entry))
+        self.personal.store.upsert_entry("L1", "local", "Here", "steps", "Only here", scope="local")
+        local = self.personal.read_topic("methods/local.md")
+        self.assertIsNone(share_state(self.libs, "primary", local))
+        with patch("unimem.app.sharing.share_target", return_value={"blocked": True}):
+            share = share_state(self.libs, "primary", entry)
+        self.assertNotIn("Source body", json.dumps(share))
+        self.assertEqual([item["key"] for item in share["targets"]], ["team"])
+        doc = view("share", share, lang="en")
+        self.assertIn("Choose another library", doc)
+        self.assertIn('type="submit" disabled', doc)
 
     def test_share_overwrite_binds_the_reviewed_version_and_destination(self):
         create = self.share_fields()

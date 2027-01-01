@@ -15,13 +15,14 @@ class Page:
     def snapshot(self):
         return {"page": self.name, "data": self.data}
 
-    def mount(self, token):
+    def mount(self, token, *, embedded=False):
         # Keep the payload inert even for literal </template>, entities and drafts.
         payload = json.dumps(self.snapshot(), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        script = "" if embedded else f'<script type="module" src="/js/{escape(self.name)}/main.js"></script>'
         return (f'<div id="page-root" data-page="{escape(self.name)}" data-csrf="{escape(token)}" translate="no">'
                 '<noscript>请启用 JavaScript。 / Please enable JavaScript.</noscript></div>'
                 f'<template id="page-state">{escape(payload, quote=False)}</template>'
-                f'<script type="module" src="/js/{escape(self.name)}/main.js"></script>')
+                f"{script}")
 
 
 def legacy_header(desktop, heading, badges, meta, cta, toolbar):

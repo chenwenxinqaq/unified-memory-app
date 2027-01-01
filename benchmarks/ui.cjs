@@ -533,6 +533,23 @@ class Scenario {
       await this.editor.locator("[name=library]").inputValue() === library;
   }
 
+  async checkShare() {
+    const { page, report: { tests } } = this;
+    const dialog = page.locator("#share-dialog");
+    const dest = dialog.locator("#share-target-lib");
+    const layer = dialog.locator("#share-target-layer");
+    const previous = await dialog.locator("[name=target_mount]").inputValue();
+    const change = dialog.locator("[name=confirm_layer_change]");
+    const different = await layer.evaluate(select =>
+      Array.from(select.options).find(o => o.value && o.value !== select.value).value);
+    await layer.selectOption(different);
+    tests.share_consent = await change.isVisible() && await change.evaluate(c => c.required && !c.checked);
+    await change.check();
+    await dest.selectOption({index:1});
+    tests.share_reset = !(await change.isChecked()) && await dialog.locator("[name=target_mount]").inputValue() !== previous;
+    tests.share_unwritable = await dest.locator('option[value="design"]').count() === 0;
+  }
+
   async checkPhoneActions() {
     const { page, size, report: { tests } } = this;
     const summary = page.locator(".detail-actions summary");
@@ -559,6 +576,7 @@ class Scenario {
     await this.screenshot("more");
     await share.tap();
     await page.locator("#share-dialog[open]").waitFor();
+    await this.checkShare();
     await page.keyboard.press("Escape");
     tests.phone_dialog = await summary.evaluate(e => e === document.activeElement && !e.parentElement.open);
     await summary.press("Enter");
@@ -622,6 +640,14 @@ class Scenario {
       const actions = page.locator(".sheet-actions .btn:visible, .detail-actions .btn:visible");
       const narrowTools = this.size.width <= 540 || await page.locator(".wb-reader").evaluate(e => e.clientWidth < 415);
       tests.reader_more = await page.locator(".detail-actions .action-menu-pop :is(button[data-copy-target],button[commandfor='share-dialog'])").count() === (narrowTools ? 2 : 0);
+      if (!narrowTools) {
+        const share = page.locator('.detail-actions > [commandfor="share-dialog"]');
+        await share.press("Enter");
+        await page.locator("#share-dialog[open]").waitFor();
+        await this.checkShare();
+        await page.keyboard.press("Escape");
+        tests.share_focus = await share.evaluate(e => e === document.activeElement);
+      }
       tests.action_hierarchy = await actions.evaluateAll((buttons, expected) =>
         buttons.length === expected && buttons[0].classList.contains("wb-compose") &&
         buttons.slice(1).every(e => e.classList.contains("btn-secondary")) &&
