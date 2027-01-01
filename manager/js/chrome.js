@@ -14,20 +14,23 @@
   function write(key, value) {
     window.saveUmemAppearance?.(brand+key, value);
   }
+  let theme = window.umemTheme(read('theme'));
   let tone = read('tone') || 'auto';
   let density = read('density') === 'dense' ? 'dense' : 'regular';
   let reduce = read('reduce') === '1';
   let narrow = read('rail') === 'small';
   function render() {
     const dark = tone === 'dark' || (tone === 'auto' && system.matches);
+    html.dataset.theme = theme;
     html.dataset.tone = dark ? 'dark' : 'light';
     html.dataset.density = density;
     html.dataset.calm = reduce || calm.matches ? 'yes' : 'no';
     html.dataset.rail = narrow ? 'small' : 'full';
-    const theme = one('.theme-switch');
-    if (!theme) return;
-    theme.title = dark ? '切换浅色外观' : '切换深色外观';
-    theme.setAttribute('aria-label', theme.title);
+    const toneSwitch = one('.theme-switch');
+    if (!toneSwitch) return;
+    toneSwitch.title = dark ? '切换浅色外观' : '切换深色外观';
+    toneSwitch.setAttribute('aria-label', toneSwitch.title);
+    for (const b of all('[data-theme-choice]')) b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme));
     for (const b of all('[data-tone-choice]')) b.setAttribute('aria-pressed', String(b.dataset.toneChoice === tone));
     for (const b of all('[data-density-choice]')) b.setAttribute('aria-pressed', String(b.dataset.densityChoice === density));
     const motion = one('input[name="reduce-animation"]');
@@ -52,6 +55,9 @@
       if (e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom) dialog.close();
     }
     const button=e.target.closest('button');
+    if (button?.dataset.themeChoice) {
+      theme=window.umemTheme(button.dataset.themeChoice);write('theme',theme);render();
+    }
     if (button?.dataset.toneChoice) {
       tone=button.dataset.toneChoice;write('tone',tone);render();
     }
@@ -69,7 +75,8 @@
   system.addEventListener('change',render);
   calm.addEventListener('change',render);
   window.addEventListener('storage', e=>{
-    if (!e.key?.startsWith(brand)) return;
+    if (e.key !== null && !e.key.startsWith(brand)) return;
+    theme=window.umemTheme(read('theme'));
     tone=read('tone')||'auto';
     density=read('density')||'regular';
     reduce=read('reduce')==='1';
@@ -141,10 +148,6 @@
   }
   const railActive=one('.wb-rail-scroll a[aria-current]',rail);
   if (railActive) {
-    const mark=document.createElement('i');
-    mark.className='nav-indicator';
-    mark.setAttribute('aria-hidden','true');
-    railActive.append(mark);
     // Compact mode changes both section headings and the footer height. Keep
     // the selected link inside the scrollable part without moving the page.
     const scroller=railActive.closest('.wb-rail-scroll');

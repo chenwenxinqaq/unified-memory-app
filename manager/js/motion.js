@@ -48,6 +48,14 @@
     main.querySelectorAll('.quota-kpi').forEach((k,i) => {
       if (one('svg', k)) return;
       one('span', k).prepend(icon(glyphs[i]));
+      if (k.hasAttribute('data-percent')) {
+        const meter = svg('svg', {class:'kpi-meter',viewBox:'0 0 48 48','aria-hidden':true,fill:'none','stroke-width':4});
+        const circle = {cx:24,cy:24,r:21,pathLength:100};
+        const percent = Math.max(0, Math.min(100, Number(k.dataset.percent)));
+        meter.append(svg('circle', circle));
+        if (percent) meter.append(svg('circle', {...circle, 'stroke-dasharray':percent+' 100'}));
+        k.append(meter);
+      }
       const note = one('small', k);
       note.title = note.textContent;
       if (i === 3) note.textContent = note.title.replace('Antigravity · ', 'AGY · ').replace('Gemini Models', 'Gemini');
@@ -213,11 +221,15 @@
         board.append(svg('line',{class:'axis-grid',x1:axisX,x2:end,y1:y,y2:y}),
           svg('text',{class:'axis-label',x:0,y:y+4},compact(v)));
       }
-      const labels=Math.max(2, Math.min(rows.length,Math.floor((end-axisX)/(monthly?61:48))+1));
+      // Keep every day on the weekly axis. At phone widths the endpoints
+      // supply the month, leaving room for each intervening day number.
+      const week=!monthly && rows.length===7;
+      const labels=week?7:Math.max(2, Math.min(rows.length,Math.floor((end-axisX)/(monthly?61:48))+1));
       // End points always get their own ticks, independent of viewport and bucket count.
       const ticks=new Set(Array.from({length:labels},(_,n)=>Math.round(n*(rows.length-1)/(labels-1))));
       for(const index of ticks) {
-        const d=rows[index].date.replace('-','/');
+        const date=rows[index].date;
+        const d=week && gap<36 && index>0 && index<rows.length-1 ? date.slice(-2) : date.replace('-','/');
         board.append(svg('text',{class:'axis-label','text-anchor':'middle',x:X(index),y:H-4},d));
       }
       const dots=[],stacks=[];

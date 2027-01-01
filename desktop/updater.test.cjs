@@ -119,7 +119,7 @@ test('reject old or mixed external backends before starting a manager or doctor'
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
 });
 
-test('only the seven display settings survive a desktop port change', async t => {
+test('only allowlisted display settings survive a desktop port change', async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'umem-look-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const file = path.join(base, 'prefs.json');
@@ -141,6 +141,8 @@ test('only the seven display settings survive a desktop port change', async t =>
   assert.equal(await save({ ...event, sender: {} }, 'umem-ui-tone', 'dark'), false);
   assert.equal(await save({ sender, senderFrame: { url: 'http://127.0.0.1:2345/' } }, 'umem-ui-tone', 'dark'), false);
   assert.equal(await save(event, 'umem-ui-tone', 'arbitrary'), false);
+  assert.equal(await save(event, 'umem-ui-theme', 'arbitrary'), false);
+  assert.equal(await save(event, 'umem-ui-theme', 'classic'), true);
   assert.equal(await save(event, 'umem-ui-query', 'arbitrary'), false);
   assert.equal(await save(event, '__proto__', 'dark'), false);
   assert.equal(await save(event, 'umem-ui-tone', ['dark']), false);
@@ -153,7 +155,7 @@ test('only the seven display settings survive a desktop port change', async t =>
     rebuildTrayMenu = () => { sender.tray = formatUpdateMenuLabel(null); };
   `, desktop);
   const selected = {
-    'umem-ui-language': 'en', 'umem-ui-tone': 'dark', 'umem-ui-density': 'dense', 'umem-ui-rail': 'small',
+    'umem-ui-language': 'en', 'umem-ui-theme': 'bento', 'umem-ui-tone': 'dark', 'umem-ui-density': 'dense', 'umem-ui-rail': 'small',
     'umem-ui-reduce': '1', 'umem-quota-kind': 'bars', 'umem-skill-view': 'list',
   };
   for (const [key, choice] of Object.entries(selected)) assert.equal(await save(event, key, choice), true);

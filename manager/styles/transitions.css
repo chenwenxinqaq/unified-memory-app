@@ -1,6 +1,5 @@
 /* Same-origin page changes stay native: history, scroll restoration and editor
    guards still belong to the browser. Motion can be switched off at any time. */
-@view-transition {navigation:auto}
 @keyframes page-in {from {opacity:0}}
 @keyframes page-out {to {opacity:0}}
 @keyframes arrive {from {opacity:.08;translate:0 6px}}
@@ -16,17 +15,18 @@
 @keyframes draw-tab {from {scale:.2 1;opacity:.25}}
 @keyframes switch-icon {from {rotate:-30deg;scale:.65;opacity:.2}}
 
-.nav-indicator {
+/* The selected link is server-rendered. Its marker must exist at first paint. */
+.wb-rail-scroll a[aria-current]::before {
+  content:"";
   position:absolute;inset-inline-start:0;top:calc(50% - 8px);width:2px;height:16px;
-  border-radius:8px;background:#afbcff;pointer-events:none;
+  border-radius:8px;background:var(--rail-marker,#afbcff);pointer-events:none;
 }
 .wb-rail-scroll {overflow-x:clip}
 @media(min-width:600px) and (prefers-reduced-motion:no-preference){
-  /* One marker, regardless of which section owns the selected page. */
-  html[data-calm=no] .nav-indicator {view-transition-name:rail-marker}
-  html[data-calm=no]::view-transition-group(rail-marker) {animation-duration:.28s;animation-timing-function:var(--ease)}
-  html[data-calm=no]::view-transition-old(root) {animation:page-out 110ms ease-in both}
-  html[data-calm=no]::view-transition-new(root) {animation:page-in 165ms ease-out both}
+  html:not([data-calm=yes]) .wb-rail-scroll a[aria-current]::before {view-transition-name:rail-marker}
+  html:not([data-calm=yes])::view-transition-group(rail-marker) {animation-duration:.28s;animation-timing-function:var(--ease)}
+  html:not([data-calm=yes])::view-transition-old(root) {animation:page-out 110ms ease-in both}
+  html:not([data-calm=yes])::view-transition-new(root) {animation:page-in 165ms ease-out both}
   html.ui-live[data-calm=no] body:has(.wb-rail) {transition:padding-left var(--medium) var(--ease)}
   html.ui-live[data-calm=no] .wb-rail {transition:width var(--medium) var(--ease),padding var(--medium) var(--ease)}
 }

@@ -80,6 +80,7 @@ PUBLIC_FILES = (
     "manager/styles/layout.css",
     "manager/styles/prose.css",
     "manager/styles/tokens.css",
+    "manager/styles/bento.css",
     "manager/styles/views.css",
     "manager/styles/feed.css",
     "manager/styles/sync.css",

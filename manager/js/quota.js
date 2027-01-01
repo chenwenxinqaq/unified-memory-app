@@ -40,6 +40,11 @@
     return Math.abs(num - Math.round(num)) < 0.05 ? `${Math.round(num)}%` : `${num.toFixed(1)}%`;
   }
 
+  function quotaLabel(value, metric) {
+    if (!Number.isFinite(value)) return "—";
+    return (metric === "used" ? "已用 " : "剩余 ") + formatPct(value);
+  }
+
   function windowLabel(days) {
     return Number(days) === 0 ? "全部" : `近 ${days} 天`;
   }
@@ -95,8 +100,9 @@
     const wLabel = windowLabel(days);
     if (colPeriodEl) colPeriodEl.textContent = wLabel;
 
-    const makeKpi = (cls, label, val, sub, title) => {
+    const makeKpi = (cls, label, val, sub, title, percent) => {
       const box = el("div", cls);
+      if (Number.isFinite(percent)) box.dataset.percent = percent.toFixed(1);
       box.appendChild(el("span", "", label));
       const strong = el("strong", "", val);
       if (title) strong.title = title;
@@ -108,16 +114,16 @@
     const frag = document.createDocumentFragment();
     frag.appendChild(makeKpi("quota-kpi", "今日 Token", formatTokens(s.today_tokens), `${s.today_turns || 0} 轮`, Number(s.today_tokens || 0).toLocaleString()));
     frag.appendChild(makeKpi("quota-kpi", `${wLabel} Token`, formatTokens(s.period_tokens), `${s.active_count || 0} / ${s.enabled_count || 0} 端活跃`, Number(s.period_tokens || 0).toLocaleString()));
-    const cacheVal = s.period_cache_hit_rate != null ? `${(s.period_cache_hit_rate * 100).toFixed(1)}%` : "—";
-    frag.appendChild(makeKpi("quota-kpi", "缓存命中", cacheVal, `命中 ${formatTokens(s.period_cached_input_tokens)}`));
+    const cache = s.period_cache_hit_rate == null ? null : s.period_cache_hit_rate * 100;
+    const cacheVal = cache == null ? "—" : `${cache.toFixed(1)}%`;
+    frag.appendChild(makeKpi("quota-kpi", "缓存命中", cacheVal, `命中 ${formatTokens(s.period_cached_input_tokens)}`, null, cache));
 
-    const tight = s.tightest_quota;
-    if (tight) {
-      const tv = metric === "used" ? `已用 ${formatPct(tight.used_percent)}` : `剩余 ${formatPct(tight.remaining_percent)}`;
-      frag.appendChild(makeKpi(`quota-kpi quota-stat-${tight.severity}`, "最紧张的额度", tv, [...new Set([tight.display_name, tight.group, tight.window])].join(" · ")));
-    } else {
-      frag.appendChild(makeKpi("quota-kpi", "最紧张的额度", "—", "暂无本地套餐记录"));
-    }
+    const tight = s.tightest_quota || {};
+    const percent = tight[metric + "_percent"];
+    const parts = [tight.display_name, tight.group, tight.window].filter(Boolean);
+    const cls = Number.isFinite(percent) ? `quota-kpi quota-stat-${tight.severity || "ok"}` : "quota-kpi";
+    frag.appendChild(makeKpi(cls, "最紧张的额度", quotaLabel(percent, metric),
+      [...new Set(parts)].join(" · ") || "暂无本地套餐记录", null, percent));
     summaryEl.replaceChildren(frag);
   }
 
@@ -171,18 +177,17 @@
       sum.appendChild(el("span", "qr-num qr-dim", cTxt));
 
       const stSpan = el("span", "qr-status");
+      const w = item.quota?.tightest;
+      const percent = w?.[metric + "_percent"];
       if (!item.enabled) {
         stSpan.appendChild(el("span", "quota-dim", "已关闭"));
       } else if (item.status === "not_installed") {
         stSpan.appendChild(el("span", "quota-dim", "未检测到"));
-      } else if (item.quota && item.quota.tightest) {
-        const w = item.quota.tightest;
-        const rem = Number(w.remaining_percent ?? 0);
-        const used = Number(w.used_percent ?? 100 - rem);
+      } else if (Number.isFinite(percent)) {
         const sev = w.severity || "ok";
         const passed = Boolean(w.passed_reset);
-        const barW = Math.max(0, Math.min(100, metric === "used" ? used : rem));
-        const pctTxt = metric === "used" ? `用 ${formatPct(used)}` : `剩 ${formatPct(rem)}`;
+        const barW = Math.max(0, Math.min(100, percent));
+        const pctTxt = (metric === "used" ? "用 " : "剩 ") + formatPct(percent);
         const rst = formatResetShort(w.reset_at, passed);
         const wrap = el("span", `quota-inline-bar quota-sev-${sev}${passed ? " is-passed" : ""}`);
         wrap.title = `${w.group} · ${w.label || ""} · ${rst.title}`;
@@ -199,7 +204,7 @@
         }
         stSpan.appendChild(wrap);
       } else {
-        const status = el("span", "quota-dim", item.quota_status);
+        const status = el("span", "quota-dim", item.quota_status || "—");
         status.title = item.quota_hint || "";
         stSpan.appendChild(status);
       }
@@ -219,7 +224,7 @@
           for (const group of item.quota.groups) {
             for (const win of group.windows) {
               const line = el("div", "quota-detail-strip");
-              const pct = metric === "used" ? `已用 ${formatPct(win.used_percent)}` : `剩余 ${formatPct(win.remaining_percent)}`;
+              const pct = quotaLabel(win[metric + "_percent"], metric);
               line.appendChild(el("span", "", `${group.name} · ${win.label}`));
               line.appendChild(el("b", "", win.passed_reset ? "已过重置，待更新" : pct));
               if (!win.passed_reset) line.appendChild(el("span", "", formatResetShort(win.reset_at, false).title));

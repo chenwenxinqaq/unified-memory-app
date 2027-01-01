@@ -992,6 +992,64 @@ class Scenario {
     await select("zh-CN");
   }
 
+  async theme() {
+    const { page, report: { tests } } = this;
+    await this.go({ view: "new" });
+    const field = this.editor.locator("#body");
+    const draft = "未保存的草稿";
+    await field.fill(draft);
+    const appearance = () => page.evaluate(() => {
+      const { theme, tone } = document.documentElement.dataset;
+      const choice = document.querySelector('[data-theme-choice][aria-pressed=true]');
+      return { theme, tone, selected: choice?.dataset.themeChoice,
+        color: getComputedStyle(document.querySelector(".wb-rail")).backgroundColor };
+    });
+    const original = await appearance();
+    await page.locator(".view-options").click();
+    await page.locator('[data-theme-choice="bento"]').click();
+    const bento = await appearance();
+    tests.theme_live = bento.theme === "bento" && bento.selected === "bento" &&
+      bento.tone === original.tone && bento.color !== original.color;
+    const choices = page.locator(".setting-pills:has([data-theme-choice])");
+    const selectedIsVisible = group => {
+      const selected = getComputedStyle(group.querySelector('[aria-pressed="true"]'));
+      const other = getComputedStyle(group.querySelector('[aria-pressed="false"]'));
+      return getComputedStyle(group, "::before").content === "none" &&
+        selected.backgroundColor !== other.backgroundColor && selected.backgroundColor !== selected.color &&
+        group.scrollWidth <= group.clientWidth + 1;
+    };
+    // Exercise more choices than the sliding track supports without adding a real theme.
+    await choices.evaluate(group => {
+      const extra = group.cloneNode(false);
+      extra.id = "test-many-themes";
+      for (const name of ["Classic", "Bento", "Ocean", "Mint", "Slate"]) {
+        const button = document.createElement("button");
+        button.textContent = name;
+        button.setAttribute("aria-pressed", String(name === "Slate"));
+        extra.append(button);
+      }
+      group.after(extra);
+    });
+    const extra = page.locator("#test-many-themes");
+    tests.theme_many_options = await extra.evaluate(selectedIsVisible);
+    await extra.evaluate(group => group.remove());
+    await page.emulateMedia({forcedColors: "active"});
+    try {
+      tests.theme_forced_colors = await choices.evaluate(selectedIsVisible);
+    } finally {
+      await page.emulateMedia({forcedColors: "none"});
+    }
+    tests.theme_draft = await field.inputValue() === draft && await page.evaluate(() => window.__umemUi.hasDraft());
+    await page.keyboard.press("Escape");
+    await field.fill("");
+    await this.go({ topic: "projects/case-11.md" });
+    tests.theme_restored = (await appearance()).color === bento.color;
+    await this.capture("bento");
+    await page.locator(".view-options").click();
+    await page.locator('[data-theme-choice="classic"]').click();
+    tests.theme_classic = JSON.stringify(await appearance()) === JSON.stringify(original);
+  }
+
   finish() {
     const { metrics, tests, errors } = this.report;
     const failed = Object.keys(tests).filter(k => !tests[k]);
@@ -1044,6 +1102,7 @@ async function main() {
       await scenario.step("import", () => scenario.importDraft());
     }
     await Promise.all(scenarios.map(scenario => scenario.step("language", () => scenario.language())));
+    await Promise.all(scenarios.map(scenario => scenario.step("theme", () => scenario.theme())));
     const results = scenarios.map(scenario => scenario.finish());
     const passed = results.every(result => result.passed);
     writeJSON("summary", { passed, browser: browser.version(), results });

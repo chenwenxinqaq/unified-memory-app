@@ -121,7 +121,11 @@ def extras(key, screen="library"):
         <button type="button" data-language-choice="en" lang="en">English</button>
         <button type="button" data-language-choice="auto">跟随系统</button>
       </div></fieldset>
-      <fieldset><legend>外观</legend><div class="setting-pills">
+      <fieldset><legend>界面主题</legend><div class="setting-pills">
+        <button type="button" data-theme-choice="classic">{glyph("sidebar")}经典</button>
+        <button type="button" data-theme-choice="bento">{glyph("grid")}Bento</button>
+      </div></fieldset>
+      <fieldset><legend>明暗模式</legend><div class="setting-pills">
         <button type="button" data-tone-choice="auto">{glyph("auto")}自动</button>
         <button type="button" data-tone-choice="light">{glyph("sun")}浅色</button>
         <button type="button" data-tone-choice="dark">{glyph("theme")}深色</button>

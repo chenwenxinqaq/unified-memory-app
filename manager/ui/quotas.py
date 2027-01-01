@@ -33,6 +33,17 @@ def _format_pct(val: float) -> str:
     return f"{val:.1f}%"
 
 
+def _quota_percent(window: dict | None, metric: str) -> float | None:
+    value = window.get(metric + "_percent") if window else None
+    return value if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def _quota_label(value: float | None, metric: str) -> str:
+    if value is None:
+        return "—"
+    return ("已用 " if metric == "used" else "剩余 ") + _format_pct(value)
+
+
 def _window_label(days: int) -> str:
     if days == 0:
         return "全部"
@@ -100,18 +111,17 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
     period_txt = format_tokens(period["total_tokens"]) if period["total_tokens"] else "0"
 
     # Rightmost column: tightest current window, or crisp activity/status pill.
+    w = quota.get("tightest") if quota else None
+    percent = _quota_percent(w, metric)
     if not enabled:
         right_html = '<span class="quota-dim">已关闭</span>'
     elif item["status"] == "not_installed":
         right_html = '<span class="quota-dim">未检测到</span>'
-    elif quota and quota.get("tightest"):
-        w = quota["tightest"]
-        rem = float(w.get("remaining_percent", 0.0))
-        used = float(w.get("used_percent", 100.0 - rem))
+    elif percent is not None:
         sev = w.get("severity", "ok")
         passed = bool(w.get("passed_reset"))
-        bar_w = max(0.0, min(100.0, used if metric == "used" else rem))
-        pct_txt = f"用 {_format_pct(used)}" if metric == "used" else f"剩 {_format_pct(rem)}"
+        bar_w = max(0.0, min(100.0, percent))
+        pct_txt = ("用 " if metric == "used" else "剩 ") + _format_pct(percent)
         rst_short, rst_title = format_reset_short(w.get("reset_at"), passed_reset=passed, now_ts=now_ts)
         rst_html = f'<small title="{escape(rst_title)}">{escape(rst_short)}</small>' if rst_short else ""
         right_html = (
@@ -123,7 +133,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
         )
     else:
         right_html = (f'<span class="quota-dim" title="{escape(item["quota_hint"])}">'
-                      f'{escape(item["quota_status"])}</span>')
+                      f'{escape(item.get("quota_status") or "—")}</span>')
 
     # Expandable detail body (hidden by default so all 4 agents stay on one screen).
     detail_parts = []
@@ -141,8 +151,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
             for group in quota["groups"]:
                 for w in group["windows"]:
                     _, reset = format_reset_short(w.get("reset_at"), now_ts=now_ts)
-                    pct = ("已用 " + _format_pct(w["used_percent"]) if metric == "used"
-                           else "剩余 " + _format_pct(w["remaining_percent"]))
+                    pct = _quota_label(_quota_percent(w, metric), metric)
                     value = "已过重置，待更新" if w["passed_reset"] else pct
                     detail_parts.append(
                         f'<div class="quota-detail-strip"><span>{escape(group["name"])} · {escape(w["label"])}</span>'
@@ -314,26 +323,28 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
     metric = cfg["display_metric"]
     w_label = _window_label(days)
 
-    tight = summary.get("tightest_quota")
-    if tight:
-        t_val = f"已用 {_format_pct(tight['used_percent'])}" if metric == "used" else f"剩余 {_format_pct(tight['remaining_percent'])}"
-        t_sub = " · ".join(dict.fromkeys((tight["display_name"], tight["group"], tight["window"])))
-        t_cls = f"quota-kpi quota-stat-{tight['severity']}"
-    else:
-        t_val = "—"
-        t_sub = "暂无本地套餐记录"
-        t_cls = "quota-kpi"
+    tight = summary.get("tightest_quota") or {}
+    percent = _quota_percent(tight, metric)
+    tight_meter = f' data-percent="{percent:.1f}"' if percent is not None else ""
+    t_val = _quota_label(percent, metric)
+    parts = (tight[k] for k in ("display_name", "group", "window") if tight.get(k))
+    t_sub = " · ".join(dict.fromkeys(parts)) or "暂无本地套餐记录"
+    t_cls = "quota-kpi"
+    if percent is not None:
+        t_cls += f" quota-stat-{escape(tight.get('severity') or 'ok')}"
 
     cache_rate = summary.get("period_cache_hit_rate")
     cache_val = f"{cache_rate * 100:.1f}%" if cache_rate is not None else "—"
+    cache_meter = f' data-percent="{cache_rate * 100:.1f}"' if cache_rate is not None else ""
 
     range_btns = []
     for d_val in agent_quota.ALLOWED_LOOKBACK_DAYS:
         active = " is-active" if days == d_val else ""
+        range_label = f"统计近 {d_val} 天" if d_val else "全部时间"
         range_btns.append(
             f'<form class="quota-inline-form" method="post" action="/api/quotas/config" data-quota-range-form="{d_val}">'
             f'{hidden("csrf", token)}{hidden("library", key)}{hidden("enabled", "1")}{hidden("lookback_days", str(d_val))}'
-            f'<button class="quota-seg-btn{active}" type="submit">{escape(_window_label(d_val))}</button>'
+            f'<button class="quota-seg-btn{active}" type="submit" aria-label="{range_label}">{escape(_window_label(d_val))}</button>'
             f'</form>'
         )
 
@@ -444,12 +455,12 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
           <strong title="{summary['period_tokens']:,}">{escape(format_tokens(summary['period_tokens']))}</strong>
           <small>{summary['active_count']} / {summary['enabled_count']} 端活跃</small>
         </div>
-        <div class="quota-kpi">
+        <div class="quota-kpi"{cache_meter}>
           <span>缓存命中</span>
           <strong>{escape(cache_val)}</strong>
           <small>命中 {escape(format_tokens(summary['period_cached_input_tokens']))}</small>
         </div>
-        <div class="{t_cls}">
+        <div class="{t_cls}"{tight_meter}>
           <span>最紧张的额度</span>
           <strong>{escape(t_val)}</strong>
           <small>{escape(t_sub)}</small>
