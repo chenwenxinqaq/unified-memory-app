@@ -84,6 +84,59 @@ class EnvironmentNavigationTests(unittest.TestCase):
     def links(html):
         return [dict(parse_qsl(urlsplit(unescape(link)).query)) for link in re.findall(r'href="([^"]+)"', html)]
 
+    def test_markdown_note_links_respect_the_selected_scope_and_mount(self):
+        text = ("[本地](user-managed/note.md) · `user-managed/./note.md` · "
+                "[另一台](user-managed/memo.md) · `user-managed/missing.md`")
+
+        def links(env):
+            with patch.object(self.lib, "read_index", return_value=(text, {})):
+                page = manager.render(self.libs, "primary", "tok", agent_home=self.home,
+                                      view="index", env=env, data_only=True)
+            content = json.dumps(page["data"]["content"], ensure_ascii=False)
+            self.assertIn("另一台", content)
+            self.assertIn("user-managed/missing.md", content)
+            self.assertNotIn("entry=missing", content)
+            self.assertNotIn("Beta 手记", content)
+            return content
+
+        with patch.object(self.lib, "read", wraps=self.lib.read) as read:
+            default = links("")
+            self.assertEqual(default.count("entry=note"), 2)
+            self.assertNotIn("entry=memo", default)
+            self.assertEqual(read.call_count, 2)
+        other = links("other")
+        self.assertIn("entry=memo", other)
+        self.assertIn("env=other", other)
+        self.assertNotIn("entry=note", other)
+        self.assertNotIn("entry=", links("global"))
+        with patch.object(self.lib, "allow_user_managed", False):
+            self.assertNotIn("entry=", links(""))
+
+    def test_legacy_note_links_with_a_plain_topic_map(self):
+        href, _ = manager._resolve_internal_md_url(
+            "user-managed/note.md", ".", self.lib.root, {}, {"library": "primary"})
+        self.assertEqual(href, "/?library=primary&entry=note#detail-title")
+
+    def test_skill_links_keep_the_environment_but_not_skill_filters(self):
+        from unimem.app import control
+        from unimem.features.clients import state as clients
+
+        demo = self.lib.root / "skills" / "demo"
+        demo.mkdir(parents=True)
+        (demo / "SKILL.md").write_text(
+            "# Demo\n\n[other](user-managed/memo.md) and [local](user-managed/note.md) and [guide](methods/other.md)",
+            encoding="utf-8",
+        )
+        with patch.object(clients, "SKILLS_DIR", demo.parent), patch.object(control, "agent_specs", return_value={}):
+            page = dict(tab="skills", q="demo", skill_slug="demo")
+            current = self.links(self.render(**page))
+            other = self.links(self.render(**page, env="other"))
+        self.assertIn({"library": "primary", "entry": "note"}, current)
+        self.assertFalse(any(p.get("entry") == "memo" or "topic" in p for p in current))
+        self.assertIn({"library": "primary", "entry": "memo", "env": "other"}, other)
+        self.assertIn({"library": "primary", "topic": "methods/other.md", "env": "other"}, other)
+        self.assertFalse(any(p.get("entry") == "note" for p in other))
+
     def test_web_and_desktop_explicit_foreign_view_is_read_only(self):
         for desktop in (True, False):
             self.configure(desktop)
@@ -260,7 +313,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
                     self.assertIn("无法读取", page)
 
     def test_tooltip_does_not_recover_foreign_title(self):
-        body = "查看 `methods/other.md` 和 `methods/guide.md`"
+        body = "查看 `methods/other.md` 和 `methods/guide.md`，另有 `user-managed/note.md` 和 `user-managed/memo.md`"
         path = self.lib.save_topic("", "", "L1", "入口", "说明", body, scope="global")
         for desktop in (False, True):
             self.configure(desktop)
@@ -269,10 +322,14 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 self.assertNotIn("Case Beta", html)
                 self.assertIn("打开 Case portable", html)
                 self.assertNotIn("topic=methods%2Fother.md", html)
+                self.assertIn("entry=note", html)
+                self.assertNotIn("entry=memo", html)
         self.start()
         _, preview = self.fetch("/preview_markdown", body=body)
         self.assertNotIn("Case Beta", preview)
         self.assertIn("Case portable", preview)
+        self.assertIn("entry=note", preview)
+        self.assertNotIn("entry=memo", preview)
 
     def test_detail_and_search_use_the_same_snapshot_as_the_scope(self):
         original_read = self.lib.read_topic

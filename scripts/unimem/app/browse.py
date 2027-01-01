@@ -75,6 +75,18 @@ class VisibleTopicLinks:
         self.filters = filters
         self.current = current
         self.cache = {}
+        self.notes = {}
+
+    def note_visible(self, name):
+        """Check referenced notes once per request without retaining their bodies."""
+        if name not in self.notes:
+            try:
+                note = self.library.read(name)
+            except (ValueError, OSError):
+                self.notes[name] = False
+            else:
+                self.notes[name] = self.filters.accepts(note, self.library, self.current)
+        return self.notes[name]
 
     def __contains__(self, path):
         if path not in self.cache:

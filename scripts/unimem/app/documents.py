@@ -68,17 +68,24 @@ def _resolve(ref_text, base_rel_dir, root, topics, link_params):
         if resolved.is_relative_to(root_resolved):
             rel_posix = resolved.relative_to(root_resolved).as_posix()
             if link_params.get("tab") == "skills":
-                mem_params = {"library": link_params["library"]}
+                # Keep the environment that authorized the link, but leave skill filters behind.
+                filters = getattr(topics, "filters", None)
+                mem_params = {"library": link_params["library"], "env": filters.env if filters else ""}
             else:
                 mem_params = {k: v for k, v in link_params.items() if k != "tab"}
             if rel_posix == "MEMORY.md":
                 return [query(**mem_params, view="index") + "#detail-title", "open", "MEMORY.md"]
+            if rel_posix.startswith("user-managed/") and len(Path(rel_posix).parts) == 2:
+                name = Path(rel_posix).stem
+                # Native requests use a scoped resolver. Legacy render helpers accept a plain topic map.
+                visible = getattr(topics, "note_visible", None)
+                if visible is not None and not visible(name):
+                    return None
+                return [query(**mem_params, entry=name) + "#detail-title", "openNote", rel_posix]
             if rel_posix in topics:
                 topic_obj = topics[rel_posix]
                 title = getattr(topic_obj, "title", "") or rel_posix
                 return [query(**mem_params, topic=rel_posix) + "#detail-title", "open", title]
-            if rel_posix.startswith("user-managed/") and len(Path(rel_posix).parts) == 2:
-                return [query(**mem_params, entry=Path(rel_posix).stem) + "#detail-title", "openNote", rel_posix]
     return None
 
 
