@@ -54,8 +54,8 @@
 .sync-hub .form-row-two {grid-template-columns:minmax(0,1.65fr) minmax(200px,1fr);gap:16px;align-items:start}
 :is(.sync-hub,.conflict-card,.share-form) .field-group {gap:7px;grid-template-columns:minmax(0,1fr)}
 :is(.sync-hub,.conflict-card,.share-form) .field-label {font-size:13px;line-height:1.5;font-weight:570}
-:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],select,textarea) {min-width:0;max-width:100%;width:100%;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;line-height:1.5;padding:10px 12px}
-:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],select,textarea):focus {border-color:var(--primary)}
+:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],input[type=password],select,textarea) {min-width:0;max-width:100%;width:100%;background:var(--surface);border:1px solid var(--line-strong);border-radius:10px;line-height:1.5;padding:10px 12px}
+:is(.sync-hub,.conflict-card,.share-form) :is(input[type=text],input[type=password],select,textarea):focus {border-color:var(--primary)}
 .sync-hub .form-actions,.conflict-card .form-actions {display:flex;justify-content:flex-end;align-items:center;gap:9px;flex-wrap:wrap}
 .sync-hub :is(.checkbox-row,.layer-check-chip),.share-form .checkbox-row {font-size:13px;line-height:1.6;gap:9px}
 .sync-hub .checkbox-row,.share-form .checkbox-row {align-items:start}

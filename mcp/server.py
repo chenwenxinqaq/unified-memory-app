@@ -18,6 +18,7 @@ import memory_lint
 import skills_hub
 import session_access
 import unimem_engine as engine
+import vault
 from unimem_engine import (
     DEFAULT_SEARCH_LIBRARY, MAX_BATCH_READ, MemoryStore, WorkspaceStore, compact_list_entry, compact_search_hit,
 )
@@ -309,6 +310,11 @@ def session_tools(project, home):
     )), read]
 
 
+TOOLS.extend(vault.MCP_TOOLS)
+for _vault_discovery_tool in TOOLS:
+    if _vault_discovery_tool['name'] in ('memory_libraries', 'memory_search', 'memory_read'):
+        _vault_discovery_tool['description'] += ' Personal credential references may point to vault:// IDs. Use vault_lookup to check state; request the master password only for a matching locked reference. Do not use a plaintext fallback.'
+
 CONFIGURED_CLIENT = os.environ.get("UNIFIED_MEMORY_CLIENT")
 CLIENT_NAME = audit_log.normalize_client(CONFIGURED_CLIENT)
 AUDIT_HOME = None
@@ -401,6 +407,9 @@ def _result_text(result):
 
 def handle_tool_call(store, name, args):
     """Dispatch a tools/call invocation and record a local audit event."""
+    if name.startswith('vault_'):
+        data = vault.mcp_call(name, args)
+        return {'content': [{'type': 'text', 'text': json.dumps(data, ensure_ascii=False)}]}
     started = time.monotonic()
     if CLIENT_NAME == "Antigravity" and not getattr(store, "_first_call_seen", False):
         store._first_call_seen = True
@@ -420,6 +429,10 @@ def handle_tool_call(store, name, args):
 
 def _handle_tool_call(store, name, args):
     """Dispatch an MCP tools/call invocation; return (mcp_result, raw_data)."""
+    if name == 'memory_read':
+        reference = vault.reference_read(args)
+        if reference is not None:
+            return {'content': [{'type': 'text', 'text': json.dumps(reference, ensure_ascii=False)}]}, reference
     if name in ("session_search", "session_read"):
         import session_recall
         data = session_recall.call(name[8:], SESSION_PROJECT, args, mcp=True, home=AUDIT_HOME)
@@ -603,6 +616,7 @@ def _handle_tool_call(store, name, args):
             raise ValueError(f"Unsupported skills action: {action}")
     else:
         raise ValueError(f"Unknown tool: {name}")
+    data = vault.augment_memory_result(name, args, data)
     return {"content": [{"type": "text", "text": json.dumps(entry_fields.public_result(data), ensure_ascii=False, indent=2)}]}, data
 
 
@@ -664,6 +678,7 @@ def process_one_message(store, msg):
                     "Follow MEMORY.md §0 for layering and never store plaintext secrets or credentials. " + ROUTING_POLICY
                 ),
             }
+            result['instructions'] = vault.AGENT_POLICY + result.get('instructions', '')
         elif method == "ping":
             result = {}
         elif method == "tools/list":
