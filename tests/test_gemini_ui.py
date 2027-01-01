@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -20,7 +19,11 @@ sys.path.insert(0, str(CODE / "scripts"))
 
 import memory_import  # noqa: E402
 from tests.native_page import rendered
-from manager import render_memory_import  # noqa: E402
+from manager import Library  # noqa: E402
+
+
+from unimem.app.import_service import inbox_state
+from tests.native_page import view
 
 
 class GeminiUIImportTests(unittest.TestCase):
@@ -78,7 +81,7 @@ class GeminiUIImportTests(unittest.TestCase):
         self.assertEqual(memory_import.pending(self.root, "antigravity"), [])
 
     def test_import_ui_offers_file_and_text_without_automatic_scan(self):
-        html = render_memory_import("synthetic-csrf", SimpleNamespace(root=self.root), "gemini", "", "", {})
+        html = view("inbox", inbox_state(Library(self.root, "Test"), "gemini", "", "", {}), "synthetic-csrf")
         self.assertIn("Gemini CLI", html)
         self.assertIn('name="client" value="gemini"', html)
         self.assertIn("从文件或文本导入", html)

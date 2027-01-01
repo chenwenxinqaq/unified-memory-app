@@ -28,8 +28,9 @@ THEME_STYLES = ("bento.css",)
 MODULE_NAMES = {
     "activity": ('health', 'i18n', 'main', 'trend', 'usage', 'view'),
     "clients": ('changes', 'components', 'dialog', 'filters', 'i18n', 'main', 'sessions', 'setup-i18n', 'view'),
+    "inbox": ('i18n', 'main', 'view'),
     "quotas": ('charts', 'controls', 'format', 'i18n', 'main', 'plans', 'view'),
-    "shared": ('dom', 'format', 'i18n', 'import', 'page', 'sync'),
+    "shared": ('diff', 'dom', 'drafts', 'format', 'i18n', 'import', 'layers', 'legacy-forms', 'messages', 'page', 'sync'),
 }
 MODULES = {
     f"/js/{group}/{name}.js": SCRIPTS_DIR / group / f"{name}.js"

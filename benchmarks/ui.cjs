@@ -936,17 +936,46 @@ class Scenario {
     const text = "带有人工修订的待确认正文 " + this.key;
     await this.go({ view: "memory_import", client: "gemini" });
     const paste = page.locator('.import-review form.edit-form:has(input[value="text"])');
+    const file = paste.locator("[data-import-file]");
+    tests.file_empty = await page.locator(".import-queue .empty .art").isVisible();
+    await file.setInputFiles({name:"wrong.ext", mimeType:"text/plain", buffer:Buffer.from("wrong file")});
+    tests.file_rejected = await file.inputValue() === "" && await paste.locator("textarea").inputValue() === "";
+    await file.evaluate(input => {
+      const transfer = new DataTransfer();
+      const sample = new File(["from disk"], "example.md");
+      sample.arrayBuffer = () => new Promise(resolve => {
+        window.finishFileTest = () => resolve(new TextEncoder().encode("from disk").buffer);
+      });
+      transfer.items.add(sample);
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", {bubbles:true}));
+    });
+    await paste.locator("textarea").fill("while loading");
+    await page.evaluate(() => window.finishFileTest());
+    tests.file_draft = await paste.locator("textarea").inputValue() === "while loading" &&
+      await paste.locator("button[type=submit]").isEnabled();
+    await paste.locator("textarea").fill("");
+    await file.setInputFiles({name:"example.md", mimeType:"text/markdown", buffer:Buffer.from("from disk")});
+    await paste.locator("button[type=submit]:enabled").waitFor();
+    tests.file_import = await paste.locator("textarea").inputValue() === "from disk" &&
+      await paste.locator('input[name="title"]').inputValue() === "example";
     await paste.locator('input[name="title"]').fill(title);
     await paste.locator("textarea").fill(text);
     tests.paste_guard = await page.evaluate(() => window.__umemUi.hasDraft());
     await paste.locator('button[type="submit"]').click();
     await page.waitForURL(url => url.searchParams.get("notice") === "import_pending");
-    // Simulate typing after HTML is available but before the deferred editor script runs.
-    await page.addInitScript(() => document.addEventListener("readystatechange", () => {
-      if (document.readyState !== "interactive") return;
-      const field = document.querySelector('.import-review form:has(input[value="approve"]) textarea');
-      if (field) field.value += " 提前输入";
-    }));
+    // Mutate the native control as soon as the module inserts it. Draft
+    // comparisons must always use the original server defaults.
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector('.import-review form:has(input[value="approve"]) textarea');
+        if (field) {
+          observer.disconnect();
+          field.value += " 提前输入";
+        }
+      });
+      observer.observe(document, {childList:true, subtree:true});
+    });
     await page.locator(".import-review .entry-list a").filter({ hasText: title }).click();
     await page.waitForLoadState("load");
     const review = page.locator('.import-review form.edit-form:has(input[value="approve"])');

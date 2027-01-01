@@ -7,7 +7,7 @@ Domain-specific renderers live under ``manager/ui/``:
 - ``ui.navigation``: desktop navigation, status strip and result layout
 - ``ui.editor``: memory/index forms, detail metadata, entry cards, links, version history
 - ``ui.sync_views``: Git sync status bar, Sync Hub, conflict diff/merge, share dialog
-- ``ui.clients``: agent connection cards, import inbox, L0 review, upkeep
+- ``ui.pages``: JSON page boundary for native ES modules
 - ``ui.activity``: AI activity feed, usage stats, 7-day trend, lint health, overview
 """
 
@@ -55,15 +55,8 @@ from ui.sync_views import (
     render_share_dialog_html,
     render_sync_hub_html,
 )
-from ui.clients import (
-    IMPORT_INSTRUCTIONS,
-    UPKEEP_KIND_LABELS,
-    _render_diff_box,
-    render_l0_review,
-    render_memory_import,
-    render_native_import_button,
-    render_upkeep_panel,
-)
+from ui.review_actions import render_l0_review, render_upkeep_panel
+from unimem.app.import_service import inbox_state
 from ui.activity import activity_state, _ref_link
 from ui.pages import Page
 from unimem.app.client_service import clients_page
@@ -157,7 +150,11 @@ def render(
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
     if data_only:
-        if tab != "memory" or entry.name or topic_path or review:
+        if tab != "memory" or entry.name or review:
+            return None
+        if view == "memory_import" and key == "primary":
+            return Page("inbox", inbox_state(library, import_client, topic_path, q)).snapshot()
+        if topic_path:
             return None
         panel = _panel(view, libraries, key, filters, agent_home)
         return panel.snapshot() if panel else None
@@ -177,7 +174,7 @@ def render(
         unreadable.append("MEMORY.md")
 
     requested_topic_path = topic_path
-    if topic_path:
+    if topic_path and view != "memory_import":
         # Tolerate library-qualified refs belonging to the active library (e.g. team-mymem:methods/foo.md).
         ref_lib, sep, rel_part = topic_path.partition(":") if ":" in topic_path else ("", "", "")
         if sep and ((ref_lib == key) or (key == "primary" and ref_lib == "personal")):
@@ -503,7 +500,7 @@ def render(
     elif view == "memory_import":
         heading = f"{memory_import.CLIENTS[import_client]} 待确认记忆"
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(query(view="clients"))}">返回客户端接入</a>'
-        reader = render_memory_import(token, library, import_client, topic_path, q, import_draft or {})
+        reader = Page("inbox", inbox_state(library, import_client, topic_path, q, import_draft))
     elif view == "l0_review":
         heading = "L0 操作约束待确认区"
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">返回记忆库</a>'
@@ -684,6 +681,8 @@ def render(
 
     if isinstance(reader, Page):
         reader = reader.mount(token)
+    elif editor_html or view == "conflicts":
+        reader += '<script type="module" src="/js/shared/legacy-forms.js"></script>'
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)

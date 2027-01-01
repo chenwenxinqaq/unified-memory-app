@@ -14,7 +14,11 @@ for directory in ("scripts", "manager", "mcp"):
     sys.path.insert(0, str(CODE / directory))
 
 import memory_import  # noqa: E402
-from manager import InvalidEntry, Library, approve_import, render_memory_import  # noqa: E402
+from manager import InvalidEntry, Library, approve_import  # noqa: E402
+
+
+from unimem.app.import_service import inbox_state
+from tests.native_page import view
 
 
 class EnvironmentImportTests(unittest.TestCase):
@@ -48,6 +52,34 @@ class EnvironmentImportTests(unittest.TestCase):
         draft = dict(layer="L3", title=item["title"], description="摘要", body=item["body"])
         return approve_import(self.lib, "claude", item["id"], memory_import.revision(item), draft,
                               merge_target=merge_target)
+
+    def test_read_only_personal_library_cannot_acknowledge_candidates(self):
+        library = Library(self.root, "Read only", mode="ro")
+        with patch.object(memory_import, "review_lock") as lock:
+            with self.assertRaises(InvalidEntry):
+                approve_import(library, "claude", "test", "revision", {})
+            lock.assert_not_called()
+        self.assertIn("error", inbox_state(library, "claude"))
+
+    def test_snapshot_sends_only_selected_body_and_preserves_retry_fields(self):
+        memory_import.import_text(self.root, "claude", "First", "selected body")
+        memory_import.import_text(self.root, "claude", "Second", "unrelated body")
+        queue = inbox_state(self.lib, "claude")
+        self.assertEqual(queue["total"], 2)
+        self.assertNotIn("selected body", json.dumps(queue))
+        selected = next(row["id"] for row in queue["rows"] if row["title"] == "First")
+        detail = inbox_state(self.lib, "claude", selected, "selected body")
+        self.assertEqual(len(detail["rows"]), 1)
+        self.assertEqual(detail["candidate"]["body"], "selected body")
+        self.assertNotIn("unrelated body", json.dumps(detail))
+        draft = {"title": "draft", "body": "</textarea><script>example</script>", "layer": "L4"}
+        retry = inbox_state(self.lib, "claude", selected, draft=draft)
+        self.assertTrue(retry["candidate"]["retry"])
+        html = view("inbox", retry, lang="en")
+        self.assertNotIn("<script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn("Review and categorize", html)
+        self.assertIn('value="L4" checked', html)
 
     def test_switching_environment_isolates_identical_drafts_and_receipts(self):
         memory_import.import_text(self.root, "claude", "转录", "原文")
@@ -169,7 +201,7 @@ class EnvironmentImportTests(unittest.TestCase):
             self.approve(reopened)
         self.assertEqual(self.lib.read_topic(topic), before)
         self.assertEqual(self.pending(), [reopened])
-        html = render_memory_import("token", self.lib, "claude", reopened["id"], "", {})
+        html = view("inbox", inbox_state(self.lib, "claude", reopened["id"], "", {}), "token")
         self.assertIn("保留补充", html)
         self.assertIn("追加", html)
         self.assertEqual(self.approve(reopened, merge_target=topic), topic)

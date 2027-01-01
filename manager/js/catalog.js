@@ -25,14 +25,4 @@
   if(skills)collectionView(skills);
   const guide=one('.skill-guide');
   if(guide)addIcon(one('.doc-summary-banner',guide),'star',17);
-
-  const inbox=one('.import-review');
-  if(inbox){
-    addIcon(one('.import-workspace summary',inbox),'upload',18);
-    addIcon(one('.import-queue h2',inbox),'folder',18);
-    addIcon(one('.import-workspace>form.edit-form h2',inbox),'check',18);
-    for(const a of all('.import-queue li a',inbox))a.append(glyph('arrow',15));
-    const form=one('.import-workspace>form.edit-form',inbox);
-    if(form)form.classList.add('confirm-import');
-  }
 })();

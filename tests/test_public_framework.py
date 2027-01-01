@@ -519,9 +519,9 @@ class PublicFrameworkTests(unittest.TestCase):
 
                 def get(route):
                     with urlopen(base + route, timeout=5) as response:
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
-                clients = rendered(get("/?view=clients"))
+                clients = get("/?view=clients")
                 self.assertIn("一键导入记忆", clients)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', clients)[1]
 
@@ -529,7 +529,7 @@ class PublicFrameworkTests(unittest.TestCase):
                     request = Request(base + "/memory_import", data=urlencode(dict(csrf=csrf, **fields)).encode(),
                                       headers={"Origin": base})
                     with urlopen(request, timeout=8) as response:
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
                 imported = post(op="import")
                 self.assertIn("新增 2 条", imported)
@@ -645,7 +645,7 @@ class PublicFrameworkTests(unittest.TestCase):
 
                 def queue(client):
                     with urlopen(base + f"/?view=memory_import&client={client}", timeout=5) as response:
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
                 cursor = queue("cursor")
                 self.assertIn("选择记忆文件", cursor)

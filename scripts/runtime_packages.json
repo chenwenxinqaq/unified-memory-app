@@ -5,6 +5,7 @@
   "scripts/unimem/app/client_service.py",
   "scripts/unimem/app/control.py",
   "scripts/unimem/app/doctor.py",
+  "scripts/unimem/app/import_service.py",
   "scripts/unimem/app/libraries.py",
   "scripts/unimem/app/memory_service.py",
   "scripts/unimem/app/session_service.py",

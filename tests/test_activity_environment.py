@@ -18,7 +18,7 @@ sys.path.insert(0, str(CODE / "manager"))
 from manager import Entry, InvalidEntry, Library  # noqa: E402
 sys.path.insert(0, str(CODE / "mcp"))
 import server
-from ui import activity, clients  # noqa: E402
+from ui import activity, review_actions  # noqa: E402
 from unimem.app import activity_service
 import audit_log
 from tests.native_page import view
@@ -64,8 +64,8 @@ class ActivityEnvironmentTests(unittest.TestCase):
             self.assertNotIn("去编辑", html)
             report = {"suggestions": [{"kind": "archive_stale", "target_path": "methods/public.md",
                                        "id": "demo", "fingerprint": "a", "title": "整理", "reason": "测试"}]}
-            with patch.object(clients.upkeep, "public_morning_note", return_value=report):
-                self.assertIn("public 标题", clients.render_upkeep_panel("token", "team", team))
+            with patch.object(review_actions.upkeep, "public_morning_note", return_value=report):
+                self.assertIn("public 标题", review_actions.render_upkeep_panel("token", "team", team))
             rebuild.assert_not_called()
 
     def test_activity_links_preserve_filters_only_within_selected_library(self):
@@ -91,14 +91,14 @@ class ActivityEnvironmentTests(unittest.TestCase):
     def test_upkeep_pending_and_failure_are_not_a_clean_bill_of_health(self):
         for pending in (0, 1):
             report = {"pending_l0_count": pending, "suggestions": []}
-            with patch.object(clients.upkeep, "public_morning_note", return_value=report), \
+            with patch.object(review_actions.upkeep, "public_morning_note", return_value=report), \
                     patch.object(self.library.store, "list_l0_proposals", return_value=[{}] * pending):
-                html = clients.render_upkeep_panel("csrf", "primary", self.library)
+                html = review_actions.render_upkeep_panel("csrf", "primary", self.library)
             self.assertIn("暂无整理建议", html)
             self.assertEqual("待审批" in html, bool(pending))
             self.assertNotIn("当前库状态整洁", html)
-        with patch.object(clients.upkeep, "public_morning_note", side_effect=OSError("unreadable")):
-            self.assertIn("检查未完成", clients.render_upkeep_panel("csrf", "primary", self.library))
+        with patch.object(review_actions.upkeep, "public_morning_note", side_effect=OSError("unreadable")):
+            self.assertIn("检查未完成", review_actions.render_upkeep_panel("csrf", "primary", self.library))
 
     def test_recent_activity_links_resolve_titles_only_inside_the_owning_mount(self):
         for layer, slug, scope in (("L1", "demo", "global"), ("L1", "private", "local"), ("L3", "hidden", "global")):

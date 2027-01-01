@@ -14,7 +14,11 @@ sys.path.insert(0, str(CODE / "mcp"))
 
 import memory_import  # noqa: E402
 import server as mcp_server  # noqa: E402
-from manager import InvalidEntry, Library, approve_import, render_memory_import  # noqa: E402
+from manager import InvalidEntry, Library, approve_import  # noqa: E402
+
+
+from unimem.app.import_service import inbox_state
+from tests.native_page import view
 
 
 class MemoryImportTests(unittest.TestCase):
@@ -216,10 +220,10 @@ class MemoryImportTests(unittest.TestCase):
         self.assertNotIn("originSessionId", item["body"])
         self.assertNotIn("---", item["body"])
 
-        html = render_memory_import("tok", self.library, "claude", item["id"], "", {})
+        html = view("inbox", inbox_state(self.library, "claude", item["id"], "", {}), "tok")
         self.assertIn('value="Perfetto 框选触发 AI Agent 分析规划，插件已完成 MVP"', html)
         self.assertIn('data-retry="0"', html)
-        retry = render_memory_import("tok", self.library, "claude", item["id"], "", {"body": "待保存的修订"})
+        retry = view("inbox", inbox_state(self.library, "claude", item["id"], "", {"body": "待保存的修订"}), "tok")
         self.assertEqual(retry.count('data-retry="1"'), 1)
         self.assertIn("待保存的修订</textarea>", retry)
 

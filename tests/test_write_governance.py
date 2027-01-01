@@ -16,7 +16,11 @@ sys.path.insert(0, str(CODE / "manager"))
 import l0_guard  # noqa: E402
 import memory_import  # noqa: E402
 import server as mcp_server  # noqa: E402
-from manager import Library, approve_import, render_l0_review, render_memory_import  # noqa: E402
+from manager import Library, approve_import, render_l0_review  # noqa: E402
+
+
+from unimem.app.import_service import inbox_state
+from tests.native_page import view
 
 
 class WriteGovernanceTests(unittest.TestCase):
@@ -196,7 +200,7 @@ class WriteGovernanceTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         item = pending[0]
 
-        html = render_memory_import("tok", self.library, "claude", item["id"], "", {})
+        html = view("inbox", inbox_state(self.library, "claude", item["id"], "", {}), "tok")
         self.assertIn("发现近似已有条目", html)
         self.assertIn("methods/docker-build-cache.md", html)
 
