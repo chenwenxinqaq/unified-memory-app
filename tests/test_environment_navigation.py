@@ -305,7 +305,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
             self.assertIn(dict(q="portable", library="primary", layer="L1", sort="created"), self.links(html))
             self.assertIn(dict(q="portable", library="primary", sort="created"), self.links(html))
             self.assertNotIn("data-new-memory", self.render(env="other"))
-            with patch("views.render_activity_panel", side_effect=AssertionError("eager activity")), \
+            with patch("views.activity_state", side_effect=AssertionError("eager activity")), \
                  patch("views.render_agent_panel", side_effect=AssertionError("eager clients")):
                 home = self.render()
                 self.assertIn('view=activity', home)

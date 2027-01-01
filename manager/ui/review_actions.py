@@ -10,7 +10,8 @@ from library_actions import mount_revision
 import l0_guard
 from markdown_render import hidden, query
 from memory_entries import MAX_DESC_CHARS, MAX_TITLE_CHARS, validate_common_fields
-from ui.activity import _load_title_map, _ref_link
+from ui.activity import _ref_link
+from unimem.app.activity_service import title_map
 import unimem_engine as engine
 import upkeep
 
@@ -301,7 +302,7 @@ def render_upkeep_panel(token, key, library, agent_home=None):
     if note.get("dismissed_count") and not library.is_readonly and library.store.mode == "rw":
         reset = _action("upkeep", review_fields(token, key, library), "reset_dismissed",
                         f'恢复已忽略（{note["dismissed_count"]}）')
-    titles = _load_title_map(library.root, store=library.store) if rows else {}
+    titles = title_map(library.store) if rows else {}
     cards = "".join(suggestion_card(token, key, library, item, titles) for item in rows)
     return (f'<section class="l0-review-panel"><div class="usage-head">'
             f'<span class="usage-hint">{summary}</span>{reset}</div>{cards}</section>')

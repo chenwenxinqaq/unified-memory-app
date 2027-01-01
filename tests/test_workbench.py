@@ -8,7 +8,7 @@ from unittest.mock import patch
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 from ui import workbench
-from ui.signals import ItemSignals
+from unimem.app.signals import ItemSignals
 from browse import MemoryFilters
 from memory_entries import Entry, IndexedTopic, InvalidEntry
 

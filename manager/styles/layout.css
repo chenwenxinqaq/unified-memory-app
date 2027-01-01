@@ -139,3 +139,6 @@
     .conflict-columns { grid-template-columns: 1fr; }
   }
 }
+
+/* Keep page components in the existing web/desktop layout. */
+#page-root { display: contents; }

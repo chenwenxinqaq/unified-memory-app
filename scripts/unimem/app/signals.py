@@ -11,6 +11,9 @@ import environment_scope
 import unimem_engine as engine
 
 
+SCOPE_CONTRACT_VERSION = 1
+
+
 def environment_label(environment_id):
     """Abbreviate an existing id for display. Never mint an identity or guess a hostname."""
     if not environment_scope.valid_id(environment_id):

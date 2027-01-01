@@ -46,11 +46,11 @@ def topic_tokens(text):
     return tokens
 
 
-def _finding(check, severity, ref, detail, hint):
-    return {"check": check, "severity": severity, "ref": ref, "detail": detail, "hint": hint}
+def _finding(check, severity, ref, detail, hint, **evidence):
+    return {"check": check, "severity": severity, "ref": ref, "detail": detail, "hint": hint, "evidence": evidence}
 
 
-def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_duplicates=True):
+def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_duplicates=True, include_evidence=False):
     """Return consolidation findings for one library's entries and index."""
     index = index or {}
     now = now or time.time()
@@ -64,7 +64,7 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_
             findings.append(_finding(
                 "index-orphan", "warning", path,
                 f"MEMORY.md 索引里有「{meta.get('title') or path}」，但文件不在库里",
-                "删掉这行索引，或用 rebuild-index 重建索引",
+                "删掉这行索引，或用 rebuild-index 重建索引", title=meta.get("title") or path,
             ))
 
     for entry in sorted(entries, key=lambda e: e["path"]):
@@ -89,6 +89,7 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_
                 "secret-leak", "error", ref,
                 f"检测到疑似明文凭据：{secret_guard.format_findings(leaks)}",
                 "把凭据移到系统钥匙串或 0600 私有文件，正文只保留位置说明并重新保存",
+                kinds=[item["kind"] for item in leaks[:3]], total=len(leaks),
             ))
         if not (entry.get("description") or "").strip():
             findings.append(_finding(
@@ -102,7 +103,7 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_
             findings.append(_finding(
                 "expired-entry", "warning", ref,
                 f"条目有效期已过（valid_until: {valid_until}）",
-                "重新核实后延长或清空有效期，或归档为历史记录",
+                "重新核实后延长或清空有效期，或归档为历史记录", until=valid_until,
             ))
         if layer in DATED_LAYERS and not (verified_at and DATE_RE.fullmatch(verified_at)) and not DATE_RE.search(body):
             findings.append(_finding(
@@ -114,17 +115,20 @@ def lint_entries(entries, index=None, now=None, stale_days=STALE_DAYS, *, check_
             findings.append(_finding(
                 "stale-snapshot", "warning", ref,
                 f"项目快照超过 {stale_days} 天没更新：{entry.get('updated_at', '')}",
-                "核实现状后更新，或归档成历史快照",
+                "核实现状后更新，或归档成历史快照", days=stale_days, updated=entry.get("updated_at", ""),
             ))
         if len(body) > LONG_CHARS:
             findings.append(_finding(
                 "oversized", "info", ref,
                 f"正文 {len(body)} 字，读一次就很贵",
-                "拆成几篇，或者整理成小节让 agent 只读需要的那节",
+                "拆成几篇，或者整理成小节让 agent 只读需要的那节", length=len(body),
             ))
 
     if check_duplicates:
         findings.extend(_duplicate_findings(entries))
+    if not include_evidence:
+        for finding in findings:
+            finding.pop("evidence", None)
     return findings
 
 
@@ -170,7 +174,7 @@ def _duplicate_findings(entries):
         out.append(_finding(
             "duplicate-topic", "warning", a_path,
             f"和「{b_title or b_path}」（{b_path}）讲的像是同一个主题（重合度 {overlap:.0%}）",
-            "合成一篇，旧的那篇归档",
+            "合成一篇，旧的那篇归档", title=b_title or b_path, path=b_path, overlap=f"{overlap:.0%}",
         ))
     return sorted(out, key=lambda f: f["ref"])
 

@@ -8,7 +8,7 @@ from markdown_render import hidden, query
 from ui.constants import CUR_ATTR, LAYERS, LAYER_SHORT
 from ui.editor import _highlight_raw, entry_link, format_card_snippet, render_card_time_html
 from ui.navigation import desktop_status_strip
-from ui.signals import environment_label
+from unimem.app.signals import environment_label
 
 
 ENVIRONMENTS = {

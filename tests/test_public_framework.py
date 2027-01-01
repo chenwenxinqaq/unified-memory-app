@@ -15,6 +15,8 @@ from unittest.mock import patch
 from urllib.parse import urldefrag, urlencode, urljoin
 from urllib.request import Request, urlopen
 
+from tests.native_page import rendered
+
 
 CODE = Path(__file__).resolve().parent.parent
 
@@ -1059,7 +1061,7 @@ class PublicFrameworkTests(unittest.TestCase):
             try:
                 address = process.stdout.readline().strip()
                 with urlopen(address + "?view=activity", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 for expected in ("AI 读写动态", "今日写入 3 次", "不存在的主题", "沉淀提醒 2 次", "上下文用量", "搜了没读", "结果被读取"):
                     self.assertIn(expected, page)
             finally:
@@ -1650,7 +1652,7 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
                                     ("?tab=skills", "技能"), ("?view=sync_hub", "同步")):
                 with self.subTest(query=query):
                     with urlopen(address + query, timeout=5) as response:
-                        page = response.read().decode()
+                        page = rendered(response.read().decode())
                     self.assertRegex(page, r'<body data-library="primary" class="desk(?: [^"]*)?">')
                     self.assertIn("读写动态", page)  # desktop navigation present on every page
                     self.assertIn(expected, page)

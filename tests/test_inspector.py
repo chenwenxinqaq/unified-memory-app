@@ -19,7 +19,7 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 import manager  # noqa: E402
 from ui.inspector import render_content, render_inspector  # noqa: E402
-from ui.signals import ItemSignals  # noqa: E402
+from unimem.app.signals import ItemSignals  # noqa: E402
 
 
 class InspectorTests(unittest.TestCase):

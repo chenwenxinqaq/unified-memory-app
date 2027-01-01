@@ -10,6 +10,7 @@
     return result;
   };
   const paths = {
+    auto:'M3 4h18v13H3zM8 21h8m-4 0v-4',
     book:'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14',
     split:'M3 4h18v16H3ZM12 4v16',
     toc:'M4 6h.2M4 12h.2M4 18h.2M9 6h11M9 12h11M9 18h11',

@@ -1,3 +1,5 @@
+import { dictionary } from '../shared/i18n.js';
+
 // The module owns all its text, including accessible names and live status.
 // Keep provider names and file paths as data. Never interpret them as markup or message keys.
 const messages = {
@@ -159,11 +161,4 @@ const messages = {
   window: ["额度窗口", "Quota window"],
 };
 
-export function translator(language) {
-  const column = language === 'en' ? 1 : 0;
-  return (key, ...args) => {
-    const pattern = messages[key]?.[column];
-    if (typeof pattern !== 'string') throw new Error('Unknown usage message ' + key);
-    return pattern.replace(/\{(\d+)\}/g, (_, i) => args[i]);
-  };
-}
+export const translator = language => dictionary(messages, language);

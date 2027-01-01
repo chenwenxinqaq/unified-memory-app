@@ -22,7 +22,7 @@ import server
 from memory_entries import StaleEntry
 from memory_library import Library
 from test_search_resilience import _store
-from ui.signals import WorkspaceSignals
+from unimem.app.signals import WorkspaceSignals
 
 
 class RolloutTests(unittest.TestCase):

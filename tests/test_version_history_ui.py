@@ -234,8 +234,9 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn("library=team-mymem&amp;topic=projects%2Frollout-plan.md#detail-title", shared_links_html)
         self.assertNotIn("topic=team-mymem%3A", shared_links_html)
 
-        writable_lint = manager_mod._lint_section("primary", self.root, token="tok", readonly=False,
-                                                 return_view="activity", library=self.library)
+        from tests.native_page import view
+        from unimem.app.activity_service import activity_state
+        writable_lint = view("activity", activity_state("primary", {"primary": self.library}, {}))
         self.assertNotIn('name="topic" value="projects/rollout-plan.md"', writable_lint)
         self.assertIn('name="revision"', writable_lint)
         self.assertIn('name="mount_revision"', writable_lint)
@@ -244,7 +245,8 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn("今日核实", writable_lint)
         self.assertIn("去编辑", writable_lint)
 
-        ro_lint = manager_mod._lint_section("team", self.root, token="tok", readonly=True, return_view="activity")
+        readonly = manager_mod.Library(self.root, "只读", mode="ro")
+        ro_lint = view("activity", activity_state("team", {"team": readonly}, {}))
         self.assertNotIn("/verify_topic", ro_lint)
         self.assertNotIn("/rebuild_index", ro_lint)
         self.assertIn("library=team&amp;topic=projects%2Frollout-plan.md", ro_lint)
@@ -319,14 +321,9 @@ class VersionHistoryUITests(unittest.TestCase):
             }, home=self.root,
         )
         audit_log.record({"source": "hook", "event": "checkpoint", "client": "Codex"}, home=self.root)
-        panel = manager_mod.render_activity_panel(
-            "primary",
-            agent_home=self.root,
-            root=self.root,
-            token="tok",
-            readonly=False,
-            return_view="activity",
-        )
+        from tests.native_page import rendered
+        panel = rendered(manager_mod.render({"primary": self.library}, "primary", "tok", view="activity",
+                                            agent_home=self.root))
         self.assertIn("lint-urgent", panel)
         self.assertIn("pipeline-strip", panel)
         self.assertIn("增量追加", panel)

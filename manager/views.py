@@ -67,18 +67,8 @@ from ui.clients import (
     render_native_import_button,
     render_upkeep_panel,
 )
-from ui.activity import (
-    _LINT_CHECK_LABELS,
-    _TOOL_LABELS,
-    _ago_zh,
-    _daily_trend_section,
-    _lint_edit_href,
-    _lint_section,
-    _ref_link,
-    _usage_section,
-    render_activity_panel,
-    render_overview,
-)
+from ui.activity import activity_state, _ref_link
+from ui.pages import Page
 from ui.quotas import render_quotas_panel
 
 from ui.skills import filter_skills, render_skills_overview, render_skills_tab
@@ -95,7 +85,7 @@ from browse import (
 )
 from ui.listing import Listing
 from ui import workbench
-from ui.signals import WorkspaceSignals
+from unimem.app.signals import WorkspaceSignals
 from ui.inspector import render_content, render_inspector
 import entry_fields
 import environment_scope
@@ -118,6 +108,12 @@ def configure_ui(*, desktop=False, template=None):
     ui_assets.configure_ui(desktop=desktop, template=template)
     DESKTOP = ui_assets.DESKTOP
     PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
+
+
+def _panel(view, libraries, key, filters, agent_home):
+    if view == "activity":
+        return Page("activity", activity_state(key, libraries, filters.params(), agent_home))
+    return None
 
 
 def render(
@@ -154,11 +150,17 @@ def render(
     import_draft=None,
     import_client="codex",
     vault_result=None,
+    data_only=False,
 ):
     if entry is None:
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
+    if data_only:
+        if tab != "memory" or entry.name or topic_path or review:
+            return None
+        panel = _panel(view, libraries, key, filters, agent_home)
+        return panel.snapshot() if panel else None
     current = environment_scope.current_environment_id()
     home = tab == "memory" and not (view or topic_path or entry.name or review)
     # The Web reader replaces the list just as the desktop reader does.
@@ -488,10 +490,7 @@ def render(
         reader = render_content(entry, body_html, raw_mode=raw_mode) + copy_source
     elif view == "activity":
         heading = "读写动态"
-        reader = render_activity_panel(
-            key, agent_home=agent_home, root=library.root, token=token, readonly=library.is_readonly, return_view="activity",
-            store=library.store, filters=filters.params(), libraries=libraries,
-        )
+        reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "quotas":
         heading = "Agent 用量"
         reader = render_quotas_panel(key, token)
@@ -682,6 +681,9 @@ def render(
     if unreadable:
         names = "、".join(escape(name) for name in unreadable)
         unreadable_note = f'<p class="message error">无法读取这些文件，请检查格式：{names}</p>'
+
+    if isinstance(reader, Page):
+        reader = reader.mount(token)
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)

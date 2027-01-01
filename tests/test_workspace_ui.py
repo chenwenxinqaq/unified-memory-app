@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
 from unittest.mock import patch
+from urllib.parse import urljoin
 from urllib.request import ProxyHandler, build_opener
 import json
 import os
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from http.client import HTTPConnection
 import unittest
 
 
@@ -156,7 +159,7 @@ class QuotaWindowTests(IsolatedWorkspace):
             process.exit(major > 22 || (major === 22 && minor >= 7) ? 0 : 1);
         """]):
             self.skipTest("requires Node 22.7+ for ES module syntax detection")
-        check = subprocess.run([node, "--test", "tests/quotas.test.mjs"], cwd=ROOT, text=True,
+        check = subprocess.run([node, "--test", "tests/quotas.test.mjs", "tests/pages.test.mjs"], cwd=ROOT, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
         self.assertEqual(check.returncode, 0, check.stdout)
 
@@ -202,6 +205,53 @@ class WorkspaceTemplates(IsolatedWorkspace):
                     self.assertNotIn('<script src="http', page)
                     self.assertNotIn(" style=", page)
                     self.assertEqual(page.count('/js/quotas/main.js'), int(args.get("view") == "quotas"))
+
+    def test_native_snapshot_is_inert_and_mirrors_the_json_projection(self):
+        from tests.native_page import state
+        marker = "</template><script>alert(1)</script> &amp; 😀"
+        html = self.show(view="activity", q=marker)
+        self.assertNotIn(marker, html)
+        page = state(html)
+        self.assertEqual(page["page"], "activity")
+        self.assertEqual(page["data"]["filters"]["q"], marker)
+        api = self.show(view="activity", q=marker, data_only=True)
+        self.assertNotIn("test-csrf", json.dumps(api))
+        self.assertEqual(page["data"].keys(), api["data"].keys())
+        self.assertEqual(page["data"]["health"], api["data"]["health"])
+        self.assertEqual(page["data"]["filters"], api["data"]["filters"])
+
+    def test_native_json_stays_on_the_same_origin_and_live_mount(self):
+        server = manager.ManagerServer(("127.0.0.1", 0), manager.Handler)
+        server.libraries, server.agent_home, server.token = self.libs, self.home, "private-test-token"
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+        self.addCleanup(conn.close)
+        route = "/api/page?view=activity"
+        for path, headers, status in (
+            (route, {}, 200), (route, {"Sec-Fetch-Site": "cross-site"}, 403),
+            (route, {"Origin": "null"}, 403), (route + "&library=gone", {}, 400),
+            (route.replace("activity", "unknown"), {}, 400),
+            (route.replace("activity", "sessions"), {}, 404),
+            (route + "&entry=unread", {}, 400), (route + "&topic=hidden", {}, 400),
+            (route + "&view=activity", {}, 400), (route + "&tab=skills", {}, 400),
+        ):
+            with self.subTest(path=path, headers=headers):
+                with patch.object(self.libs["primary"], "read", side_effect=AssertionError("entry read")):
+                    conn.request("GET", path, headers=headers)
+                    response = conn.getresponse()
+                payload = response.read()
+                self.assertEqual(response.status, status)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIn("application/json", response.getheader("Content-Type"))
+                self.assertNotIn(b"private-test-token", payload)
+                if status == 200:
+                    self.assertEqual(json.loads(payload)["page"], "activity")
+                else:
+                    self.assertNotIn(b"data", payload)
 
     def test_preview_does_not_repoint_client_launchers(self):
         self.assertNotIn('class="preview-label"', self.show())
@@ -251,13 +301,13 @@ class WorkspaceTemplates(IsolatedWorkspace):
         script = assets.load_script()
         self.assertNotIn(b"/api/quotas", script)
         self.assertNotIn(b"window.drawQuotaCharts", script)
-        modules = {p.resolve() for p in (ROOT / "manager/js/quotas").glob("*.js")}
-        self.assertEqual(modules, set(assets.QUOTA_MODULES.values()))
-        for url, module in assets.QUOTA_MODULES.items():
-            self.assertEqual(url, "/js/quotas/" + module.name)
+        modules = {p.resolve() for p in (ROOT / "manager/js").glob("*/*.js")}
+        self.assertEqual(modules, set(assets.MODULES.values()))
+        for url, module in assets.MODULES.items():
+            self.assertEqual(url, "/" + module.relative_to(ROOT / "manager").as_posix())
             self.assertNotIn(module.read_bytes(), script)
-            for name in re.findall(r"""from ['"]\./([^'"]+)['"]""", module.read_text()):
-                self.assertIn("/js/quotas/" + name, assets.QUOTA_MODULES)
+            for name in re.findall(r"""from ['"](\.\.?/[^'"]+)['"]""", module.read_text()):
+                self.assertIn(urljoin(url, name), assets.MODULES)
         for desktop in (False, True):
             css = assets.load_style(desktop=desktop)
             self.assertTrue(css.startswith(b"@layer app, theme;"))

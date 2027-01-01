@@ -11,7 +11,7 @@ from urllib.parse import parse_qsl, urlsplit
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 from ui.listing import Listing  # noqa: E402
-from ui.signals import ItemSignals  # noqa: E402
+from unimem.app.signals import ItemSignals  # noqa: E402
 from memory_entries import Entry, IndexedTopic, LAYERS  # noqa: E402
 from browse import MemoryFilters, MemoryResults  # noqa: E402
 

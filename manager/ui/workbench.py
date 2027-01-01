@@ -15,7 +15,7 @@ from markdown_render import query
 from ui.assets import MANAGER_DIR
 from ui.editor import library_nav_html
 from ui.navigation import _collect_library_health
-from ui.signals import environment_label
+from unimem.app.signals import environment_label
 
 TEMPLATE = Template((MANAGER_DIR / "workbench.html").read_text(encoding="utf-8"))
 WEB_DIALOG = Template('''<dialog class="confirm-dialog" id="cli-update-dialog" aria-labelledby="cli-update-title">

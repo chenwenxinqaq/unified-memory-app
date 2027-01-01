@@ -2236,10 +2236,10 @@ class MemoryStore:
                 return found[0]
         return "", "", bool(user_managed)
 
-    def lint(self, stale_days=memory_lint.STALE_DAYS, include_archived=True):
+    def lint(self, stale_days=memory_lint.STALE_DAYS, include_archived=True, *, include_evidence=False):
         """Report consolidation problems: index drift, stale snapshots, duplicate topics."""
         entries, index = self.inspection_entries(include_archived)
-        findings = memory_lint.lint_entries(entries, index=index, stale_days=stale_days)
+        findings = memory_lint.lint_entries(entries, index=index, stale_days=stale_days, include_evidence=include_evidence)
         result = {
             "library": self.library_id,
             "entries": len(entries),

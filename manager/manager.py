@@ -92,7 +92,7 @@ from memory_entries import (  # noqa: E402
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
-from ui.assets import QUOTA_MODULES  # noqa: E402
+from ui.assets import MODULES  # noqa: E402
 from ui.chrome import BRAND, glyph  # noqa: E402
 from ui.review_actions import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
@@ -104,14 +104,7 @@ from views import (  # noqa: E402
     LAYER_SHORT,
     SKILL_CATS,
     VERSION_REASONS,
-    _LINT_CHECK_LABELS,
-    _TOOL_LABELS,
-    _ago_zh,
-    _daily_trend_section,
-    _lint_edit_href,
-    _lint_section,
     _ref_link,
-    _usage_section,
     configure_ui,
     desktop_navigation,
     desktop_results,
@@ -127,7 +120,6 @@ from views import (  # noqa: E402
     load_template,
     query_plan,
     render,
-    render_activity_panel,
     render_agent_panel,
     render_card_time_html,
     render_conflicts_view_html,
@@ -141,7 +133,6 @@ from views import (  # noqa: E402
     render_memory_editor_html,
     render_memory_import,
     render_native_import_button,
-    render_overview,
     render_scope_radios,
     render_share_dialog_html,
     render_skills_overview,
@@ -480,17 +471,16 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "command", "") == "POST":
             kwargs = {**self._return_filters.page_args(), "draft_memory_scope": self._draft_memory_scope, **kwargs}
         agent_home = getattr(self.server, "agent_home", None)
-        self.respond(
-            code,
-            render(
-                self.libraries,
-                key,
-                self.server.token,
-                entry=entry,
-                agent_home=agent_home,
-                **kwargs,
-            ),
-        )
+        as_json = urlsplit(getattr(self, "path", "")).path == "/api/page"
+        if as_json and code >= 400:
+            return self.respond_json(code, {"error": "invalid_page"})
+        result = render(self.libraries, key, self.server.token, entry=entry, agent_home=agent_home,
+                        data_only=as_json, **kwargs)
+        if as_json:
+            if result is None:
+                return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
+            return self.respond_json(code, result)
+        self.respond(code, result)
 
     def _refresh_mounts(self, force=False):
         loader = getattr(self.server, "reload_mounts", None)
@@ -506,6 +496,8 @@ class Handler(BaseHTTPRequestHandler):
                 expected = getattr(self.server, "environment_id", None)
                 stack.enter_context(environment_scope.request_environment(expected))
             except (OSError, ValueError):
+                if urlsplit(getattr(self, "path", "")).path == "/api/page":
+                    return self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "environment"})
                 self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
                              f"环境编号无效或已变化，已暂停记忆读写。请检查 {environment_scope.identity_source()} 后重启管理端。",
                              "text/plain; charset=utf-8")
@@ -515,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.known_host():
+            if urlsplit(self.path).path == "/api/page":
+                return self.respond_json(HTTPStatus.FORBIDDEN, {"error": "host"})
             self.respond(HTTPStatus.FORBIDDEN, "地址无效。", "text/plain; charset=utf-8")
             return
         url = urlsplit(self.path)
@@ -527,9 +521,14 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/sync_jobs":
             self.show_inline_sync_jobs()
             return
-        if url.path in QUOTA_MODULES:
-            self.respond(HTTPStatus.OK, QUOTA_MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
+        if url.path in MODULES:
+            self.respond(HTTPStatus.OK, MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
             return
+        if url.path.startswith("/api/"):
+            origin = self.headers.get("Origin")
+            if ((origin and origin != f"http://127.0.0.1:{self.server.server_port}")
+                    or self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
+                return self.respond_json(HTTPStatus.FORBIDDEN, {"error": "origin"})
         if url.path == "/api/quotas":
             # A late foreground account result can overlap a settings write. Reconcile
             # from the current caches without scanning logs or starting another query.
@@ -557,14 +556,18 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/app.js":
             self.respond(HTTPStatus.OK, load_script(), "application/javascript; charset=utf-8")
             return
-        if url.path != "/":
+        if url.path not in {"/", "/api/page"}:
             self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
             return
         key = "primary"
         try:
             params = parse_qs(url.query, max_num_fields=18)
+            if url.path == "/api/page" and any(len(values) != 1 for values in params.values()):
+                return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "ambiguous_request"})
             requested_key = params.get("library", ["primary"])[0]
             if requested_key not in self.libraries:
+                if url.path == "/api/page":
+                    return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "unknown_library"})
                 self.respond(HTTPStatus.BAD_REQUEST, "记忆库不存在或已解除挂载，请重新选择。", "text/plain; charset=utf-8")
                 return
             key = requested_key
@@ -586,6 +589,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise InvalidEntry("请从待我关注重新选择一项。")
             import_client = params.get("client", ["codex"])[0]
             raw_mode = params.get("raw", [""])[0] == "1"
+            if url.path == "/api/page":
+                if view == "sessions":
+                    return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
+                if tab != "memory" or any(k in params for k in ("entry", "topic", "starter", "raw")) or reviews:
+                    return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
                 if key != "primary" or self.libraries[key].role != "personal":
                     raise InvalidEntry("筛选条件无效。")
@@ -1024,7 +1032,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.path in {"/sync", "/sync_setup"} and self.headers.get("Accept") == "application/json"
 
     def respond_json(self, status, data):
-        self.respond(status, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8")
+        try:
+            payload = json.dumps(data, ensure_ascii=False, allow_nan=False)
+        except (ValueError, TypeError):
+            status, payload = HTTPStatus.INTERNAL_SERVER_ERROR, '{"error":"invalid_data"}'
+        self.respond(status, payload, "application/json; charset=utf-8")
 
     def _wants_json(self):
         return "application/json" in (self.headers.get("Accept") or "")

@@ -1,6 +1,7 @@
 import { translator } from './i18n.js';
 
-export const exact = n => Number.isFinite(n) ? n.toLocaleString('en-US') : '—';
+import { count as exact } from '../shared/format.js';
+export { exact };
 export const percent = n => Number.isFinite(n) ? n.toFixed(1).replace(/\.0$/, '') + '%' : '—';
 export function tokens(n) {
   if (!Number.isFinite(n)) return '—';

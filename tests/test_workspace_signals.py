@@ -17,7 +17,7 @@ import audit_log
 import server
 from memory_entries import Entry, IndexedTopic
 from memory_library import Library
-from ui.signals import ItemSignals, WorkspaceSignals, environment_label
+from unimem.app.signals import ItemSignals, WorkspaceSignals, environment_label
 
 
 class WorkspaceSignalTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class WorkspaceSignalTests(unittest.TestCase):
         self.assertEqual(WorkspaceSignals(team, "primary", self.current, now, home=self.home).active_clients, 0)
 
     def test_rank_after_visibility_and_order_by_deduplicated_hits(self):
-        from ui.signals import ranked_hits
+        from unimem.app.signals import ranked_hits
         from browse import MemoryFilters, MemoryResults
 
         for slug in ("demo", "other"):

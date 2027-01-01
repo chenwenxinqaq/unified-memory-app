@@ -131,3 +131,10 @@
   .activity-panel .day-total {padding-inline:11px}
   .activity-panel .trend-day {font-size:9px}
 }
+
+.activity-panel :is(.day-total dd,.usage-stats,.usage-table,.trend-counts,.trend-selection,.usage-count,.pipeline-strip) {
+  font-variant-numeric:tabular-nums
+}
+@media (forced-colors:active) {
+  .activity-tab[aria-current],.trend-col[aria-pressed=true] {outline:2px solid Highlight;outline-offset:-2px}
+}
