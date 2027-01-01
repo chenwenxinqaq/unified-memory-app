@@ -74,14 +74,6 @@ const glyph = (name, size=16) => {
 const addIcon = (target, name, size=16) => {
   if (target&&!one('svg',target)) target.prepend(glyph(name,size));
 };
-const action = (name, title, label, cls='icon-btn') => {
-  const b=node('button',cls);b.type='button';b.title=title;b.setAttribute('aria-label',label && !title.includes(label) ? label+'，'+title : title);
-  if (name)b.append(glyph(name));
-  if (label)b.append(document.createTextNode(label));
-  return b;
-};
-
-
 const mark = [
   ['M2.1 21.7 16.2 29a4 4 0 0 0 3.6 0l14.1-7.3v3.9a2 2 0 0 1-1.1 1.8l-13 6.7a4 4 0 0 1-3.6 0l-13-6.7a2 2 0 0 1-1.1-1.8Z', '#768cef'],
   ['M2.1 14.3 16.2 21.6a4 4 0 0 0 3.6 0l14.1-7.3v3.9a2 2 0 0 1-1.1 1.8l-13 6.7a4 4 0 0 1-3.6 0l-13-6.7a2 2 0 0 1-1.1-1.8Z', '#a8bafb'],
@@ -102,4 +94,15 @@ export function symbol() {
   return logo;
 }
 
-export { one, all, node, paths, glyph, addIcon, action };
+export { one, all, node, glyph, addIcon };
+
+export const agentSymbols = {
+  codex:'M4 7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z M8 9l3 3-3 3m5 0h3',
+  antigravity:'M3 18C9 17 9 5 12 5s3 12 9 13M9 14q3 4 6 0',
+  claude:'M12 3v18M3 12h18M4 7l16 10M7 4l10 16M4 17 20 7M7 20 17 4',
+  'claude-desktop':'M3 4h18v13H3zM8 21h8m-4-4v4m0-14v7m-3-5 6 3m-6 0 6-3',
+  deepseek:'M3 10q9 0 12 4 2-7 7-7l-2 5 2 3h-4C11 24 4 16 3 10ZM8 13h.5',
+  cursor:'m12 2 9 5-9 15L3 17V7zM3 7h18m-18 0 9 7v8',
+  gemini:'M12 2c0 5 5 10 10 10-5 0-10 5-10 10 0-5-5-10-10-10C7 12 12 7 12 2Z',
+  workbuddy:'M2 6l5 13 5-9 5 9 5-13M9 5h6',
+};

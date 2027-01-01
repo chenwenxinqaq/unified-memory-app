@@ -1416,6 +1416,8 @@ class Scenario {
     const copy = page.locator('.wb-reader-head [data-copy-target]');
     if (this.size.type === 'desktop') {
       await page.evaluate(() => {
+        // A document click has no element target. Delegates should ignore it.
+        document.dispatchEvent(new MouseEvent('click'));
         window.copyCount = 0;
         window.umemDesktop.copyText = async value => {
           window.copyCount++;
@@ -1423,7 +1425,8 @@ class Scenario {
           return true;
         };
       });
-      await copy.evaluate(button => button.click());
+      // Two clicks while the desktop bridge is resolving must copy only once.
+      await copy.evaluate(button => { button.click(); button.click(); });
       await copy.filter({hasText:"已复制"}).waitFor({state:'attached'});
     }
     tests.locale_switch = await select("en") && await page.locator("html").getAttribute("lang") === "en" &&

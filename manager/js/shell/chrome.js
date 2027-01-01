@@ -1,3 +1,4 @@
+import { docked as wide } from './platform.js';
 import { t } from './i18n.js';
 // Workbench controls. The desktop bridge mirrors the enumerated display choices.
 (() => {
@@ -7,7 +8,6 @@ import { t } from './i18n.js';
   const all = (s, node=document) => Array.from(node.querySelectorAll(s));
   const system = matchMedia('(prefers-color-scheme: dark)');
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  const wide = window.__umemUi.docked;
   const brand = 'umem-ui-';
   const read = (key) => {
     try {return localStorage.getItem(brand+key);} catch {return null;}

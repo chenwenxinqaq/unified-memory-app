@@ -1,7 +1,8 @@
+import { decorateEmpty } from '../shared/illustrations.js';
+import { node, glyph, agentSymbols } from '../shared/icons.js';
 // Native controls keep their state while background reads or a language change
 // update the dashboard. Server values are assigned to properties or text nodes.
-const { controls, agentSymbols, decorateEmpty } = window.__umemUi;
-export const { node } = controls;
+export { node };
 export function svg(tag, attrs, value) {
   const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
   for (const [key, val] of Object.entries(attrs)) n.setAttribute(key, val);
@@ -154,13 +155,13 @@ export function createControls(root, state, signal) {
   refresh.type = 'submit';
   refresh.id = 'quota-refresh-all';
   const caption = node('span');
-  refresh.append(controls.glyph('sync'), caption);
+  refresh.append(glyph('sync'), caption);
   refreshForm.append(refresh);
 
   const settings = node('details', 'quota-settings-pop');
   settings.id = 'quota-settings-details';
   const toggle = node('summary', 'btn btn-secondary btn-compact');
-  toggle.append(controls.glyph('tools'), text('span', '', 'settings'));
+  toggle.append(glyph('tools'), text('span', '', 'settings'));
   const panel = bind(node('div', 'quota-settings-panel'), 'usageSettings', 'aria-label');
   panel.setAttribute('role', 'region');
   const heading = node('h2');

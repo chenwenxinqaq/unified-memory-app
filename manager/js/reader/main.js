@@ -3,7 +3,7 @@
 import { createView } from '../shared/dom.js';
 import { readPage } from '../shared/page.js';
 import { setupMarkdown } from '../shared/markdown.js';
-import '../review/controller.js';
+import { bindDialogs } from './menu.js';
 import { setupShare } from '../share/setup.js';
 import { setupHistory } from './history.js';
 import { setupOutline } from './outline.js';
@@ -29,7 +29,7 @@ function build({page, data}) {
     setupOutline(article, context);
     setupMarkdown(article, context);
     setupHistory(article, data, context);
-    window.__umemUi.bindDialogs(article);
+    bindDialogs(article, context.signal);
   }
   return {article, install, title:ui.text(title(data)) + ' · Unified Memory'};
 }

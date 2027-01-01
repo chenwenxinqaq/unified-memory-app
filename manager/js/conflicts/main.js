@@ -1,3 +1,4 @@
+import { decorateEmpty } from '../shared/illustrations.js';
 import { mount } from '../shared/page.js';
 import { guardDrafts } from '../shared/drafts.js';
 import { render } from './view.js';
@@ -38,7 +39,7 @@ function compare(card, {ui, signal}) {
 }
 
 mount(render, (root, data, ctx) => {
-  window.__umemUi.decorateEmpty(root.querySelector('.empty-state-card'), 'check');
+  decorateEmpty(root.querySelector('.empty-state-card'), 'check');
   for (const card of root.querySelectorAll('.conflict-card')) compare(card, ctx);
   // A quick decision must not silently discard a manual merge on another card.
   guardDrafts(root, ctx, '.conflict-card form[method=post]');

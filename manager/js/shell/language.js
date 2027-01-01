@@ -57,7 +57,6 @@
     const previous = originals.get(node)?.get(name);
     return previous?.translated === current ? previous.source : current;
   }
-  ui.sourceLabel = el => sourceOf(el.firstChild, '', el.firstChild?.textContent ?? el.textContent);
   ui.sourceAttribute = (el, name) => sourceOf(el, name, el?.getAttribute(name));
 
   function localize(node, name, current) {

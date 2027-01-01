@@ -120,7 +120,7 @@ function openPalette() {
   palette.open();
 }
 document.addEventListener('click', event => {
-  if (event.target.closest('[data-cmdk-trigger]')) openPalette();
+  if (event.target?.closest?.('[data-cmdk-trigger]')) openPalette();
 });
 // Entry points used by the native desktop menus.
 window.__openQuickPalette = openPalette;

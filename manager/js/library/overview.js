@@ -1,8 +1,8 @@
+import { docked as wide } from '../shell/platform.js';
 import { readPage } from '../shared/page.js';
 import { t } from './i18n.js';
 
 const rail = document.querySelector('.wb-rail');
-const wide = window.__umemUi.docked;
 let current;
 
 function draw() {

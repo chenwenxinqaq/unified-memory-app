@@ -1,3 +1,5 @@
+import { decorateEmpty } from '../shared/illustrations.js';
+import { addIcon, glyph } from '../shared/icons.js';
 import { mount } from '../shared/page.js';
 import { guardDrafts } from '../shared/drafts.js';
 import { render } from './view.js';
@@ -63,10 +65,9 @@ function filePicker(input, {ui, signal}) {
 
 mount(render, (root, data, context) => {
   if (data.error) return;
-  window.__umemUi.decorateEmpty(root.querySelector('.import-queue > .empty'), 'folder');
+  decorateEmpty(root.querySelector('.import-queue > .empty'), 'folder');
   filePicker(root.querySelector('[data-import-file]'), context);
   guardDrafts(root, context);
-  const {addIcon, glyph} = window.__umemUi.controls;
   addIcon(root.querySelector('.import-workspace summary'), 'upload', 18);
   addIcon(root.querySelector('.import-queue h2'), 'folder', 18);
   addIcon(root.querySelector('.confirm-import h2'), 'check', 18);

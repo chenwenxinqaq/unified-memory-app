@@ -1,10 +1,12 @@
+import { decorateEmpty } from '../shared/illustrations.js';
+import { one, all, addIcon } from '../shared/icons.js';
 import { mount } from '../shared/page.js';
 import { render } from './view.js';
 import { activateChart } from './trend.js';
 
 mount(render, (root, data, {signal, refresh}) => {
   if (data.failed) return;
-  const {one, all, addIcon} = window.__umemUi.controls;
+  decorateEmpty(one('.activity-empty', root), 'pulse');
   for (const el of all('[data-mark]', root)) {
     const section = el.matches('section');
     addIcon(section ? one('h3', el) : el, el.dataset.mark, section ? 17 : el.matches('.panel-sign') ? 19 : 16);

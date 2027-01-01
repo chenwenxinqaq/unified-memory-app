@@ -1,7 +1,7 @@
+import { one, all, node, glyph, addIcon, agentSymbols } from '../shared/icons.js';
 import { t } from './i18n.js';
 
 export function filters(panel, {ui, signal}) {
-  const { one, all, node, glyph, addIcon } = window.__umemUi.controls;
   const { h, button } = ui;
   const cards=all('.agent-item',panel);
   const list=one('.agents-cards',panel);
@@ -12,7 +12,7 @@ export function filters(panel, {ui, signal}) {
     const id=card.dataset.agent;
     const wrapper=node('span','client-mark');
     const symbol=glyph('cube',24);
-    const d=window.__umemUi.agentSymbols[id];
+    const d=agentSymbols[id];
     if(d)one('path',symbol).setAttribute('d',d);
     wrapper.append(symbol);
     one('.agent-name-row',card).prepend(wrapper);

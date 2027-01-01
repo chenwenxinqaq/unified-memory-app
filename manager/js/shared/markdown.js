@@ -1,4 +1,3 @@
-import { bindCopy } from './clipboard.js';
 import { labels } from './i18n.js';
 
 const t = labels({
@@ -74,7 +73,7 @@ export function markdown(doc, ui, {outlineAfter = false} = {}) {
   return outlineAfter ? [article, outline] : [outline, article];
 }
 
-export function setupMarkdown(root, {ui, signal}) {
+export function setupMarkdown(root, {signal}) {
   for (const toc of root.querySelectorAll('.doc-toc')) {
     const button = toc.querySelector('.toc-jump');
     const list = toc.querySelector('.doc-toc-links');
@@ -86,8 +85,13 @@ export function setupMarkdown(root, {ui, signal}) {
     toggle(list.childElementCount <= 5 && window.innerWidth >= 720);
     button.onclick = () => toggle(list.hidden);
   }
-  for (const wrap of root.querySelectorAll('.table-wrap')) {
-    wrap.tabIndex = wrap.scrollWidth > wrap.clientWidth ? 0 : -1;
+  const tables = root.querySelectorAll('.table-wrap');
+  if (!tables.length) return;
+  const check = table => { table.tabIndex = table.scrollWidth > table.clientWidth ? 0 : -1; };
+  const observer = new ResizeObserver(entries => entries.forEach(entry => check(entry.target)));
+  for (const table of tables) {
+    check(table);
+    observer.observe(table);
   }
-  bindCopy(root, {ui, signal});
+  signal.addEventListener('abort', () => observer.disconnect(), {once:true});
 }

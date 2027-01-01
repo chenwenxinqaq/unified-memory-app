@@ -12,20 +12,21 @@ document.addEventListener('umem:languagechange', () => {
 });
 const text = key => t(key)(document.documentElement.lang);
 
+let pending = false;
+const draft = () => document.querySelector(".review-card[data-draft]");
+const dirty = () => pending || !!draft();
+export function canLeaveReview() {
+  if (pending) return false;
+  if (!draft()) return true;
+  if (!confirm(text('discard'))) return false;
+  document.querySelectorAll(".review-card[data-draft]").forEach(node => node.removeAttribute("data-draft"));
+  return true;
+}
+
 function bindReview() {
   const ui = window.__umemUi;
   const otherDraft = ui.hasDraft;
-  let pending = false;
-  const draft = () => document.querySelector(".review-card[data-draft]");
-  const dirty = () => pending || !!draft();
   ui.hasDraft = () => dirty() || !!otherDraft?.();
-  ui.canLeaveReview = () => {
-    if (pending) return false;
-    if (!draft()) return true;
-    if (!confirm(text('discard'))) return false;
-    document.querySelectorAll(".review-card[data-draft]").forEach(node => node.removeAttribute("data-draft"));
-    return true;
-  };
   window.addEventListener("beforeunload", event => {
     if (!dirty()) return;
     event.preventDefault();

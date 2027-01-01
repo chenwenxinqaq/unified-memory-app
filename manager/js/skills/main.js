@@ -1,3 +1,4 @@
+import { decorateEmpty } from '../shared/illustrations.js';
 import { mount } from '../shared/page.js';
 import { setupMarkdown } from '../shared/markdown.js';
 import { render } from './view.js';
@@ -6,7 +7,7 @@ mount(render, (root, data, context) => {
   if (data.skill) setupMarkdown(root, context);
   const collection = root.querySelector('.skills-collection');
   if (!collection) return;
-  window.__umemUi.decorateEmpty(collection.querySelector('.empty'), 'search');
+  decorateEmpty(collection.querySelector('.empty'), 'search');
   const buttons = Array.from(collection.querySelectorAll('[data-layout]'));
   function choose(view, save) {
     for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.layout === view));

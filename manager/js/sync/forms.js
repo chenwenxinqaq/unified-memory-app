@@ -1,5 +1,5 @@
 import { formFields } from '../shared/forms.js';
-import { shortLayer } from '../shared/layers.js';
+import { layerName } from '../shared/format.js';
 import { t } from './i18n.js';
 
 function mountFields({limit, layers}, ui, prefix) {
@@ -19,7 +19,7 @@ function mountFields({limit, layers}, ui, prefix) {
     h('span', {class:'field-label', id:prefix+'layers'}, t(selected ? 'allowed' : 'recommended')),
     h('div', {class:'layer-check-row', role:'group', 'aria-labelledby':prefix+'layers'}, layers.map(key =>
       h('label', 'layer-check-chip', h('input', {type:'checkbox', name:'layer_'+key, value:1,
-        checked:(selected || ['L1','L3','L4']).includes(key)}), h('span', null, key, ' ', shortLayer(key))))));
+        checked:(selected || ['L1','L3','L4']).includes(key)}), h('span', null, key, ' ', layerName(key))))));
   return {...fields, description, mode, allowed};
 }
 

@@ -1,3 +1,4 @@
+import { decorateEmpty } from '../shared/illustrations.js';
 import { createView } from '../shared/dom.js';
 import { readPage } from '../shared/page.js';
 import { updateTimes } from '../shared/time.js';
@@ -19,6 +20,12 @@ function build({page, data}) {
   const field = list.querySelector('#filter-q');
   function install(target, input) {
     updateStatus(data.overview);
+    const empty = list.querySelector('.library-empty');
+    if (empty) {
+      const icon = list.querySelector('.wb-starters') ? 'plus' : field?.value ? 'search' : 'check';
+      decorateEmpty(blank, icon);
+      decorateEmpty(empty, icon);
+    }
     if (input) field.replaceWith(input);
     target.replaceChildren(...list.childNodes);
     target.dataset.listUrl = list.dataset.listUrl;

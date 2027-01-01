@@ -1,10 +1,6 @@
 // Only pixel offsets and the selected row number belong to the browser's history
 // entry. No document text, library contents or search terms go into storage.
-(() => {
-  const list = document.querySelector('.wb-list');
-  const reader = document.querySelector('.wb-reader');
-  if (!list || !reader) return;
-
+export function readingPosition(list, reader) {
   function column() {
     return list.querySelector('.memory-column-results');
   }
@@ -78,7 +74,7 @@
 
   document.addEventListener('scroll', track, {capture:true,passive:true});
   document.addEventListener('click', event => {
-    const link = event.target.closest('a[href]');
+    const link = event.target?.closest?.('a[href]');
     if (!link || event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
     save();
     if (link.matches('.reading-back') && !document.querySelector('.review-card[data-draft]') && backToList(link)) {
@@ -89,5 +85,5 @@
   window.addEventListener('pageshow', event => {
     if (event.persisted) restore(history.state?.readingSpot);
   });
-  window.__umemUi.readingPosition = { save, reset, restore, listAddress };
-})();
+  return { save, reset, restore, listAddress };
+}

@@ -14,9 +14,3 @@ export function layerOptions({h}, layers, selected, prefix = 'layer-opt-') {
       h('input', {type:'radio', id:prefix+key, name:'layer', value:key, checked:key === value, required:true}),
       h('label', {for:prefix+key}, h('span', 'layer-badge layer-' + key, key), ' ', layerTitle(key))))));
 }
-
-const short = labels({
-  L0:['约束','Constraints'], L1:['方法','Methods'], L2:['偏好','Preferences'],
-  L3:['项目','Projects'], L4:['归档','Archive'],
-});
-export const shortLayer = layer => short(layer);

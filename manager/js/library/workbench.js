@@ -1,3 +1,6 @@
+import { docked as wide } from '../shell/platform.js';
+import { readingPosition } from './reading-position.js';
+import { canLeaveReview } from '../review/controller.js';
 // The server owns visibility, ranking and write controls. Only swap panes from the same library.
 import { initialList, loadList } from './list.js';
 import { unavailableStatus } from './overview.js';
@@ -8,7 +11,6 @@ function start() {
   const rail = document.querySelector(".wb-rail");
   if (!rail) return;
   const { body } = document;
-  const wide = window.__umemUi.docked;
   const reader = document.querySelector(".wb-reader");
   const list = document.querySelector(".wb-list");
   if (!list) return;
@@ -44,7 +46,7 @@ function start() {
   }
 
   let detailRequest, searchRequest, typing, active = null;
-  const position = window.__umemUi.readingPosition;
+  const position = readingPosition(list, reader);
   let listTitle = document.title;
   // Keep the list in the document on narrow displays, but never reuse another
   // library's results, a read-only remote view, or an approval with a draft.
@@ -76,7 +78,7 @@ function start() {
   }
   async function preview(row, mode, saved) {
     const compact = !wide.matches;
-    if (!row || !window.__umemUi.canLeaveReview()) return;
+    if (!row || !canLeaveReview()) return;
     if (compact && mode !== "click" && mode !== "history") return;
     if (mode === "arrow" && !active) position.save();
     position.reset();
@@ -195,7 +197,7 @@ function start() {
   });
   window.addEventListener("popstate", (event) => {
     if (route === location.search) return;
-    if (!window.__umemUi.canLeaveReview()) {
+    if (!canLeaveReview()) {
       history.pushState(null, "", location.pathname + route);
       return;
     }
@@ -226,7 +228,7 @@ function start() {
     location.reload();
   });
   document.addEventListener("click", event => {
-    const target = event.target.closest("a,button");
+    const target = event.target?.closest?.("a,button");
     if (!target || event.defaultPrevented) return;
     if (target.matches(".memory-column-controls a:not(.search-clear), .wb-list [data-new-memory]")) {
       // A click can beat the search debounce. Carry the current input into the
@@ -267,7 +269,7 @@ function start() {
 
   // Keep the live input and IME composition intact across server-ranked searches.
   async function search(input) {
-    if (!window.__umemUi.canLeaveReview()) {
+    if (!canLeaveReview()) {
       input.value = new URL(list.dataset.listUrl, location.href).searchParams.get("q") || "";
       return;
     }
