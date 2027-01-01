@@ -252,7 +252,8 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn("library=team&amp;topic=projects%2Frollout-plan.md", ro_lint)
         self.assertNotIn("library=primary&amp;topic=projects%2Frollout-plan.md", ro_lint)
 
-        user_link = manager_mod._ref_link("user-managed/personal-note.md", "team")
+        from tests.native_page import reference_link
+        user_link = reference_link("user-managed/personal-note.md", "team")
         self.assertIn("library=team&amp;entry=personal-note", user_link)
         self.assertNotIn("topic=user-managed", user_link)
 
@@ -529,7 +530,7 @@ class VersionHistoryUITests(unittest.TestCase):
 
     def test_snippet_highlight_preserves_html_entities_and_ref_link_scopes_titles(self):
         from ui.editor import format_card_snippet
-        from ui.activity import _ref_link
+        from tests.native_page import reference_link
 
         rendered = format_card_snippet('use `npm ci` & "fast" <tag>', ("amp", "quot", "lt", "gt", "npm"))
         self.assertIn("&amp;", rendered)
@@ -539,8 +540,8 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn('<code class="snippet-code"><mark class="search-mark">npm</mark> ci</code>', rendered)
 
         titles = {"methods/guide.md": "个人库同名标题"}
-        personal_link = _ref_link("methods/guide.md", "primary", titles=titles)
-        shared_link = _ref_link("team-kb:methods/guide.md", "primary", titles=titles)
+        personal_link = reference_link("methods/guide.md", "primary", titles=titles)
+        shared_link = reference_link("team-kb:methods/guide.md", "primary", titles=titles)
         self.assertIn("个人库同名标题", personal_link)
         self.assertNotIn("个人库同名标题", shared_link)
         self.assertIn("team-kb:methods/guide.md", shared_link)

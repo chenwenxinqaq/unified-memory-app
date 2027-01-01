@@ -11,7 +11,7 @@ sys.path.insert(0, str(CODE / "manager"))
 sys.path.insert(0, str(CODE / "scripts"))
 
 import audit_log  # noqa: E402
-from manager import _ref_link  # noqa: E402
+from tests.native_page import reference_link  # noqa: E402
 
 
 class ActivityRoutingTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class ActivityRoutingTests(unittest.TestCase):
         )
 
     def test_ref_link_uses_event_library_instead_of_selected_page_library(self):
-        personal = _ref_link(
+        personal = reference_link(
             "projects/personal-only.md",
             key="team-mymem",
             event_library="personal",
@@ -49,7 +49,7 @@ class ActivityRoutingTests(unittest.TestCase):
         self.assertIn("library=primary", personal)
         self.assertNotIn("library=team-mymem", personal)
 
-        shared = _ref_link(
+        shared = reference_link(
             "team-mymem:projects/shared.md",
             key="primary",
             event_library="personal",
@@ -58,7 +58,7 @@ class ActivityRoutingTests(unittest.TestCase):
         self.assertNotIn("library=primary", shared)
 
         # Old audit events without a library field retain the current fallback.
-        legacy = _ref_link("projects/legacy.md", key="team-mymem")
+        legacy = reference_link("projects/legacy.md", key="team-mymem")
         self.assertIn("library=team-mymem", legacy)
 
     def test_normalize_client_distinguishes_claude_desktop_from_claude_code(self):

@@ -43,3 +43,9 @@ def rendered(html, *, lang="zh-CN"):
     csrf = unescape(re.search(r'id="page-root"[^>]*data-csrf="([^"]*)"', html)[1])
     body = view(data["page"], data["data"], csrf, lang=lang)
     return re.sub(r'<div id="page-root".*?</template>', lambda _: body, html, count=1, flags=re.S)
+
+
+def reference_link(ref, key, event_library="", titles=None, *, filters=None):
+    from unimem.app.activity_service import reference
+    row = reference(ref, key, event_library, titles)
+    return view("activity", dict(row=row, library=key, filters=filters or {}), part="reference")

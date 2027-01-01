@@ -60,7 +60,9 @@ function bindReview() {
 
   document.addEventListener("submit", async event => {
     const form = event.target;
-    const card = form.closest(".review-card");
+    // The daily reset form lives in the panel header, outside the individual cards.
+    const card = form.closest(".review-card") ||
+      (form.matches('[action^="/upkeep"]') && form.closest(".l0-review-panel"));
     const inQueue = form.elements.namedItem("return_review")?.value === "1";
     if (!card && !(inQueue && form.matches('[action^="/verify_topic"],[action^="/verify_note"]'))) return;
     event.preventDefault();
@@ -82,7 +84,9 @@ function bindReview() {
     pending = true;
     // The Electron update notice remains actionable during a pending verification.
     const targets = card ? [card] : scope.querySelectorAll(":scope > .wb-reader-head, :scope > .wb-body");
-    const locked = op === "preview" ? [scope] : [...new Set([...targets, ...document.querySelectorAll(".review-card")])];
+    const locked = op === "preview" ? [scope] : [...new Set([
+      ...targets, ...document.querySelectorAll(".review-card, .l0-review-panel .usage-head form"),
+    ])];
     locked.forEach(node => node.inert = true);
     scope.setAttribute("aria-busy", "true");
     let failure;

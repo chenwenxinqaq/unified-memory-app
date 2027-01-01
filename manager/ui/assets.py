@@ -35,9 +35,10 @@ MODULE_NAMES = {
     "review": ('actions', 'controller', 'i18n', 'main', 'proposal', 'view'),
     "rules": ('main', 'view'),
     "share": ('i18n', 'setup', 'view'),
-    "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'search', 'sync'),
+    "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'reference', 'search', 'sync'),
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
+    "upkeep": ('i18n', 'main', 'view'),
     "vault": ('settings',),
 }
 MODULES = {

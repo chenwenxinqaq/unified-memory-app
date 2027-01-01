@@ -18,8 +18,9 @@ sys.path.insert(0, str(CODE / "manager"))
 
 import server as mcp_server  # noqa: E402
 import upkeep  # noqa: E402
-from manager import Library, render_upkeep_panel  # noqa: E402
-from ui.review_actions import render_suggestion_card  # noqa: E402
+from manager import Library  # noqa: E402
+from tests.native_page import view
+from unimem.app.upkeep_service import daily_state, suggestion_state  # noqa: E402
 
 
 class UpkeepTests(unittest.TestCase):
@@ -90,7 +91,7 @@ class UpkeepTests(unittest.TestCase):
                 self.assertNotIn("diff", item)
             self.assertEqual(pairs.call_count, 1)
             diff.assert_not_called()
-            html = render_suggestion_card("tok", "primary", self.library, item["id"])
+            html = view("upkeep", {"card": suggestion_state("primary", self.library, item["id"])})
             self.assertEqual(diff.call_count, 1)
             self.assertEqual(pairs.call_count, 1)
             self.assertIn("保留篇", html)
@@ -161,7 +162,7 @@ class UpkeepTests(unittest.TestCase):
 
     def test_daily_report_distinguishes_proposals_from_upkeep(self):
         def panel():
-            return render_upkeep_panel("tok", "primary", self.library)
+            return view("upkeep", daily_state("primary", self.library), part="panel")
 
         self.assertIn("暂无整理建议", panel())
         self.assertNotIn("L0 待审批", panel())
@@ -229,17 +230,24 @@ class UpkeepTests(unittest.TestCase):
         note = upkeep.public_morning_note(self.store, audit_home=self.home)
         by_kind = {item["kind"]: item for item in note["suggestions"]}
         self.assertEqual(set(by_kind), {"merge_duplicate", "archive_stale", "trim_oversized"})
+        self.assertNotIn("facts", by_kind["merge_duplicate"])
         self.assertTrue(by_kind["merge_duplicate"]["diff"])
         self.assertTrue(by_kind["trim_oversized"]["diff"])
         self.assertGreater(by_kind["trim_oversized"]["saved_chars"], 1000)
 
         # Desktop UI renders all suggestions with Apply / Dismiss controls.
-        html = render_upkeep_panel("tok", "primary", self.library, agent_home=self.home)
+        html = view("upkeep", daily_state("primary", self.library, agent_home=self.home))
         self.assertIn("合并重复", html)
         self.assertIn("归档过期", html)
         self.assertIn("精简超长", html)
         self.assertIn("应用", html)
         self.assertIn("忽略", html)
+        english = view("upkeep", daily_state("primary", self.library, agent_home=self.home), lang="en")
+        self.assertIn("Merge duplicates", english)
+        self.assertIn("Apply suggestion", english)
+        self.assertIn("Docker 构建缓存", english)
+        self.assertIn("archive/ (L4)", english)
+        self.assertNotIn("undefined", english)
 
         # Apply duplicate merge: folds older into newer and archives older to L4.
         merge_item = by_kind["merge_duplicate"]

@@ -12,6 +12,7 @@ sync behave identically to manual edits. Dismissed suggestions are persisted in
 local per-library state outside the Git-tracked memory directory.
 """
 
+from copy import deepcopy
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime
@@ -266,6 +267,7 @@ def _describe_merge_terms(item, keep, source):
         item["can_apply"] = False
         item["merge_note"] = str(exc)
         return
+    item["_facts"] = {"terms": merged}
     item["merge_note"] = "合并后" + "，".join(
         label + "为 " + "、".join(merged[key]) for key, label in (("aliases", "别名"), ("keywords", "关键词"))
         if merged.get(key)) + "。"
@@ -417,6 +419,10 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "target_layer": entry["layer"],
                 "secondary_path": f"archive/{entry['name']}.md",
                 "reads_recent": reads,
+                "_facts": {"days": audit_days,
+                           "expired": entry.get("valid_until") if any(r["check"] == "expired-entry" for r in reasons) else "",
+                           "stale": stale_days if any(r["check"] == "stale-snapshot" for r in reasons) else 0,
+                           "updated": entry.get("updated_at", "")},
                 "fingerprint": fp,
                 "diff": "",
                 "can_apply": store.mode == "rw",
@@ -457,6 +463,7 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "target_path": ref,
                 "target_name": entry["name"],
                 "target_layer": entry["layer"],
+                "_facts": {"before_tokens": before_tok, "after_tokens": after_tok},
                 "before_chars": before_chars,
                 "after_chars": after_chars,
                 "saved_chars": saved_chars,
@@ -485,6 +492,7 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
                 "title": f"修复 MEMORY.md 索引漂移（{len(index_issues)} 处）",
                 "reason": "检测到磁盘条目与 MEMORY.md 索引不一致（" + "、".join(refs[:4]) + ("…" if len(refs) > 4 else "") + "）。",
                 "target_path": "MEMORY.md",
+                "_facts": {"issues": len(index_issues), "refs": refs[:4], "more": len(refs) > 4},
                 "fingerprint": fp,
                 "diff": "",
                 "can_apply": store.mode == "rw" and set(store.allowed_layers) == set(ALL_LAYERS),
@@ -541,10 +549,15 @@ def build_morning_note(store, *, stale_days=memory_lint.STALE_DAYS, audit_days=7
     }
 
 
-def public_morning_note(store, **kwargs):
+def public_morning_note(store, *, include_facts=False, **kwargs):
     """Return the JSON-serializable Morning Note without internal draft fields."""
     note = build_morning_note(store, **kwargs)
-    note.pop("_internal", None)
+    # Keep the CLI output unchanged. Only UI clients need typed evidence for
+    # localized reasons. Never copy internal drafts, versions or file bodies.
+    internal = note.pop("_internal", {})
+    if include_facts:
+        for row in note["suggestions"]:
+            row["facts"] = internal[row["id"]].get("_facts", {})
     return note
 
 
@@ -575,14 +588,14 @@ def suggestion_summaries(store, *, audit_home=None):
     key = _cache_key(store, audit_home)
     with _SUMMARY_LOCK:
         if key not in _SUMMARIES:
-            rows = public_morning_note(store, audit_home=audit_home, detail_id="")["suggestions"]
+            rows = public_morning_note(store, audit_home=audit_home, detail_id="", include_facts=True)["suggestions"]
             if key != _cache_key(store, audit_home):
                 raise ValueError("整理期间记忆库已变化，请刷新后重试。")
             _SUMMARIES[key] = [{k: v for k, v in row.items() if k != "diff"} for row in rows]
             if len(_SUMMARIES) > 8:
                 _SUMMARIES.popitem(last=False)
         _SUMMARIES.move_to_end(key)
-        return [row.copy() for row in _SUMMARIES[key]]
+        return deepcopy(_SUMMARIES[key])
 
 
 def _current_suggestion(store, suggestion_id, *, expected_fingerprint="", stale_days=memory_lint.STALE_DAYS,

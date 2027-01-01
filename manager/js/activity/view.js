@@ -1,3 +1,4 @@
+import { referenceLink } from '../shared/reference.js';
 import { query } from '../shared/dom.js';
 import { count, ago } from '../shared/format.js';
 import { t } from './i18n.js';
@@ -26,8 +27,7 @@ function cards({today, legacy}, {h}) {
 }
 
 export function recent({recent, library, filters, legacy}, {h, link}, active = false) {
-  const reference = row => link(query({...(row.library === library ? filters : {}), library:row.library, ...row.target},
-    '#detail-title'), row.title, '', {title:row.path});
+  const ref = row => reference({row, library, filters}, {link});
   const meta = row => [row.client || t('unknown'), ' · ', ago(row.age)];
   const column = (key, name, mark, render) => !!recent[key].length && h('section', {'data-mark':mark},
     h('h3', null, t(name)), h('ul', {role:'list'}, recent[key].map(row => h('li', null, render(row)))));
@@ -37,10 +37,10 @@ export function recent({recent, library, filters, legacy}, {h, link}, active = f
       t(legacy ? 'reconnect' : 'prompt'), ' ', link(query({library, ...filters, view:'activity'}), t('refresh'), '', {'data-refresh':true})));
   }
   return h('div', 'activity-cols',
-    column('writes', 'recentWrites', 'file', r => [reference(r), h('span', 'act-meta', r.archived && t('archive'), meta(r))]),
+    column('writes', 'recentWrites', 'file', r => [ref(r), h('span', 'act-meta', r.archived && t('archive'), meta(r))]),
     column('queries', 'recentQueries', 'search', r => [h('span', null, r.query),
       h('span', 'act-meta', t('matches', r.hits), ' · ', meta(r))]),
-    column('hits', 'recentHits', 'target', r => [reference(r), h('span', {class:'act-meta', title:t('hitsHint')}, t('hits', r.hits))]));
+    column('hits', 'recentHits', 'target', r => [ref(r), h('span', {class:'act-meta', title:t('hitsHint')}, t('hits', r.hits))]));
 }
 
 function clients({clients, library, now, skill_only}, {h, link}) {
@@ -74,4 +74,9 @@ export function render(data, ui, csrf) {
     tab('lint-section', 'health', 'shield', rows.length), tab('activity-agents', 'clients', 'screen'));
   return h('section', {class:'activity-panel', 'aria-label':t('title')}, cards(data, ui), approvals(data, ui),
     urgent && report, tabs, h('div', 'activity-pages', overview, analysis, !urgent && report, clients(data, ui)));
+}
+
+
+export function reference({row, library, filters}, {link}) {
+  return referenceLink(link, row, library, filters);
 }

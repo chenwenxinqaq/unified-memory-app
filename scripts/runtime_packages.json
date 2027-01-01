@@ -18,6 +18,7 @@
   "scripts/unimem/app/skills_service.py",
   "scripts/unimem/app/sync_service.py",
   "scripts/unimem/app/sync_status.py",
+  "scripts/unimem/app/upkeep_service.py",
   "scripts/unimem/app/vault_service.py",
   "scripts/unimem/core/__init__.py",
   "scripts/unimem/core/markdown.py",

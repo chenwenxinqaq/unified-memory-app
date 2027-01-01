@@ -2,9 +2,11 @@
 import { createView } from '../shared/dom.js';
 import { render as share } from '../share/view.js';
 import { render as review } from '../review/view.js';
+import { render as upkeep } from '../upkeep/view.js';
 import '../review/controller.js';
 import { setupShare } from '../share/setup.js';
 
+const views = new Map(Object.entries({share, review, upkeep}));
 let active;
 function bindContent(article) {
   active?.abort();
@@ -12,8 +14,8 @@ function bindContent(article) {
   const payload = article?.querySelector('#page-state');
   if (!slot || !payload) return;
   const {page, data} = JSON.parse(payload.content.textContent);
-  if (!['share', 'review'].includes(page) || page !== slot.dataset.page) return;
-  const render = page === 'share' ? share : review;
+  const render = views.get(page);
+  if (!render || page !== slot.dataset.page) return;
   payload.remove();
   active = new AbortController();
   const {signal} = active;

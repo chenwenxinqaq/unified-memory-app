@@ -34,6 +34,21 @@ def destination(path):
     return {"topic": path}
 
 
+def reference(ref, key, event_library="", titles=None):
+    """Resolve a qualified path without reusing a title across library boundaries."""
+    owner, sep, path = ref.partition(":")
+    if not sep:
+        owner, path = "", ref
+    selected = owner or event_library or key
+    if selected == "personal":
+        selected = "primary"
+    names = titles or {}
+    title = (names.get(ref) if owner else "") or (names.get(path) if selected == key else "")
+    if title and owner and owner != "personal":
+        title = f"{owner} · {title}"
+    return dict(library=selected, path=path, title=title or ref, target=destination(path))
+
+
 def recent_activity(summary, key, titles, libraries):
     """Resolve each reference strictly against its own mounted library."""
     maps = {key: titles}
@@ -53,7 +68,7 @@ def recent_activity(summary, key, titles, libraries):
             return None
         if selected != key or "hits" in event:
             title = f"{library.label} · {title}"
-        return dict(library=selected, title=title, path=path, target=destination(path))
+        return reference(path, selected, titles={path: title})
 
     def meta(event):
         return {"client": str(event.get("client") or ""), "age": max(0, int(summary["now"] - event["t"]))}

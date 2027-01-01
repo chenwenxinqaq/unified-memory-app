@@ -262,7 +262,24 @@ async function emptyProposals(page, base) {
   check(platform + " empty proposals", await page.locator(".activity-usage.illustrated svg").count() > 0 &&
     await page.locator(".detail-header .detail-actions a").count() === Number(base === web));
   await page.goto(base + "?view=upkeep");
-  check(platform + " daily review guards", await page.evaluate(() => typeof window.__umemUi.canLeaveReview === "function"));
+  const daily = page.locator(".l0-review-panel.illustrated");
+  await daily.waitFor();
+  check(platform + " empty daily report", await daily.locator("svg.art").count() === 1 &&
+    await page.locator(".detail-header .detail-actions a").count() === Number(base === web));
+  let posts = 0;
+  await page.route(base + "upkeep", route => {
+    posts++;
+    return route.fulfill({status:409, json:{error:"请刷新页面后重试。"}});
+  });
+  const pending = await daily.locator(".usage-head form").evaluate(form => {
+    form.requestSubmit();
+    form.requestSubmit();
+    return !!form.closest("[inert][aria-busy=true]");
+  });
+  const message = daily.locator(".review-error");
+  await message.waitFor();
+  check(platform + " daily reset blocks duplicate submissions and recovers", pending && posts === 1 &&
+    await message.evaluate(e => e === document.activeElement && !e.closest("[inert], [aria-busy=true]")));
 }
 
 async function main() {
