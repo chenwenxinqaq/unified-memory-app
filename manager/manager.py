@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import secrets
 from socketserver import TCPServer
-from string import Template
 import subprocess
 import sys
 import tarfile
@@ -95,7 +94,9 @@ from views import configure_ui, render  # noqa: E402
 
 
 def __getattr__(name):
-    """Load the retired HTML serializer only for direct Python imports."""
+    """Resolve legacy rendering attributes only for direct Python imports."""
+    if name == "PAGE_TEMPLATE":
+        return manager_views.PAGE_TEMPLATE
     if name in {"INLINE_TOKEN_RE", "ORDERED_ITEM_RE", "TABLE_SEP_RE", "UNORDERED_ITEM_RE",
                 "_resolve_internal_md_url", "format_inline_md", "render_markdown_html", "render_md_link",
                 "split_table_row"}:
@@ -119,7 +120,6 @@ upkeep_dismissed upkeep_reset quotas_saved quotas_cleared quotas_refreshed
 """.split())
 
 DESKTOP = False
-PAGE_TEMPLATE = manager_views.PAGE_TEMPLATE
 
 
 @dataclass(frozen=True)
@@ -1828,7 +1828,7 @@ def open_browser(url):
 
 
 def main():
-    global DESKTOP, PAGE_TEMPLATE
+    global DESKTOP
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memory-root", type=Path, help="记忆库目录，默认读取 UNIFIED_MEMORY_ROOT 或 ~/UnifiedMemory")
     parser.add_argument("--also-root", type=Path, help="同一页面可切换到的本机记忆库")
@@ -1843,10 +1843,9 @@ def main():
     # submissions still use the selected library, including its normal policies.
     preview = os.environ.get("UNIFIED_MEMORY_UI_PREVIEW") == "1"
     also_root = args.also_root.resolve() if args.also_root else None
-    if args.desktop:
-        DESKTOP = True
-        PAGE_TEMPLATE = Template((APP / "desktop.html").read_text(encoding="utf-8"))
-        configure_ui(desktop=True, template=PAGE_TEMPLATE)
+    DESKTOP = args.desktop
+    configure_ui(desktop=DESKTOP)
+    if DESKTOP:
         os.environ["UNIFIED_MEMORY_ROOT"] = str(data_root(args.memory_root))
         if not preview:
             from unimem.app.libraries import initialize_library

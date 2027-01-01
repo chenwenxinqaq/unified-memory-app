@@ -165,7 +165,6 @@ PUBLIC_FILES = (
     "manager/js/updates/cli.js",
     "manager/js/updates/desktop.js",
     "manager/js/updates/i18n.js",
-    "manager/js/updates/main.js",
     "manager/js/updates/receipt.js",
     "manager/js/updates/view.js",
     "manager/js/upkeep/i18n.js",

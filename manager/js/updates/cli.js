@@ -14,7 +14,7 @@ async function waitForManager(version) {
   return false;
 }
 
-export function bindCli(trigger) {
+function bindCli(trigger) {
   const panel = document.getElementById('cli-update-dialog');
   const result = panel.querySelector('#cli-update-result');
   const install = panel.querySelector('#cli-update-install');
@@ -64,3 +64,6 @@ export function bindCli(trigger) {
   });
   install.addEventListener('click', () => request(true));
 }
+
+const trigger = document.getElementById('cli-update-check');
+if (trigger) bindCli(trigger);

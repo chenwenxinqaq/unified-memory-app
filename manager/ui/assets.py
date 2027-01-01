@@ -43,7 +43,7 @@ MODULE_NAMES = {
     "shell": ('chrome', 'dialogs', 'display', 'i18n', 'language', 'library', 'main', 'mount', 'platform', 'rail', 'submission', 'view'),
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
-    "updates": ('cli', 'desktop', 'i18n', 'main', 'receipt', 'view'),
+    "updates": ('cli', 'desktop', 'i18n', 'receipt', 'view'),
     "upkeep": ('i18n', 'main', 'view'),
     "vault": ('i18n', 'main', 'settings', 'view'),
 }
@@ -53,13 +53,20 @@ MODULES = {
 }
 
 # Shell entry points load dependencies through native module imports.
+def _template(desktop):
+    name = "desktop.html" if desktop else "page.html"
+    return Template((MANAGER_DIR / name).read_text(encoding="utf-8"))
+
+
 DESKTOP = False
-PAGE_TEMPLATE = Template((MANAGER_DIR / "page.html").read_text(encoding="utf-8"))
+PAGE_TEMPLATE = _template(False)
 
 
 def configure_ui(*, desktop=False, template=None):
     """Synchronize desktop mode and HTML page template with the controller."""
     global DESKTOP, PAGE_TEMPLATE
+    if template is None and bool(desktop) != DESKTOP:
+        template = _template(desktop)
     DESKTOP = bool(desktop)
     if template is not None:
         PAGE_TEMPLATE = template

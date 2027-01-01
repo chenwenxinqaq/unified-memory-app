@@ -25,29 +25,27 @@ from unimem.app.sync_service import hub_state
 from unimem.app.upkeep_service import daily_state
 from unimem.app.workspace import library_state
 
-DESKTOP = ui_assets.DESKTOP
-PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
+configure_ui = ui_assets.configure_ui
 
 
-def configure_ui(*, desktop=False, template=None):
-    """Synchronize desktop mode and HTML page template with the controller."""
-    global DESKTOP, PAGE_TEMPLATE
-    ui_assets.configure_ui(desktop=desktop, template=template)
-    DESKTOP = ui_assets.DESKTOP
-    PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
+def __getattr__(name):
+    """Keep legacy view attributes in sync with direct ui.assets configuration."""
+    if name in {"DESKTOP", "PAGE_TEMPLATE"}:
+        return getattr(ui_assets, name)
+    raise AttributeError(name)
 
 
 def _panel(view, libraries, key, filters, agent_home):
     if view == "vault" and key == "primary" and libraries[key].role == "personal":
-        return Page("vault", {**vault_service.panel_state(), "desktop": DESKTOP})
+        return Page("vault", {**vault_service.panel_state(), "desktop": ui_assets.DESKTOP})
     if view == "upkeep":
-        return Page("upkeep", {**daily_state(key, libraries[key], agent_home), "desktop": DESKTOP})
+        return Page("upkeep", {**daily_state(key, libraries[key], agent_home), "desktop": ui_assets.DESKTOP})
     if view == "l0_review":
-        return Page("review", {**proposals_state(key, libraries[key]), "desktop": DESKTOP})
+        return Page("review", {**proposals_state(key, libraries[key]), "desktop": ui_assets.DESKTOP})
     if view == "conflicts":
-        return Page("conflicts", {**conflict_state(key, libraries[key]), "desktop": DESKTOP})
+        return Page("conflicts", {**conflict_state(key, libraries[key]), "desktop": ui_assets.DESKTOP})
     if view == "sync_hub":
-        return Page("sync", {**hub_state(key, libraries, agent_home), "desktop": DESKTOP})
+        return Page("sync", {**hub_state(key, libraries, agent_home), "desktop": ui_assets.DESKTOP})
     if view == "activity":
         return Page("activity", activity_state(key, libraries, filters.params(), agent_home))
     if view == "clients":
@@ -141,7 +139,8 @@ def render(
         return shell.WORKBENCH.substitute(
             **shell.frame(libraries, key, "library", heading, filters=filters.params(), agent_home=agent_home,
                           skip="detail-title" if reading else "filter-q"),
-            platform="desk" if DESKTOP else "web", mode="wb-reading" if reading else "wb-browse",
+            updater="desktop" if ui_assets.DESKTOP else "cli",
+            platform="desk" if ui_assets.DESKTOP else "web", mode="wb-reading" if reading else "wb-browse",
             list_url=escape(query(library=key, **filters.params())),
             column="" if reading else mount, selected=escape(data.get("selected", "")), reader=mount if reading else "",
         )
@@ -174,7 +173,7 @@ def render(
         data = editor_state(library, key, filters, view, entry, topic_path, topic_draft=topic_draft,
                             index_draft=index_draft, draft_scope=draft_scope, draft_memory_scope=draft_memory_scope,
                             draft_slug=draft_slug, retry=bool(error))
-        reader = Page("editor", {**data, "desktop": DESKTOP, "error": error})
+        reader = Page("editor", {**data, "desktop": ui_assets.DESKTOP, "error": error})
         blocked = data.get("blocked", "")
         if blocked:
             heading = _blocked_heading(blocked)
@@ -186,18 +185,18 @@ def render(
         reader = Page("inbox", inbox_state(library, import_client, topic_path, q, import_draft))
     elif view == "l0_review" and review_preview:
         heading = "修订预览"
-        reader = Page("review", {"library": key, "cards": [review_preview], "desktop": DESKTOP, "preview": True})
+        reader = Page("review", {"library": key, "cards": [review_preview], "desktop": ui_assets.DESKTOP, "preview": True})
     elif view == "index":
         link_params = dict(library=key, **filters.params())
         data = rules_state(library, markdown, links, link_params, raw=raw_mode, failed="MEMORY.md" in unreadable)
-        reader = Page("rules", {**data, "desktop": DESKTOP})
+        reader = Page("rules", {**data, "desktop": ui_assets.DESKTOP})
     else:
         reader = _panel(view, libraries, key, filters, agent_home)
     if data_only:
         return reader.snapshot() if isinstance(reader, Page) else None
     if view == "vault" and reader is None:
         vault_result = None
-        reader = Page("vault", {"denied": True, "desktop": DESKTOP})
+        reader = Page("vault", {"denied": True, "desktop": ui_assets.DESKTOP})
     if isinstance(reader, Page):
         reader = reader.mount(token)
         if view == "vault" and vault_result is not None:

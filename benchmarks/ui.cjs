@@ -307,6 +307,11 @@ class Scenario {
 
   async checkLayout() {
     const { page, size, report: { tests } } = this;
+    tests.platform_updater = await page.evaluate(platform => {
+      const modules = performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname);
+      return modules.includes('/js/updates/' + platform + '.js') &&
+        !modules.includes('/js/updates/' + (platform === 'desktop' ? 'cli' : 'desktop') + '.js');
+    }, size.type === 'desktop' ? 'desktop' : 'cli');
     tests.flat_browse = await page.evaluate(() => {
       const visible = e => e.getClientRects().length > 0;
       const buttons = [...document.querySelectorAll(".wb-list-head .btn, .wb-reader-head .btn")].filter(visible);

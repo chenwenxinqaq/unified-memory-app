@@ -1,7 +1,7 @@
 import { createView } from '../shared/dom.js';
 import { banner, rail, render } from './view.js';
 
-export function bindDesktop(api) {
+function bindDesktop(api) {
   const panel = document.getElementById('app-update-banner');
   const badge = document.getElementById('rail-version');
   const version = document.getElementById('wb-version');
@@ -99,3 +99,5 @@ export function bindDesktop(api) {
   });
   invoke('initial');
 }
+
+if (window.umemDesktop) bindDesktop(window.umemDesktop);

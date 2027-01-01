@@ -6,6 +6,5 @@ import './library.js';
 import './dialogs.js';
 import '../commands/main.js';
 import '../progress/notices.js';
-import '../updates/main.js';
 import './language.js';
 import './submission.js';

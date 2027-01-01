@@ -203,9 +203,28 @@ class WorkspaceTemplates(IsolatedWorkspace):
                                    'id="display-dialog"', 'src="/js/shell/main.js"', 'src="/appearance.js"'):
                         self.assertEqual(page.count(marker), 1, marker)
                     self.assertLess(page.index('src="/appearance.js"'), page.index('href="/style.css"'))
+                    self.assertEqual(page.count('/js/updates/'), 1)
+                    self.assertIn('/js/updates/desktop.js' if desktop else '/js/updates/cli.js', page)
                     self.assertNotIn('<script src="http', page)
                     self.assertNotIn(" style=", page)
                     self.assertEqual(page.count('/js/quotas/main.js'), int(args.get("view") == "quotas"))
+
+    def test_view_and_updater_follow_direct_asset_configuration(self):
+        import views
+        from tests.native_page import shell_state, state
+        for desktop in (True, False):
+            assets.configure_ui(desktop=desktop)
+            updater = "/js/updates/desktop.js" if desktop else "/js/updates/cli.js"
+            self.assertIs(views.DESKTOP, desktop)
+            self.assertIs(views.PAGE_TEMPLATE, assets.PAGE_TEMPLATE)
+            self.assertIs(manager.PAGE_TEMPLATE, assets.PAGE_TEMPLATE)
+            for args in ({}, {"view": "new"}, {"view": "index"}):
+                page = self.show(**args)
+                self.assertEqual(page.count("/js/updates/"), 1)
+                self.assertIn(updater, page)
+                self.assertIs(shell_state(page)["desktop"], desktop)
+                if args:
+                    self.assertIs(state(page)["data"]["desktop"], desktop)
 
     def test_every_redirect_receipt_has_two_explicit_translations(self):
         from tests.native_page import node_command
