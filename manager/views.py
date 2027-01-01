@@ -14,7 +14,6 @@ Domain-specific renderers live under ``manager/ui/``:
 from datetime import datetime
 import json
 from html import escape
-from pathlib import Path
 
 from ui.constants import (
     APP,
@@ -33,26 +32,21 @@ from ui.constants import (
 from ui import assets as ui_assets
 from ui.assets import load_script, load_style, load_template
 from ui.editor import (
-    VERSION_REASONS,
     entry_link,
     library_nav_html,
     render_card_time_html,
-    render_delete_dialog_html,
-    render_detail_timestamps_html,
     render_index_editor_html,
     render_layer_radios,
     render_memory_editor_html,
     render_scope_radios,
-    render_topic_links_html,
-    render_topic_versions_html,
     topic_read_error,
 )
 from unimem.app.sync_service import hub_state
 from unimem.app.conflicts import conflict_state
 from unimem.app.rules import rules_state
-from unimem.app.sharing import share_state
-from unimem.app.upkeep_service import daily_state, suggestion_state
-from unimem.app.review_service import proposal_state, proposals_state
+from unimem.app.reader import reader_state
+from unimem.app.upkeep_service import daily_state
+from unimem.app.review_service import proposals_state
 from unimem.app.import_service import inbox_state
 from unimem.app.activity_service import activity_state
 from ui.pages import Page, legacy_header
@@ -72,21 +66,19 @@ from unimem.app.browse import (
 )
 from unimem.app.workspace import library_state
 from ui import workbench
-from unimem.app.signals import WorkspaceSignals
-from ui.inspector import render_content, render_inspector
 import entry_fields
 import environment_scope
 import memory_import
 import unimem_engine as engine
 from library_actions import mount_revision
-from markdown_render import hidden, query, render_markdown_html
+from markdown_render import hidden, query
 
 DESKTOP = ui_assets.DESKTOP
 PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
 
 
 from ui import chrome
-from unimem.app import sync_status, vault_service
+from unimem.app import vault_service
 
 
 def configure_ui(*, desktop=False, template=None):
@@ -156,21 +148,30 @@ def render(
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
-    home = tab == "memory" and not (view or topic_path or entry.name or review)
-    if home:
-        data, overview = library_state(key, library, filters, agent_home)
-        page = Page("library", {**data, "notice": notice, "error": error})
+    if tab == "memory" and not view:
+        reading = bool(topic_path or entry.name or review)
+        if reading:
+            data = reader_state(libraries, key, filters, entry, topic_path, review, raw_mode, agent_home)
+            heading = data.get("title") or {
+                "proposal": "审批操作约束", "upkeep": "核对整理建议", "sync_issue": "核对同步状态",
+                "restricted": "这条记忆属于其他环境", "error": "无法读取条目",
+            }.get(data["kind"], "待我关注")
+            overview = None
+        else:
+            data, overview = library_state(key, library, filters, agent_home)
+            heading = "搜索结果" if q else "记忆库"
+        page = Page("reader" if reading else "library", {**data, "notice": notice, "error": error})
         if data_only:
             return page.snapshot()
+        mount = page.mount(token, embedded=True)
         return workbench.TEMPLATE.substitute(
             app_bar=chrome.header(key, library, filters=filters), mobile_nav=chrome.extras(key),
-            platform="desk" if DESKTOP else "web", mode="wb-browse", key=escape(key),
-            heading="搜索结果" if q else "记忆库", list_url=escape(query(library=key, **filters.params())),
-            skip_target="filter-q", back_label="记忆库",
+            platform="desk" if DESKTOP else "web", mode="wb-reading" if reading else "wb-browse",
+            key=escape(key), heading=escape(heading), list_url=escape(query(library=key, **filters.params())),
+            skip_target="detail-title" if reading else "filter-q",
             rail=workbench.rail(libraries, key, data["current"], filters=filters, overview=overview,
                                 desktop=DESKTOP, token=token, agent_home=agent_home),
-            column=page.mount(token, embedded=True), placeholder="", list_feedback="", feedback="",
-            badges="", toolbar="", attributes="", reader="", metadata="", selected="", dialogs="",
+            column="" if reading else mount, selected=escape(data.get("selected", "")), reader=mount if reading else "",
             web_dialog="" if DESKTOP else workbench.WEB_DIALOG.substitute(),
         )
     if data_only and tab != "skills" and view != "index":
@@ -245,7 +246,6 @@ def render(
             selection_error = exc
     owner = selected_entry.environment_id if selected_entry else ""
     foreign = not environment_scope.matches(owner, role=library.role, current=current)
-    scope_chip = (f'<span class="meta-chip">其他环境 · 只读 · {escape(owner)}</span>' if foreign else "")
     editor_options = dict(terms_enabled=entry_fields.settings(library.root)["terms"],
                           memory_scope=draft_memory_scope, shared=library.role == "shared",
                           library_label=library.label, has_error=bool(error),
@@ -267,26 +267,6 @@ def render(
             reader = f'<a class="btn btn-ghost" href="{escape(href)}">只读查看环境 {escape(owner)} 的记忆</a>'
         else:
             error = "环境字段损坏，请在原始文件中核对适用范围。"
-    elif review:
-        kind, item_id = review
-        heading = {"proposal": "审批操作约束", "upkeep": "核对整理建议", "sync_issue": "核对同步状态"}[kind]
-        try:
-            if kind == "proposal":
-                card = proposal_state(key, library, item_id, filters=filters.params())
-                reader = Page("review", {"card": card}).mount(token, embedded=True)
-            elif kind == "upkeep":
-                card = suggestion_state(key, library, item_id, filters=filters.params(), agent_home=agent_home)
-                reader = Page("upkeep", {"card": card}).mount(token, embedded=True)
-            else:
-                health = sync_status.library_health(key, library)
-                route = "conflicts" if health["conflicts"] else "sync_hub"
-                text = (f'{health["conflicts"]} 个文件有冲突' if health["conflicts"]
-                        else health["sync_issue"] or "同步状态已更新")
-                href = escape(query(**link_params, view=route))
-                reader = f'<p>{escape(text)}</p><a class="btn btn-secondary" href="{href}">查看同步详情</a>'
-        except (OSError, ValueError, RuntimeError):
-            error = "此项已处理、已变化或当前环境不可用，请刷新清单。"
-            reader = f'<a href="{escape(query(**link_params))}">刷新待我关注</a>'
     elif view == "edit_index" and restricted:
         heading = "当前挂载仅开放部分层级，无法编辑全库索引。"
     elif view in {"new", "edit", "edit_topic", "edit_index"} and library.is_readonly:
@@ -409,84 +389,6 @@ def render(
             )
         except OSError:
             error = error or "无法读取 MEMORY.md。"
-    elif entry.name and entry.revision:
-        heading = entry.title
-        lname = LAYERS[entry.layer][0]
-        status_chip = f'<span class="meta-chip">{STATES[entry.status]}</span>' if entry.status != "active" else ""
-        detail_badges = (
-            f'<div class="detail-badges">'
-            f'<span class="layer-badge layer-{entry.layer}">{entry.layer} · {escape(lname)}</span>'
-            f'<span class="meta-chip">个人手记</span>'
-            f"{scope_chip}{status_chip}"
-            f"</div>"
-        )
-        detail_submeta = render_detail_timestamps_html(
-            f"user-managed/{entry.name}.md",
-            entry.created_at,
-            entry.updated_at,
-            now_dt,
-        )
-        edit_href = query(**link_params, entry=entry.name, view="edit") + "#detail-title"
-        toggle_href = query(**link_params, entry=entry.name, raw="" if raw_mode else "1") + "#detail-title"
-        toggle_label = "阅读视图" if raw_mode else "查看源码"
-        act, act_label = ("archive", "归档") if entry.status == "active" else ("restore", "恢复")
-        signal = WorkspaceSignals(library, key, current, now_dt, home=agent_home, items=[entry]).for_item(entry)
-        verify_note = ""
-        if (not foreign and not library.is_readonly and entry.status == "active" and entry.layer != "L4"
-                and signal.expiration != "已过期"):
-            verify_note = f"""
-              <form action="/verify_note#feedback" method="post" aria-label="标记手记为今日已核实">
-                {hidden("csrf", token)}{hidden("name", entry.name)}{hidden("revision", entry.revision)}
-                {hidden("library", key)}{return_fields}{hidden("environment_id", current)}
-                {hidden("return_review", "1") if lens == "attention" else ""}
-                <button class="btn btn-secondary btn-compact" type="submit">今日核实</button>
-              </form>"""
-        detail_toolbar = f"""
-          <a class="btn wb-compose btn-compact" href="{escape(edit_href)}">{workbench.icon("edit")}编辑手记</a>
-          {verify_note if not signal.needs_review else ""}
-          <button class="btn btn-secondary btn-compact" type="button" data-copy-target="copy-markdown-source" aria-label="复制正文">复制</button>
-          <details class="action-menu" data-safe-menu>
-            <summary class="btn btn-secondary btn-compact"><span>更多</span><span class="reicon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></summary>
-            <div class="action-menu-pop">
-              <a class="action-menu-item" href="{escape(toggle_href)}">{toggle_label}</a>
-              <form action="/{act}#feedback" method="post" aria-label="{act_label}当前条目">
-                {hidden("csrf", token)}{hidden("name", entry.name)}{hidden("revision", entry.revision)}
-                {hidden("library", key)}{return_fields}
-                <button class="action-menu-item" type="submit">{act_label}</button>
-              </form>
-              <button class="action-menu-item action-menu-danger" type="button" commandfor="delete-dialog" command="show-modal">删除</button>
-            </div>
-          </details>"""
-        confirm_dialog_html = render_delete_dialog_html(
-            token=token,
-            library_key=key,
-            scope="user",
-            target_id=entry.name, return_fields=return_fields,
-            display_path=f"user-managed/{entry.name}.md",
-            revision=entry.revision,
-        )
-        if foreign or library.is_readonly:
-            confirm_dialog_html = ""
-            detail_toolbar = f'<a class="btn btn-secondary btn-compact" href="{escape(toggle_href)}">{toggle_label}</a>'
-        attributes = render_inspector(entry, signal, library=library, key=key, token=token,
-                                      return_fields=return_fields, raw_mode=raw_mode)
-        if signal.attention and not foreign:
-            attributes = workbench.review_prompt(signal, entry, library, link_params, edit_href,
-                                                 verify_note, agent_home) + attributes
-        body_html = (
-            f'<pre class="markdown-raw">{escape(entry.markdown())}</pre>'
-            if raw_mode
-            else render_markdown_html(
-                entry.body,
-                f"user-managed/{entry.name}.md",
-                library.root,
-                link_topics,
-                link_params,
-                skip_h1=entry.title,
-            )
-        )
-        copy_source = f'<textarea id="copy-markdown-source" hidden readonly>{escape(entry.body)}</textarea>'
-        reader = render_content(entry, body_html, raw_mode=raw_mode) + copy_source
     elif view == "activity":
         heading = "读写动态"
         reader = _panel(view, libraries, key, filters, agent_home)
@@ -528,120 +430,6 @@ def render(
         reader = Page("rules", {**data, "desktop": DESKTOP}, native_header=True)
         if data_only:
             return reader.snapshot()
-    elif topic_path:
-        try:
-            if selection_error:
-                raise selection_error
-            if not selected_entry:
-                raise ValueError("无法核实该条目的适用环境。")
-            t_entry = selected_entry
-            detail = t_entry.markdown
-            heading = t_entry.title
-            lname = LAYERS[t_entry.layer][0]
-            detail_badges = (
-                f'<div class="detail-badges">'
-                f'<span class="layer-badge layer-{t_entry.layer}">{t_entry.layer} · {escape(lname)}</span>'
-                f"{scope_chip}"
-                f"</div>"
-            )
-            detail_submeta = render_detail_timestamps_html(
-                t_entry.path,
-                t_entry.created_at,
-                t_entry.updated_at,
-                now_dt,
-            )
-            edit_topic_href = query(**link_params, topic=t_entry.path, view="edit_topic") + "#detail-title"
-            toggle_href = query(**link_params, topic=t_entry.path, raw="" if raw_mode else "1") + "#detail-title"
-            signal = WorkspaceSignals(library, key, current, now_dt, home=agent_home, items=[t_entry]).for_item(t_entry)
-            if library.is_readonly or foreign:
-                detail_toolbar = (
-                    '<button class="btn btn-secondary btn-compact" type="button" data-copy-target="copy-markdown-source" aria-label="复制正文">复制</button>'
-                    f'<a class="btn btn-secondary btn-compact" href="{escape(toggle_href)}">'
-                    f'{"阅读视图" if raw_mode else "查看源码"}</a>'
-                )
-            else:
-                verify_btn = ""
-                if t_entry.layer != "L4" and signal.expiration != "已过期":
-                    verify_btn = f"""
-                      <form action="/verify_topic#feedback" method="post" aria-label="标记当前记忆为今日已核实">
-                        {hidden("csrf", token)}{hidden("library", key)}
-                        {hidden("environment_id", current)}{hidden("return_review", "1") if lens == "attention" else ""}
-                        {return_fields}{hidden("topic", t_entry.path)}{hidden("revision", t_entry.revision)}
-                        <button class="btn btn-secondary btn-compact" type="submit">今日核实</button>
-                      </form>"""
-                archive_btn = ""
-                if t_entry.layer != "L4" and "L4" in library.allowed_layers:
-                    archive_btn = f"""
-                      <form action="/archive_topic#feedback" method="post" aria-label="归档当前记忆到 L4">
-                        {hidden("csrf", token)}{hidden("library", key)}
-                        {return_fields}{hidden("topic", t_entry.path)}{hidden("revision", t_entry.revision)}
-                        <button class="action-menu-item" type="submit">归档至 L4</button>
-                      </form>"""
-                share = share_state(libraries, key, t_entry)
-                share_btn = share_dialog = ""
-                if share:
-                    share_btn = '<button class="btn btn-secondary btn-compact" type="button" commandfor="share-dialog" command="show-modal" aria-label="分享到共享库">分享</button>'
-                    share_dialog = Page("share", share).mount(token, embedded=True)
-                detail_toolbar = f"""
-                  <a class="btn wb-compose btn-compact" href="{escape(edit_topic_href)}" aria-label="编辑记忆">{workbench.icon("edit")}编辑</a>
-                  {verify_btn if not signal.needs_review else ""}
-                  {share_btn}
-                  <button class="btn btn-secondary btn-compact" type="button" data-copy-target="copy-markdown-source" aria-label="复制正文">复制</button>
-                  <details class="action-menu" data-safe-menu>
-                    <summary class="btn btn-secondary btn-compact"><span>更多</span><span class="reicon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></summary>
-                    <div class="action-menu-pop">
-                      <a class="action-menu-item" href="{escape(toggle_href)}">{"阅读视图" if raw_mode else "查看源码"}</a>
-                      {archive_btn}
-                      <button class="action-menu-item action-menu-danger" type="button" commandfor="delete-dialog" command="show-modal">删除</button>
-                    </div>
-                  </details>"""
-                confirm_dialog_html = render_delete_dialog_html(
-                    token=token,
-                    library_key=key,
-                    scope="index",
-                    target_id=t_entry.path, return_fields=return_fields,
-                    display_path=t_entry.path,
-                    revision=t_entry.revision,
-                ) + share_dialog
-            attributes = render_inspector(t_entry, signal, library=library, key=key, token=token,
-                                          return_fields=return_fields, raw_mode=raw_mode)
-            if signal.attention and not foreign:
-                callout = workbench.review_prompt(signal, t_entry, library, link_params, edit_topic_href,
-                                                 "" if library.is_readonly else verify_btn, agent_home)
-                attributes = callout + attributes
-            body_html = (
-                f'<pre class="markdown-raw">{escape(detail)}</pre>'
-                if raw_mode
-                else render_markdown_html(
-                    detail,
-                    t_entry.path,
-                    library.root,
-                    link_topics,
-                    link_params,
-                    skip_h1=t_entry.title,
-                )
-            )
-            slug = Path(t_entry.path).stem
-            links, backlinks = ([], []) if foreign else library.topic_links(t_entry.path, detail)
-            copy_source = f'<textarea id="copy-markdown-source" hidden readonly>{escape(detail)}</textarea>'
-            reader = (
-                render_content(t_entry, body_html, raw_mode=raw_mode)
-                + render_topic_links_html(key, links, backlinks, filters=filters.params())
-                + render_topic_versions_html(token, key, slug, [] if foreign else library.topic_versions(slug),
-                                             library.is_readonly, return_fields=return_fields + hidden("revision", t_entry.revision))
-                + copy_source
-            )
-        except (ValueError, OSError) as exc:
-            heading = "无法读取条目"
-            error = error or topic_read_error(
-                library,
-                requested_topic_path or topic_path,
-                exc,
-            )
-            detail_toolbar = (
-                f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">'
-                "返回当前库概览</a>"
-            )
     else:
         heading = "搜索结果" if q else "记忆库"
 
@@ -671,7 +459,7 @@ def render(
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)
     settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas", "vault"}
-    reading = not (home or settings or editor_html)
+    reading = not (settings or editor_html)
     memory_tab = not settings and section != "index"
     mode_tabs = (
         f'<a class="mode-tab" href="{escape(query(library=key))}"{CUR_ATTR if memory_tab else ""}>记忆库</a>'
@@ -683,27 +471,6 @@ def render(
         else f'<a class="btn wb-compose" data-new-memory href="{escape(new_link)}" aria-label="新建记忆">{workbench.icon("new")}新建</a>'
     )
     topbar_cta = new_btn_html
-
-    # Serve a complete result list or a single authorized document. Wide clients
-    # compose the two panes without rescoring the corpus on every arrow press.
-    if home or (reading and not view):
-        selected_id = ("entry:" + entry.name if entry.name else "topic:" + topic_path) if not home else ""
-        column, placeholder = "", ""
-        if review:
-            selected_id = ":".join(review)
-        return workbench.TEMPLATE.substitute(
-            app_bar=chrome.header(key, library, filters=filters), mobile_nav=chrome.extras(key),
-            platform="desk" if DESKTOP else "web", mode="wb-browse" if home else "wb-reading",
-            key=escape(key), heading=escape(heading), list_url=escape(query(**link_params)),
-            skip_target="filter-q" if home else "detail-title", back_label="搜索结果" if q else ("待我关注" if lens == "attention" else "记忆库"),
-            rail=workbench.rail(libraries, key, current, filters=filters, desktop=DESKTOP, token=token, agent_home=agent_home),
-            column=column, placeholder=placeholder,
-            list_feedback=(feedback + unreadable_note) if home else "", feedback="" if home else feedback,
-            badges=detail_badges, toolbar=detail_toolbar, attributes=attributes, reader=reader,
-            metadata=(f'<details class="wb-metadata"><summary>文件与时间</summary>{detail_submeta}</details>'
-                      if detail_submeta else ""),
-            selected=escape(selected_id), dialogs=confirm_dialog_html, web_dialog="" if DESKTOP else workbench.WEB_DIALOG.substitute(),
-        )
 
     selected = "library" if memory_tab else section
     desk_back_href = ""
@@ -739,7 +506,7 @@ def render(
         if view != "quotas":
             desk_badges = _desktop_sidebar_badges(key, library, agent_home=agent_home)
 
-    page_class = "library-home" if home else "memory-page"
+    page_class = "memory-page"
     if settings:
         page_class += " settings-view"
         topbar_cta = ""
@@ -747,7 +514,6 @@ def render(
         page_class += " reading-memory"
     if editor_html:
         page_class += " editing-memory"
-    count = 0
     return load_template().substitute(
         **(
             desktop_navigation(
@@ -757,7 +523,6 @@ def render(
                 back_label=desk_back_label,
                 current_label=desk_current_label,
                 badges=desk_badges,
-                home_count=count if home else None,
             )
             if DESKTOP
             else {}
@@ -778,7 +543,7 @@ def render(
         topbar_cta=topbar_cta,
         update_csrf=escape(token),
         index_link=escape(index_link),
-        skip_target="filter-q" if home else "detail-title",
+        skip_target="detail-title",
         reading_back=(f'<a class="reading-back" href="{escape(query(**link_params))}">'
                       f'← 返回{"搜索结果" if q else "记忆库"}</a>') if reading else "",
         web_navigation=web_navigation(key, section),
@@ -794,8 +559,8 @@ def render(
         reader=reader,
         editor=editor_html,
         confirm_dialog=confirm_dialog_html,
-        feedback="" if home and not DESKTOP else feedback,
-        list_feedback=feedback if home and not DESKTOP else "",
+        feedback=feedback,
+        list_feedback="",
         unreadable=unreadable_note,
         listing="",
         count=0,

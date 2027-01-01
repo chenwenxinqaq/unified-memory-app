@@ -6,7 +6,6 @@ from string import Template
 from ui.constants import CUR_ATTR, LAYER_SHORT, NAV_ICONS
 import agent_quota
 from unimem.app import vault_service
-import upkeep
 from ui import chrome
 from markdown_render import query
 from ui.assets import MANAGER_DIR
@@ -139,30 +138,3 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         </div>
       </details>
     </div>"""
-
-
-def review_prompt(signal, entry, library, params, edit_href, verify, agent_home):
-    notes, actions = [], []
-    if signal.needs_review:
-        notes.append(f"{escape(signal.source)} 新写入 · 请核对摘要、正文和适用范围。")
-        if verify:
-            actions.append(verify)
-    if signal.expiration == "已过期":
-        notes.append("已过期。请更新日期、明确取消期限，或归档这篇记忆。")
-        if not library.is_readonly:
-            actions.append(f'<a class="btn btn-secondary btn-compact" href="{escape(edit_href)}">处理有效期</a>')
-    elif signal.expiration:
-        notes.append(escape(signal.expiration) + "，核实不会延长期限。")
-    if library.is_readonly:
-        notes.append("当前库只读，请联系维护者。")
-    if params.get("lens") == "attention" and hasattr(entry, "path"):
-        try:
-            for row in upkeep.suggestion_summaries(library.store, audit_home=agent_home):
-                if row["kind"] == "archive_stale" and row["target_path"] == entry.path:
-                    target = escape(query(**params, upkeep=row["id"]))
-                    actions.append(f'<a class="btn btn-secondary btn-compact" href="{target}">核对归档建议</a>')
-                    break
-        except (OSError, ValueError, RuntimeError):
-            notes.append("整理检查未完成，请刷新重试。")
-    return (f'<aside class="review-prompt"><span>{" ".join(notes)}</span>'
-            f'<div class="review-actions">{"".join(actions)}</div></aside>')

@@ -2,7 +2,7 @@
 import { initialList, loadList } from './list.js';
 import { unavailableStatus } from './overview.js';
 import { t } from './i18n.js';
-import './content.js';
+import { initialDocument, loadDocument, clearDocument } from '../reader/main.js';
 
 function start() {
   const rail = document.querySelector(".wb-rail");
@@ -13,6 +13,7 @@ function start() {
   const list = document.querySelector(".wb-list");
   if (!list) return;
   initialList(list);
+  initialDocument();
   // Small screens expose the list and the reader as separate views.
   function syncLandmark() {
     if (!list) return;
@@ -28,16 +29,6 @@ function start() {
     const key = ["topic", "entry", "proposal", "upkeep", "sync_issue"].find(k => params.has(k));
     return key ? key + ":" + params.get(key) : "";
   };
-  async function load(url, signal) {
-    const response = await fetch(url, { signal, cache: "no-store", redirect: "error" });
-    if (!response.ok) throw Error("Memory view unavailable");
-    const page = new DOMParser().parseFromString(await response.text(), "text/html");
-    if (!page.body.matches(".workbench") || page.body.dataset.library !== body.dataset.library) {
-      throw Error("Library changed");
-    }
-    return page;
-  }
-
   // Keep the live Electron notice (and its handlers) across partial page swaps.
   // The active toolbar stays at the window edge, even in list-only mode.
   const banner = document.getElementById("app-update-banner");
@@ -97,14 +88,12 @@ function start() {
     markCurrent(row, mode === "arrow");
     reader.setAttribute("aria-busy", "true");
     try {
-      const page = await load(href, next.signal);
+      const page = await loadDocument(href, next.signal);
       if (next.signal.aborted) return;
-      const article = page.querySelector(".wb-document");
+      const { article } = page;
       if (!article?.dataset.selected || article.dataset.selected !== identity(href)) throw Error("Missing memory");
       const hadFocus = documentPane().contains(document.activeElement);
-      documentPane().replaceWith(article);
-      window.__umemUi.bindDialogs(article);
-      document.dispatchEvent(new CustomEvent("umem:document", {detail:article}));
+      page.install(documentPane());
       reader.scrollTop = 0;
       if (mode === "history") {
         const explicit = Boolean(identity(location.href));
@@ -312,10 +301,7 @@ function start() {
         input.setSelectionRange(...caret);
       } else if (successor) successor.focus({ preventScroll: true });
       stopPreview();
-      const blank = documentPane().cloneNode(false);
-      blank.dataset.selected = "";
-      documentPane().replaceWith(blank);
-      document.dispatchEvent(new CustomEvent("umem:document", {detail:documentPane()}));
+      clearDocument(documentPane());
       reader.scrollTop = 0;
       reading(false);
       listTitle = page.title;

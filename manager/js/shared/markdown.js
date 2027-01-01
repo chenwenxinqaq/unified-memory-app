@@ -1,9 +1,10 @@
+import { bindCopy } from './clipboard.js';
 import { labels } from './i18n.js';
 
 const t = labels({
   open:['打开 {0}','Open {0}'], openNote:['打开手记 {0}','Open note {0}'],
   openSkill:['打开技能文档 {0}','Open skill document {0}'],
-  copy:['复制','Copy'], copied:['已复制','Copied'], failed:['复制失败','Copy failed'],
+  copy:['复制','Copy'],
   nav:['正文目录','Table of contents'], toc:['目录 · {0}','Contents · {0}'],
   toggle:['展开或收起正文目录','Toggle the table of contents'],
 });
@@ -88,23 +89,5 @@ export function setupMarkdown(root, {ui, signal}) {
   for (const wrap of root.querySelectorAll('.table-wrap')) {
     wrap.tabIndex = wrap.scrollWidth > wrap.clientWidth ? 0 : -1;
   }
-  for (const copy of root.querySelectorAll('[data-copy-code]')) {
-    let timer, result;
-    const reset = () => { copy.textContent = ui.text(t(result || 'copy')); };
-    document.addEventListener('umem:languagechange', reset, {signal});
-    copy.onclick = async e => {
-      e.stopPropagation();
-      if (copy.disabled) return;
-      copy.disabled = true;
-      const code = copy.closest('.code-wrap').querySelector('pre code');
-      try {
-        await window.__umemUi.copyText(code.textContent);
-        result = 'copied';
-      } catch { result = 'failed'; }
-      copy.disabled = false;
-      clearTimeout(timer);
-      reset();
-      timer = setTimeout(() => { result = ''; reset(); }, 1400);
-    };
-  }
+  bindCopy(root, {ui, signal});
 }

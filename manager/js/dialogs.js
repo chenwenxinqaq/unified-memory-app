@@ -131,24 +131,6 @@
       }
     }
 
-    for (const btn of root.querySelectorAll("[data-copy-target]")) {
-      btn.addEventListener("click", async () => {
-        const src = document.getElementById(btn.getAttribute("data-copy-target"));
-        if (!src) return;
-        const orig = btn.dataset.origLabel || window.__umemUi.sourceLabel(btn);
-        btn.dataset.origLabel = orig;
-        try {
-          await copyText(src.value ?? src.textContent ?? "");
-          btn.textContent = "已复制";
-        } catch {
-          btn.textContent = "复制失败";
-        }
-        window.setTimeout(() => {
-          btn.textContent = orig;
-        }, 1500);
-      });
-    }
-
     for (const menu of root.querySelectorAll("details.action-menu")) {
       const summary = menu.querySelector("summary");
       const pop = menu.querySelector(".action-menu-pop");

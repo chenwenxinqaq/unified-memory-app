@@ -110,6 +110,9 @@ def seed(source, directory, env):
             if not proposal.get("pending_approval"):
                 raise RuntimeError("The benchmark L0 proposal did not enter the review queue")
             continue
+        if i == 9:
+            cli("write", "--layer", layer, "--name", f"case-{i}", "--title", title, "--description", description,
+                "--body", "旧版 <img src=x> 清单。", "--scope", scope)
         cli("write", "--layer", layer, "--name", f"case-{i}", "--title", title, "--description", description,
             "--body", body, "--scope", scope)
     # Two batch reads and seven single reads produce exactly nine hits for the release.

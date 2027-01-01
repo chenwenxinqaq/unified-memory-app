@@ -18,7 +18,9 @@ from urllib.request import urlopen
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 import manager  # noqa: E402
-from ui.inspector import render_content, render_inspector  # noqa: E402
+from tests.native_page import rendered, view
+from unimem.app.documents import document
+from unimem.app.reader import properties  # noqa: E402
 from unimem.app.signals import ItemSignals  # noqa: E402
 
 
@@ -63,14 +65,16 @@ class InspectorTests(unittest.TestCase):
         error.exception.close()
 
     def test_inspector_escapes_attributes_and_separates_summary_from_body(self):
-        signals = ItemSignals(3, "A & B", "<client>", True, "已过期")
-        html = render_inspector(self.item, signals, library=self.lib, key="primary", token="tok", return_fields="")
+        signals = ItemSignals(3, "A & B", "<client>", True, "已过期", expires_in=-1, source_kind="client")
+        html = view("reader", dict(properties(self.item, signals, self.lib, "primary"), title=self.item.title,
+                                   path=self.item.path, current="desk-a"), part="inspector")
         self.assertEqual(html.count("<dt>"), 4)
         for text in ("2025-02-10", "已过期", "2025-03-10", "3 次", "A &amp; B", "&lt;client&gt;",
                      "测试 &lt;标题&gt;", "本机路径", "确认改为跨环境通用"):
             self.assertIn(text, html)
         self.assertNotIn("/Users/demo", html)
-        content = render_content(self.item, "<p>完整内容</p>")
+        content = view("reader", {"description": self.item.description,
+                                  "content": document("完整内容", self.item.path, self.lib.root, {}, {})}, part="content")
         self.assertIn("AI 先读这段", content)
         self.assertLess(content.index("摘要 &amp; 细节"), content.index("完整正文"))
         self.assertIn("<p>完整内容</p>", content)
@@ -80,7 +84,7 @@ class InspectorTests(unittest.TestCase):
             params = dict(library="primary", topic=self.path, raw="1", layout=layout, lens=lens,
                           q="测试", source="index", layer="L1", sort="updated", env="local")
             _, html = self.request("/?" + urlencode(params))
-            form = html.split('class="scope-confirm">')[1].split("</form>")[0]
+            form = rendered(html).split('class="scope-confirm"')[1].split("</form>")[0]
             fields = {k: unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', form)}
             self.assertEqual(fields["memory_scope"], target)
             # The shortcut takes no user-editable payload, even in a forged request.
@@ -129,7 +133,7 @@ class InspectorTests(unittest.TestCase):
             self.rejected(dict(self.fields, topic=item.path, revision=item.revision), 400)
             self.assertEqual(lib.read_topic(path), item)
         for item in blocked:
-            html = render_inspector(item, ItemSignals(), library=lib, key="primary", token="tok", return_fields="")
+            html = view("reader", properties(item, ItemSignals(), lib, "primary"), part="inspector")
             self.assertNotIn("/change_scope", html)
         self.rejected(dict(self.fields, topic="user-managed/memo.md", revision=note.revision), 400)
         self.assertEqual(lib.read("memo"), note)

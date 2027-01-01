@@ -32,6 +32,7 @@ class ItemSignals:
     expiration: str = ""
     label: str = ""
     expires_in: int = None
+    source_kind: str = "none"
 
     def summary(self):
         return {"hits": self.hits, "clients": self.clients.split("、") if self.clients else [],
@@ -212,13 +213,15 @@ class WorkspaceSignals:
                 expiration = f"{days} 天后到期" if days else "今天到期"
 
         declared = entry_fields.AUTHORS.get(getattr(item, "updated_by", ""))
+        source_kind = "declared" if declared else "none"
         source = f"{declared} · 文件声明" if declared else "暂无记录"
         review = False
         if write:
             when, client, event = write
             if _is_current_write(item, when, event):
                 local = client or event["source"].upper()
-                source = f"{declared} · 未核对" if declared and declared != local else local
+                source_kind = "unverified" if declared and declared != local else "client"
+                source = f"{declared} · 未核对" if source_kind == "unverified" else local
                 if live and client and when >= start and event["tool"] == "memory_upsert":
                     if event.get("content_digest"):
                         expected = entry_fields.verification_digest(
@@ -231,6 +234,7 @@ class WorkspaceSignals:
                         written = now.fromtimestamp(when, tz=now.tzinfo).date()
                         review = verified is None or verified < written
             elif declared and event.get("content_digest"):
+                source_kind = "unverified"
                 source = f"{declared} · 未核对"
 
         clients = "、".join(name for name, _ in counts.most_common())
@@ -241,7 +245,7 @@ class WorkspaceSignals:
         if not label and total:
             who = clients if len(counts) == 1 else f"{len(counts)} 个客户端"
             label = f"{who} 命中 {total} 次"
-        return ItemSignals(total, clients, source, review, expiration, label, days if expiration else None)
+        return ItemSignals(total, clients, source, review, expiration, label, days if expiration else None, source_kind)
 
     def hit_counts(self):
         return {path: row.hits for path, (_, _, _, row) in self._rows.items() if row.hits}

@@ -415,7 +415,8 @@ finally:
                         self.assertEqual(any("view=new" in action["href"] for action in menu["actions"]),
                                          library == "team-rw")
                     self.assertNotIn("Private to " + foreign, request(topic=hidden))
-                    other = request(topic=hidden, env="other")
+                    from tests.native_page import rendered
+                    other = rendered(request(topic=hidden, env="other"))
                     self.assertIn("Private to " + foreign, other)
                     self.assertIn("其他环境 · 只读", other)
                     self.assertNotRegex(other, r'action="/(save|delete|archive|share_topic|verify_topic)')

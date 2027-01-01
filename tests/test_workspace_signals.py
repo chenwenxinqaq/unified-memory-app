@@ -190,12 +190,12 @@ class WorkspaceSignalTests(unittest.TestCase):
     def test_cli_is_never_ai_and_older_writes_do_not_create_new_review_tasks(self):
         self.log("memory_upsert", "Codex", source="cli")
         signals = self.signals()
-        self.assertEqual(signals.for_item(self.topic), ItemSignals(source="CLI"))
+        self.assertEqual(signals.for_item(self.topic), ItemSignals(source="CLI", source_kind="client"))
         self.assertEqual(signals.active_clients, 0)
         old = self.now - timedelta(days=8)
         older = replace(self.topic, path="methods/older.md", updated_at=old.isoformat())
         self.log("memory_upsert", "Cursor", when=old, ref=older.path)
-        self.assertEqual(self.signals(older).for_item(older), ItemSignals(source="Cursor"))
+        self.assertEqual(self.signals(older).for_item(older), ItemSignals(source="Cursor", source_kind="client"))
 
     def test_expiry_is_inclusive_and_archives_and_foreign_notes_stay_quiet(self):
         for until, expected in (("2026-12-11", "已过期"), ("2026-12-12", "今天到期"),

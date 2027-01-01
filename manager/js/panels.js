@@ -39,6 +39,7 @@
     plus:'M12 4v16M4 12h16',
     shield:'m12 3 8 3v5c0 5-4 9-8 10-4-1-8-5-8-10V6zM9 12l2 2 4-4',
     bolt:'M13 2 4 14h7l-1 8 10-12h-8Z',
+    zoom:'M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5',
     edit:'M16 4l4 4M4 20l5-1L21 6l-3-3L5 15z',
     file:'M5 3h9l5 5v13H5zM14 3v5h5M9 12h6m-6 4h5',
     grid:'M4 4h6v6H4zM14 4h6v6h-6zM14 14h6v6h-6zM4 14h6v6H4z',

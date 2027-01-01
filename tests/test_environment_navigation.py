@@ -109,6 +109,36 @@ class EnvironmentNavigationTests(unittest.TestCase):
                     self.assertNotIn('action="/share_topic', detail)
                     self.assertNotIn('action="/archive', detail)
 
+    def test_reader_api_never_returns_other_environment_content_without_explicit_readonly_selection(self):
+        self.start()
+        from tests.native_page import state, view
+        for target in ("topic=methods/other.md", "entry=memo"):
+            blocked = json.loads(self.fetch("/api/page?raw=1&" + target)[1])
+            self.assertEqual(blocked["page"], "reader")
+            self.assertEqual(blocked["data"]["kind"], "restricted")
+            self.assertNotIn("Beta", json.dumps(blocked))
+            self.assertNotIn("content", blocked["data"])
+            other = json.loads(self.fetch("/api/page?raw=1&env=other&" + target)[1])
+            self.assertIn("Beta", other["data"]["content"]["raw"])
+            for key in ("fields", "versions", "share", "links", "verify", "archive"):
+                self.assertNotIn(key, other["data"])
+            self.assertNotIn("<form", view("reader", other["data"], lang="en"))
+        sel = "?topic=methods/driver.md&q=case"
+        with urlopen(self.base + "/" + sel, timeout=5) as response:
+            initial = state(response.read().decode())
+        with patch("unimem.app.workspace.MemoryResults", side_effect=AssertionError("ranked detail")):
+            payload = json.loads(self.fetch("/api/page" + sel)[1])
+        self.assertEqual(initial, payload)
+        self.assertNotIn("csrf", json.dumps(payload))
+        self.assertNotIn("groups", payload["data"])
+        self.assertEqual(payload["data"]["fields"]["return_q"], "case")
+        self.assertFalse(payload["data"]["verify"])
+        for path in ("/api/page" + sel + "&entry=memo", "/api/page?topic=x&topic=y",
+                     "/version_diff?version=x&library=team&library=primary"):
+            with self.assertRaises(HTTPError) as fault:
+                self.fetch(path)
+            self.assertEqual(fault.exception.code, 400)
+
     def test_shared_editor_and_invalid_current_identity(self):
         self.start()
         html = self.fetch("/?view=new&library=team")[1]

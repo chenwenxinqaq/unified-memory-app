@@ -31,7 +31,11 @@ function build({page, data}) {
         input.placeholder = field.placeholder;
         input.setAttribute('aria-label', field.getAttribute('aria-label'));
       }
+      const trail = document.querySelector('.trail-current');
+      const label = target.querySelector('.wb-list-head h1');
+      if (trail && label) trail.textContent = label.textContent;
     };
+    localize();
   }
   return {list, install, title:ui.text(t(data.filters.q ? 'results' : 'library')) + ' · Unified Memory'};
 }

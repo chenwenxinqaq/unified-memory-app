@@ -183,11 +183,15 @@
     const button=one('.reader-zoom');
     if(!button)return;
     button.setAttribute('aria-pressed', String(enabled));
-    button.title=enabled?'退出专注阅读 (Esc)':'专注阅读';
+    button.title=window.__umemUi.translate(enabled?'退出专注阅读 (Esc)':'专注阅读');
     button.setAttribute('aria-label',button.title);
     one('path',button).setAttribute('d',enabled?'M4 9h5V4m6 0v5h5m-5 11v-5h5M4 15h5v5':'M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5');
   }
   if (reader) {
+    // The language bindings restore the default label first.
+    document.addEventListener('umem:languagechange', () => queueMicrotask(() => {
+      if (body.classList.contains('reader-wide')) focusReader(true);
+    }));
     reader.addEventListener('click', e=>{
       if(e.target.closest('.reader-zoom'))focusReader(!body.classList.contains('reader-wide'));
     });
@@ -208,6 +212,7 @@
       size.disconnect();
       const doc=one('.wb-document',reader);
       if(!doc?.dataset.selected) focusReader(false);
+      else if (body.classList.contains('reader-wide')) focusReader(true);
       if(doc)size.observe(doc);
       update();
     }

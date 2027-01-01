@@ -396,12 +396,49 @@ class Scenario {
     if (this.wide) {
       await page.locator(".wb-document #detail-title").filter({ hasText: "外发文档确认范围" }).waitFor();
       const next = await this.entries.nth(1).locator(".entry-title").textContent();
+      const readerRequest = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname === "/api/page" && url.searchParams.has("topic");
+      });
       await page.keyboard.press("ArrowDown");
+      const {page: name, data} = await (await readerRequest).json();
+      tests.reader_data = name === "reader" && data.title === next && !data.groups && !data.fields?.csrf;
       await page.locator("#detail-title").filter({hasText: next}).waitFor();
       tests.arrow_down = await page.locator(".entry-link[aria-current] .entry-title").innerText() === next;
       await page.keyboard.press("ArrowUp");
       await page.locator("#detail-title").filter({ hasText: "外发文档确认范围" }).waitFor();
       tests.arrow_up = await page.locator(".entry-link[aria-current]").count() === 1;
+    }
+    if (this.size.type === "desktop" && this.size.width === 1140) {
+      // Let an old selection finish after a new one. Only the current pane can install.
+      const match = url => url.pathname === "/api/page" && url.searchParams.get("topic") === "methods/case-9.md";
+      let release;
+      const stalled = new Promise(resolve => { release = resolve; });
+      await page.route(match, async route => {
+        await stalled;
+        await route.continue().catch(() => {});
+      });
+      try {
+        const started = page.waitForRequest(request => match(new URL(request.url())));
+        await page.locator(".entry-link[href*='case-9.md']").click();
+        await started;
+        await page.locator(".entry-link[href*='case-11.md']").click();
+        await page.locator(".wb-document[data-selected='topic:projects/case-11.md']").waitFor();
+      } finally {
+        release();
+        await page.unroute(match);
+      }
+      tests.newest_reader = (await page.locator("#detail-title").innerText()) === "青禾发布进度";
+      await page.locator(".entry-link[href*='case-9.md']").click();
+      await page.locator("#versions-title").click();
+      const compare = page.locator("[data-version-diff]").first();
+      await compare.click();
+      const before = page.locator(".version-diff-slot .diff-del").first();
+      await before.waitFor();
+      tests.version_diff_text = (await before.textContent()).includes("<img src=x>") &&
+        !await page.locator(".version-diff-slot img").count();
+      await compare.click();
+      tests.version_hide = !await before.isVisible() && await compare.getAttribute("aria-expanded") === "false";
     }
     await page.locator(".memory-view-switch [href*='layout=time']").click();
     await this.capture("time");
@@ -1152,8 +1189,38 @@ class Scenario {
       document.querySelector(".prose").innerHTML = "<h2>新建</h2><p>复制</p>";
     });
     const before = await sample();
+    const copy = page.locator('.wb-reader-head [data-copy-target]');
+    if (this.size.type === 'desktop') {
+      await page.evaluate(() => {
+        window.copyCount = 0;
+        window.umemDesktop.copyText = async value => {
+          window.copyCount++;
+          window.copiedBody = value;
+          return true;
+        };
+      });
+      await copy.evaluate(button => button.click());
+      await copy.filter({hasText:"已复制"}).waitFor({state:'attached'});
+    }
     tests.locale_switch = await select("en") && await page.locator("html").getAttribute("lang") === "en" &&
       await page.locator(".view-options").getAttribute("aria-label") === "Display & shortcuts";
+    if (this.size.type === 'desktop') {
+      const zoom = page.locator('.reader-zoom');
+      await zoom.click();
+      tests.zoom_english = await zoom.getAttribute('aria-label') === 'Exit focus mode (Esc)';
+      await page.locator('[data-language-choice="zh-CN"]').evaluate(e => e.click());
+      tests.zoom_switch = await zoom.getAttribute('title') === '退出专注阅读 (Esc)' &&
+        await zoom.getAttribute('aria-pressed') === 'true';
+      await page.locator('[data-language-choice="en"]').evaluate(e => e.click());
+      await page.keyboard.press("Escape");
+      tests.zoom_exit = await zoom.getAttribute('title') === 'Focus mode' &&
+        await zoom.getAttribute('aria-pressed') === 'false';
+      await copy.filter({hasText:/^Copy$/}).waitFor({state:'attached'});
+      tests.copy_binding = await copy.getAttribute('aria-label') === 'Copy text' &&
+        !await copy.getAttribute('aria-labelledby') &&
+        await page.evaluate(() => window.copyCount === 1 &&
+          window.copiedBody === document.getElementById("copy-markdown-source").value);
+    }
     tests.locale_content = JSON.stringify(before) === JSON.stringify(await sample());
     await this.go();
     tests.locale_persisted = await page.locator("#filter-q").getAttribute("placeholder") === "Search memories…";

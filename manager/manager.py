@@ -96,14 +96,13 @@ from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
 from ui.chrome import glyph  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
-from ui.inspector import scope_target  # noqa: E402
+from unimem.app.reader import scope_target  # noqa: E402
 from unimem.app.workspace import STARTERS, summary_state  # noqa: E402
 import views as manager_views  # noqa: E402
 from views import (  # noqa: E402
     CUR_ATTR,
     LAYER_SHORT,
     SKILL_CATS,
-    VERSION_REASONS,
     configure_ui,
     desktop_navigation,
     desktop_results,
@@ -117,15 +116,11 @@ from views import (  # noqa: E402
     query_plan,
     render,
     render_card_time_html,
-    render_delete_dialog_html,
-    render_detail_timestamps_html,
     render_index_editor_html,
     render_layer_radios,
     render_memory_editor_html,
     render_scope_radios,
     render_skills_tab,
-    render_topic_links_html,
-    render_topic_versions_html,
     top_hit_citations,
     topic_read_error,
     topic_search_fields,
@@ -396,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in MODULES:
             self.respond(HTTPStatus.OK, MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
             return
-        if url.path.startswith("/api/"):
+        if url.path.startswith("/api/") or url.path in {"/version_diff", "/quick_search"}:
             origin = self.headers.get("Origin")
             if ((origin and origin != f"http://127.0.0.1:{self.server.server_port}")
                     or self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
@@ -413,7 +408,13 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_quick_search(parse_qs(url.query, max_num_fields=8))
             return
         if url.path == "/version_diff":
-            self.handle_version_diff(parse_qs(url.query, max_num_fields=6))
+            try:
+                params = parse_qs(url.query, max_num_fields=6)
+            except ValueError:
+                return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request"})
+            if any(len(values) != 1 for values in params.values()):
+                return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "ambiguous_request"})
+            self.handle_version_diff(params)
             return
         if url.path == "/sync_progress":
             self.show_sync_progress(parse_qs(url.query).get("job", [""])[0])
@@ -469,10 +470,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond_json(HTTPStatus.OK, {"page": "overview", "data": state})
                 if view == "sessions":
                     return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
-                if (any(k in params for k in ("entry", "starter")) or reviews
+                detail = tab == "memory" and not view and ("entry" in params or bool(topic_path))
+                if ("starter" in params
+                        or ("entry" in params and (not detail or topic_path))
                         or (tab == "skills" and (view or topic_path or (not skill_slug and (sub_doc or raw_mode))))
-                        or (tab == "memory" and "raw" in params and view != "index")
-                        or (tab == "memory" and topic_path and view != "memory_import")):
+                        or (tab == "memory" and "raw" in params and not detail and view != "index")
+                        or (tab == "memory" and topic_path and not detail and view != "memory_import")):
                     return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
                 if key != "primary" or self.libraries[key].role != "personal":

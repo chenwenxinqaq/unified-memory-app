@@ -206,6 +206,7 @@ class RolloutTests(unittest.TestCase):
 class FormRolloutTests(unittest.TestCase):
     def test_editor_and_scope_change_preserve_user_terms(self):
         from test_library_actions import LibraryActionTests
+        from tests.native_page import rendered
 
         fixture = LibraryActionTests()
         self.addCleanup(fixture.doCleanups)
@@ -221,7 +222,7 @@ class FormRolloutTests(unittest.TestCase):
                             aliases="青禾上线时间\r\n青禾排期", keywords="青禾")
         item = library.read_topic(fixture.path)
         self.assertEqual((item.aliases, item.updated_by), (("青禾上线时间", "青禾排期"), "user"))
-        self.assertIn("青禾上线时间、青禾排期", fixture.request("/?topic=" + fixture.path))
+        self.assertIn("青禾上线时间、青禾排期", rendered(fixture.request("/?topic=" + fixture.path)))
         fixture.request("/change_scope", library="primary", topic=item.path, revision=item.revision,
                         mount_revision=library_actions.mount_revision(library), environment_id="desk-a",
                         memory_scope="local")

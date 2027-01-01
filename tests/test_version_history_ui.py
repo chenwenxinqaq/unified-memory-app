@@ -15,8 +15,20 @@ sys.path.insert(0, str(CODE / "mcp"))
 
 import server as mcp_server  # noqa: E402
 import unimem_engine as engine  # noqa: E402
-from manager import Entry, InvalidEntry, Library, render_topic_versions_html  # noqa: E402
+from manager import Entry, InvalidEntry, Library
+from tests.native_page import view
+from unimem.app.reader import related_entries, versions_state  # noqa: E402
 from test_write_safety import FrozenClock  # noqa: E402
+
+
+def history_ui(key, versions, writable):
+    return view("reader", dict(library=key, versions=versions_state(versions), writable=writable, slug="docker-cache"),
+                part="versions")
+
+
+def links_ui(key, links, backlinks):
+    return view("reader", dict(library=key, links=related_entries(key, links), backlinks=related_entries(key, backlinks)),
+                part="links")
 
 
 class VersionHistoryUITests(unittest.TestCase):
@@ -154,19 +166,19 @@ class VersionHistoryUITests(unittest.TestCase):
                 "chars": 157,
             }
         ]
-        writable = render_topic_versions_html("tok", "primary", "docker-cache", versions, False)
+        writable = history_ui("primary", versions, True)
         self.assertIn("历史版本", writable)
         self.assertIn("2026-11-25 11:32:46", writable)
         self.assertIn("编辑前备份", writable)
         self.assertIn("157 字", writable)
         self.assertIn('action="/restore_version#feedback"', writable)
 
-        readonly = render_topic_versions_html("tok", "team", "docker-cache", versions, True)
+        readonly = history_ui("team", versions, False)
         self.assertIn("历史版本", readonly)
         self.assertNotIn("/restore_version", readonly)
 
     def test_nothing_renders_when_there_is_no_history(self):
-        self.assertEqual(render_topic_versions_html("tok", "primary", "docker-cache", [], False), "")
+        self.assertEqual(history_ui("primary", [], True), "")
 
     def test_verify_topic_requires_explicit_expiry_resolution(self):
         self.store.upsert_entry(
@@ -218,14 +230,14 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertEqual(base_links, [])
         self.assertEqual([x["ref"] for x in base_backlinks], ["projects/rollout-plan.md"])
 
-        links_html = manager_mod.render_topic_links_html("primary", links, base_backlinks)
+        links_html = links_ui("primary", links, base_backlinks)
         self.assertIn("关联记忆", links_html)
         self.assertIn("引用了 (1)", links_html)
         self.assertIn("被引用 (1)", links_html)
         self.assertIn("methods/base-guide.md", links_html)
         self.assertIn("projects/rollout-plan.md", links_html)
 
-        shared_links_html = manager_mod.render_topic_links_html(
+        shared_links_html = links_ui(
             "team-mymem",
             [{"ref": "team-mymem:methods/base-guide.md", "title": "基础指南"}],
             [{"ref": "team-mymem:projects/rollout-plan.md", "title": "上线计划"}],
@@ -412,7 +424,7 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertEqual(len(versions), 1)
         ver = versions[0]["version"]
 
-        html_out = render_topic_versions_html("tok", "primary", "docker-cache", versions, False)
+        html_out = history_ui("primary", versions, True)
         self.assertIn("data-version-diff", html_out)
         self.assertIn("对比差异", html_out)
         self.assertIn('class="version-diff-slot"', html_out)

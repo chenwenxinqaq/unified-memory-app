@@ -327,7 +327,7 @@ class LibraryActionTests(unittest.TestCase):
 
     def test_restore_and_delete_recheck_live_topic(self):
         self.personal.store.upsert_entry("L1", "guide", "V2", "steps", "second", scope="global")
-        html = self.request("/?topic=" + self.path).split('action="/restore_version#feedback"')[1]
+        html = rendered(self.request("/?topic=" + self.path)).split('action="/restore_version#feedback"')[1]
         fields = dict(library="primary", slug="guide", version=re.search(r'name="version" value="([^"]+)"', html)[1],
                       revision=re.search(r'name="revision" value="([^"]+)"', html)[1])
         self.personal.store.upsert_entry("L1", "guide", "V3", "steps", "third", scope="global")
