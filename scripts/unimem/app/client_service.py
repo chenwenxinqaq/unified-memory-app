@@ -10,7 +10,7 @@ import client_components as profiles
 import memory_import
 from memory_entries import InvalidEntry
 
-from unimem.app import control, session_service
+from unimem.app import control, session_service, sync_status
 from unimem.features.clients.catalog import scan_stray_agent_memories
 
 SCOPE_CONTRACT_VERSION = 1
@@ -92,9 +92,61 @@ def panel_state(home=None, *, personal_root=None, include_sessions=False, includ
         "activation_mode": mode,
         "recent": _recent_clients(home) if include_recent else set(),
         # Only receipts in the personal library can clear the import queue.
-        "stray": scan_stray_agent_memories(home=home, root=personal_root),
+        "stray": scan_stray_agent_memories(home=home, root=personal_root) if personal_root is not None else [],
         "sessions": session_service.settings(home) if include_sessions else None,
         "trial": bool(os.environ.get("UNIFIED_MEMORY_TRIAL_HOME")),
+    }
+
+
+def _session_view(settings):
+    if not settings:
+        return None
+    if "error" in settings:
+        return {"error": str(settings["error"])}
+    result = {k: settings[k] for k in (
+        "mode", "revision", "sources", "source_labels", "connected", "follow_connected", "can_edit_filters",
+        "exact", "allow_mcp", "enabled", "current_environment",
+    )}
+    result["default"] = bool(settings.get("default"))
+    result["exclusions"] = settings.get("exclusions", [])
+    result["directories"] = [{k: rule[k] for k in ("project", "sources", "active", "allow_mcp")}
+                             for rule in settings["directories"]]
+    index = settings.get("index") or {}
+    result["index"] = {k: index.get(k, 0) for k in ("projects", "files")}
+    return result
+
+
+def clients_page(key, library, home=None):
+    """Only send visible summaries and the plans and revisions used by the editor."""
+    personal = key == "primary" and library.role == "personal"
+    try:
+        state = panel_state(home, personal_root=library.root if personal else None,
+                            include_sessions=personal, include_recent=True)
+        sync = sync_status.summary(library)
+    except OSError:
+        return {"failed": True}
+    agents = []
+    for aid, info in state["agents"].items():
+        parts = {key: {k: value[k] for k in ("state", "linked", "total") if k in value}
+                 for key, value in info["components"].items()}
+        status = info["state"]
+        priority = 0 if status in {"drifted", "partial"} else (
+            2 if status == "managed" else 1 if info.get("detected") else 3)
+        agents.append({
+            "id": aid, "name": info["name"], "state": status, "priority": priority,
+            "recent": info["name"] in state["recent"], "eligible": info["eligible"],
+            "editor": info["editor"], "components": parts, "issues": info["issues"],
+            "inbox": personal and aid in memory_import.CLIENTS,
+            "automatic": personal and aid in memory_import.AUTOMATIC_CLIENTS,
+            "pending": info["pending_count"],
+        })
+    stray = state["stray"] if personal else []
+    return {
+        "library": key, "sync": sync, "trial": state["trial"],
+        "agents": sorted(agents, key=lambda a: a["priority"]), "selectable": state["selectable"],
+        "defaults": dict(state["defaults"], supported=list(profiles.ORDER)),
+        "defaults_error": state["defaults_error"], "mode": state["activation_mode"],
+        "sessions": _session_view(state["sessions"]), "stray": stray[:20], "stray_count": len(stray),
     }
 
 

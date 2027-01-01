@@ -73,7 +73,7 @@ class SkillNavigationTests(unittest.TestCase):
         self.assertIn(params, links)
 
     def test_filtered_list_uses_counts_for_the_other_active_filters(self):
-        with patch.object(skills, "render_agent_panel") as panel, patch.object(
+        with patch("unimem.app.client_service.panel_state") as panel, patch.object(
             skills, "filter_skills", wraps=skills.filter_skills
         ) as score:
             page = self.render(**self.filters)
@@ -150,7 +150,7 @@ class SkillNavigationTests(unittest.TestCase):
                 self.assertEqual(row["agents"]["codex"], "linked" if enabled else "absent")
 
     def test_web_overview_respects_search_and_enabled_state(self):
-        with patch.object(skills, "render_agent_panel", return_value=""):
+        with patch("unimem.app.client_service.panel_state", return_value=""):
             page = self.render(desktop=False, **self.filters)
         overview = page.split('class="overview-grid"', 1)[1]
         self.assert_link(overview, **self.base)

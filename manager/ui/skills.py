@@ -5,7 +5,6 @@ from pathlib import Path
 
 from ui import assets, workbench, chrome
 import environment_scope
-from ui.clients import render_agent_panel
 from ui.constants import CUR_ATTR, SKILL_CATS
 from ui.editor import library_nav_html, skill_entry_link
 from ui.navigation import _desktop_sidebar_badges, desktop_navigation, web_navigation

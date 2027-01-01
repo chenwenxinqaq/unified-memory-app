@@ -19,6 +19,7 @@ sys.path.insert(0, str(CODE / "manager"))
 sys.path.insert(0, str(CODE / "scripts"))
 
 import memory_import  # noqa: E402
+from tests.native_page import rendered
 from manager import render_memory_import  # noqa: E402
 
 
@@ -115,7 +116,7 @@ class GeminiUIImportTests(unittest.TestCase):
             try:
                 base = manager.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 self.assertIn("<strong>Gemini CLI</strong>", page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
 

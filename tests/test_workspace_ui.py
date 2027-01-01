@@ -253,6 +253,27 @@ class WorkspaceTemplates(IsolatedWorkspace):
                 else:
                     self.assertNotIn(b"data", payload)
 
+    def test_clients_page_omits_private_git_and_client_data(self):
+        from tests.native_page import state, rendered
+        private = "hidden-private-url"
+        with patch("sync_git.git_status", return_value={"is_repo":True, "remote_url":private}):
+            html = self.show(view="clients")
+        data = state(html)["data"]
+        self.assertNotIn(private, json.dumps(data))
+        self.assertTrue(data["sync"]["remote"])
+        self.assertTrue(data["agents"])
+        self.assertNotIn("projects", data["sessions"])
+        self.assertNotIn("data-setup=", rendered(html))
+        self.assertIn("Global defaults", rendered(html, lang="en"))
+
+    def test_shared_client_panel_does_not_scan_personal_inbox(self):
+        from unimem.app import client_service
+        with patch.object(client_service, "scan_stray_agent_memories") as scan:
+            self.assertEqual(client_service.panel_state(self.home)["stray"], [])
+            scan.assert_not_called()
+        failure = {"error": ValueError("invalid settings"), "directories": ["private"]}
+        self.assertEqual(client_service._session_view(failure), {"error": "invalid settings"})
+
     def test_preview_does_not_repoint_client_launchers(self):
         self.assertNotIn('class="preview-label"', self.show())
         target = memoryctl.stable_bin_dir(self.home)

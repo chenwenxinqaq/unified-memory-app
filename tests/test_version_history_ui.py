@@ -489,13 +489,9 @@ class VersionHistoryUITests(unittest.TestCase):
 
         with patch.object(control, "agent_specs", side_effect=isolated_specs):
             detected_ids = [aid for aid, _ in control.resolve_targets("detected", home=fake_home)]
-            html = manager_mod.render_agent_panel(
-                "tok-123",
-                "primary",
-                agent_home=fake_home,
-                library=self.library,
-                flat=True,
-            )
+            from tests.native_page import rendered
+            html = rendered(manager_mod.render({"primary": self.library}, "primary", "tok-123",
+                                               agent_home=fake_home, view="clients"))
         self.assertIn("claude", detected_ids)
         self.assertIn("cursor", detected_ids)
         self.assertNotIn("workbuddy", detected_ids)
@@ -522,7 +518,9 @@ class VersionHistoryUITests(unittest.TestCase):
         spec = control.agent_specs(home=home)["claude-desktop"]
         spec["detect_paths"] = [home]
         with patch.object(control, "agent_specs", return_value={"claude-desktop": spec}):
-            html = manager_mod.render_agent_panel("token", "primary", agent_home=home, library=self.library, flat=True)
+            from tests.native_page import rendered
+            html = rendered(manager_mod.render({"primary": self.library}, "primary", "token",
+                                               agent_home=home, view="clients"))
         self.assertEqual(html.count("Claude Desktop"), 1)
         self.assertIn("本机已安装 · 未接入", html)
         self.assertIn('name="target" value="claude-desktop"', html)

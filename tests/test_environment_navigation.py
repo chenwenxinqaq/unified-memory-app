@@ -306,7 +306,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
             self.assertIn(dict(q="portable", library="primary", sort="created"), self.links(html))
             self.assertNotIn("data-new-memory", self.render(env="other"))
             with patch("views.activity_state", side_effect=AssertionError("eager activity")), \
-                 patch("views.render_agent_panel", side_effect=AssertionError("eager clients")):
+                 patch("views.clients_page", side_effect=AssertionError("eager clients")):
                 home = self.render()
                 self.assertIn('view=activity', home)
                 self.assertEqual(home.count("1 条已过期"), 1)

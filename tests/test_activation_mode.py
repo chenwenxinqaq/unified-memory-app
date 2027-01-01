@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import test_gemini_integration as gemini_tests
+from tests.native_page import rendered
 
 CODE = Path(__file__).resolve().parents[1]
 
@@ -171,13 +172,13 @@ print(json.dumps({"automatic":automatic, "manual":manual, "tools":tools,
             try:
                 base = process.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 self.assertIn("仅 skill 模式", page)
                 token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
                 body = urlencode({"csrf": token, "target": "all", "op": "activation",
                                   "activation_mode": "skill-only"}).encode()
                 with urlopen(Request(base + "/agent", data=body, headers={"Origin": base}), timeout=10) as response:
-                    updated = response.read().decode()
+                    updated = rendered(response.read().decode())
                 self.assertIn("自动记忆 Hooks 已关闭", updated)
                 self.assertNotIn("自动读写 Hooks", updated)
                 self.assertRegex(

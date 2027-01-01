@@ -52,7 +52,6 @@ from ui.sync_views import (
     display_remote_url,
     render_conflicts_view_html,
     render_layer_checkboxes,
-    render_library_sync_bar,
     render_share_dialog_html,
     render_sync_hub_html,
 )
@@ -60,8 +59,6 @@ from ui.clients import (
     IMPORT_INSTRUCTIONS,
     UPKEEP_KIND_LABELS,
     _render_diff_box,
-    format_comp_chip,
-    render_agent_panel,
     render_l0_review,
     render_memory_import,
     render_native_import_button,
@@ -69,6 +66,7 @@ from ui.clients import (
 )
 from ui.activity import activity_state, _ref_link
 from ui.pages import Page
+from unimem.app.client_service import clients_page
 from ui.quotas import render_quotas_panel
 
 from ui.skills import filter_skills, render_skills_overview, render_skills_tab
@@ -113,6 +111,8 @@ def configure_ui(*, desktop=False, template=None):
 def _panel(view, libraries, key, filters, agent_home):
     if view == "activity":
         return Page("activity", activity_state(key, libraries, filters.params(), agent_home))
+    if view == "clients":
+        return Page("clients", clients_page(key, libraries[key], agent_home))
     return None
 
 
@@ -499,7 +499,7 @@ def render(
         reader = vault_view.render_panel(token, key, result=vault_result)
     elif view == "clients":
         heading = "客户端接入"
-        reader = render_agent_panel(token, key, agent_home=agent_home, library=library, flat=True)
+        reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "memory_import":
         heading = f"{memory_import.CLIENTS[import_client]} 待确认记忆"
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(query(view="clients"))}">返回客户端接入</a>'

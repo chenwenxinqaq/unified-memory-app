@@ -27,8 +27,9 @@ THEME_STYLES = ("bento.css",)
 # Native ES modules are served by exact URL only. Never resolve request paths.
 MODULE_NAMES = {
     "activity": ('health', 'i18n', 'main', 'trend', 'usage', 'view'),
+    "clients": ('changes', 'components', 'dialog', 'filters', 'i18n', 'main', 'sessions', 'setup-i18n', 'view'),
     "quotas": ('charts', 'controls', 'format', 'i18n', 'main', 'plans', 'view'),
-    "shared": ('dom', 'format', 'i18n', 'page'),
+    "shared": ('dom', 'format', 'i18n', 'import', 'page', 'sync'),
 }
 MODULES = {
     f"/js/{group}/{name}.js": SCRIPTS_DIR / group / f"{name}.js"
@@ -51,7 +52,6 @@ SCRIPT_PARTS = (
     "reader.js",
     "writing.js",
     "catalog.js",
-    "client-setup.js",
     "sharing.js",
     "illustrations.js",
     "reading-position.js",

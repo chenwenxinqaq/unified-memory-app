@@ -227,7 +227,7 @@ class PublicFrameworkTests(unittest.TestCase):
             try:
                 base = manager.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 self.assertIn("<strong>WorkBuddy</strong>", page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
 
@@ -315,7 +315,7 @@ class PublicFrameworkTests(unittest.TestCase):
             try:
                 base = manager.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
 
                 def connect(target, **selection):
@@ -333,7 +333,7 @@ class PublicFrameworkTests(unittest.TestCase):
                 html = connect("selected", include_codex="1", include_cursor="1", include_workbuddy="1")
                 self.assertNotIn("操作未完成", html)
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    clients = response.read().decode()
+                    clients = rendered(response.read().decode())
                 self.assertNotIn('name="include_cursor"', clients)
                 self.assertIn('name="include_claude"', clients)
                 self.assertIn("重新配置", clients)
@@ -377,7 +377,7 @@ class PublicFrameworkTests(unittest.TestCase):
             try:
                 base = manager.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 self.assertIn("<strong>Claude Desktop</strong>", page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
 
@@ -521,7 +521,7 @@ class PublicFrameworkTests(unittest.TestCase):
                     with urlopen(base + route, timeout=5) as response:
                         return response.read().decode()
 
-                clients = get("/?view=clients")
+                clients = rendered(get("/?view=clients"))
                 self.assertIn("一键导入记忆", clients)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', clients)[1]
 
@@ -584,7 +584,7 @@ class PublicFrameworkTests(unittest.TestCase):
             try:
                 base = manager.stdout.readline().strip().rstrip("/")
                 with urlopen(base + "/?view=clients", timeout=5) as response:
-                    page = response.read().decode()
+                    page = rendered(response.read().decode())
                 self.assertIn("<strong>DeepSeek Harness</strong>", page)
                 self.assertIn("client=deepseek", page)
                 csrf = re.search(r'name="csrf" value="([^"]+)"', page)[1]
@@ -2266,7 +2266,7 @@ os.execv(git, [git, *args])
                 self.assertIn("view=clients", home_html)
                 self.assertIn("view=sync_hub", home_html)
                 self.assertNotIn("ops-drawer", home_html)
-                self.assertIn("ops-flat", get_html("/?view=clients"))
+                self.assertIn("ops-flat", rendered(get_html("/?view=clients")))
                 hub_html = get_html("/?view=sync_hub")
                 m_csrf = re.search(r'name="csrf"\s+value="([^"]+)"', hub_html)
                 self.assertIsNotNone(m_csrf)

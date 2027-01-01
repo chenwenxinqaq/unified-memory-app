@@ -18,7 +18,7 @@ import session_access as access
 import session_fixtures as fixture
 import session_recall
 import session_sources
-from ui.clients import _render_session_search_card
+from tests.native_page import view, rendered, state
 from unimem.app import session_service
 
 
@@ -90,13 +90,16 @@ class SessionWebTests(unittest.TestCase):
             self.request("/?library=other&view=sessions", 400)
 
             clients_html, _ = self.request("/?view=clients")
+            self.assertIsNotNone(state(clients_html)["data"]["sessions"])
+            clients_html = rendered(clients_html)
             self.assertIn('id="session-search-settings"', clients_html)
             self.assertIn("历史会话回查", clients_html)
             self.assertIn("等待接入", clients_html)
             self.assertFalse(access.config_path(self.home).exists())
 
             shared_clients, _ = self.request("/?library=other&view=clients")
-            self.assertNotIn('id="session-search-settings"', shared_clients)
+            self.assertIsNone(state(shared_clients)["data"]["sessions"])
+            self.assertNotIn('id="session-search-settings"', rendered(shared_clients))
 
     def test_mode_switching_sources_exclusions_and_index_refresh(self):
         import memoryctl
@@ -224,7 +227,7 @@ class SessionWebTests(unittest.TestCase):
         latest = access.config_path(self.home).read_bytes()
         with patch.object(access, "status", side_effect=AssertionError("reloaded while rendering")), \
                 patch.object(access, "connected_sources", side_effect=AssertionError("probed while rendering")):
-            html = _render_session_search_card("csrf", "primary", "clients", settings)
+            html = view("clients", {"sessions": settings, "library": "primary"}, "csrf", part="sessionCard")
         self.assertIn(settings["revision"], html)
         self.assertNotIn(str(self.other_project), html)
         self.assertFalse(session_service.settings(self.home)["can_edit_filters"])
@@ -246,6 +249,7 @@ class SessionWebTests(unittest.TestCase):
             access.authorize(str(self.other_project), home=self.home)
         access.change(str(self.other_project), ["codex"], allow_mcp=True, home=self.home)
         html, _ = self.request("/?view=clients")
+        html = rendered(html)
         self.assertIn("指定目录", html)
         self.assertIn(str(self.project), html)
         self.assertIn(str(self.other_project), html)

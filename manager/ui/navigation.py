@@ -3,7 +3,7 @@
 from html import escape
 
 from ui.constants import CUR_ATTR, NAV_ICONS
-from ui.sync_views import render_library_sync_bar
+from unimem.app import sync_status
 import agent_quota
 import vault_view
 import l0_guard
@@ -110,12 +110,11 @@ def _collect_library_health(key, library):
     """Only check actionable sync failures on the home page. Full diagnostics live in Activity."""
     health = {"conflicts": 0, "sync_issue": ""}
     try:
-        sync = render_library_sync_bar(library, key, "", tab="")
-        health["conflicts"] = len(sync.get("conflicts") or [])
-        status = library.async_sync_status() if hasattr(library, "async_sync_status") else {}
-        if status.get("status") == "error":
+        sync = sync_status.summary(library)
+        health["conflicts"] = sync["conflicts"]
+        if sync["state"] == "error":
             health["sync_issue"] = "后台同步失败"
-        elif status.get("status") == "conflict":
+        elif sync["state"] == "conflict":
             health["sync_issue"] = "后台同步有冲突"
     except (OSError, ValueError, RuntimeError):
         health["sync_issue"] = "暂时无法检查同步状态"

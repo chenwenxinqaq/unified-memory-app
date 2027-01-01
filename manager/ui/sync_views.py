@@ -8,7 +8,6 @@ from ui.chrome import glyph
 from ui.constants import LAYERS, LAYER_SHORT
 from library_actions import conflict_preview, mount_revision, share_target
 from library_paths import ALL_LAYERS, DESCRIPTION_LIMIT, data_root
-from async_sync import is_stale_active
 import sync_git
 from markdown_render import hidden, query
 
@@ -16,71 +15,6 @@ from markdown_render import hidden, query
 def display_remote_url(remote_url):
     """Return a credential-free URL for HTML values and status text."""
     return sync_git.redact_remote_url(remote_url or "")
-
-
-def render_library_sync_bar(library, key, token, tab=""):
-    """Build compact status summary chips and quick sync action for the collapsible ops strip."""
-    sync_cfg = library.sync_config or {}
-    remote = sync_cfg.get("remote") or "origin"
-    branch = sync_cfg.get("branch") or ""
-    st = sync_git.git_status(library.root, remote=remote, branch=branch)
-    async_status = library.async_sync_status() if hasattr(library, "async_sync_status") else {}
-    role_badge = "个人主库" if library.role == "personal" else ("共享只读" if library.is_readonly else "团队共写")
-
-    parts = [f'<span class="meta-chip">{role_badge}</span>']
-    if sync_cfg.get("auto_push") and library.mode == "rw":
-        async_state = str(async_status.get("status") or "").casefold()
-        if async_state in {"pending", "running"}:
-            if is_stale_active(async_status):
-                parts.append('<span class="chip-warn">! 上次后台同步未完成</span>')
-            else:
-                parts.append('<span class="chip-ok">⟳ 后台同步中</span>')
-        elif async_state == "conflict":
-            parts.append('<span class="chip-warn">⚠ 后台同步有冲突</span>')
-        elif async_state == "error":
-            parts.append('<span class="chip-warn">! 后台同步失败</span>')
-        else:
-            parts.append('<span class="meta-chip">后台同步已开启</span>')
-    if st.get("is_repo"):
-        br_txt = st.get("branch") or "main"
-        parts.append(f'<span class="meta-chip">Git: {escape(br_txt)}</span>')
-        if st.get("remote_url"):
-            parts.append('<span class="chip-ok">✓ 远端已配</span>')
-            if st.get("behind"):
-                parts.append(f'<span class="chip-warn">↓ 落后 {st["behind"]}</span>')
-            if st.get("ahead"):
-                parts.append(f'<span class="chip-warn">↑ 待推送 {st["ahead"]}</span>')
-        else:
-            parts.append('<span class="chip-off">○ 未绑远端</span>')
-        if st.get("dirty_count"):
-            parts.append(f'<span class="chip-warn">● {st["dirty_count"]} 未提交</span>')
-    else:
-        parts.append('<span class="chip-off">○ 未启用 Git</span>')
-
-    actions = []
-    conflicts = st.get("conflicts") or []
-    if conflicts:
-        conflict_href = query(library=key, view="conflicts") + "#detail-title"
-        actions.append(
-            f'<a class="btn btn-warn btn-compact" href="{escape(conflict_href)}">⚠ 处理 {len(conflicts)} 个冲突</a>'
-        )
-    if st.get("is_repo") and st.get("remote_url"):
-        sync_label = "拉取更新" if library.is_readonly else "Git 同步"
-        actions.append(
-            f'<form method="post" action="/sync#feedback">'
-            f'{hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}'
-            f'{hidden("mount_revision", mount_revision(library))}'
-            f'<button class="btn btn-secondary btn-compact" type="submit">{sync_label}</button>'
-            f"</form>"
-        )
-    hub_href = query(library=key, view="sync_hub") + "#detail-title"
-    actions.append(f'<a class="btn btn-ghost btn-compact" href="{escape(hub_href)}">共享与同步</a>')
-    return {
-        "chips": "".join(parts),
-        "actions": "".join(actions),
-        "conflicts": conflicts,
-        "status": st,
-    }
 
 
 def render_share_dialog_html(token, key, topic_entry, writable_shared_libs):

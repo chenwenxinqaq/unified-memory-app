@@ -793,6 +793,21 @@ class Scenario {
           tests.daily_approval = await page.locator(".wb-task[href*='proposal=']").count() === 1;
         }
         if (view === "clients") {
+          const panel = page.locator("dialog.client-setup");
+          const connect = page.locator(".agent-btns form:has(input[name=op][value=connect]) button:visible").first();
+          await connect.click();
+          await panel.waitFor();
+          const picker = panel.locator(".setup-picker");
+          const rail = panel.locator(".setup-client");
+          const narrow = await picker.isVisible();
+          const next = narrow ? picker : rail.nth(1);
+          await next.focus();
+          await page.keyboard.press(narrow ? "ArrowDown" : "Enter");
+          tests.client_setup_focus = await next.evaluate(el => el === document.activeElement);
+          await page.evaluate(() => document.dispatchEvent(new Event("umem:languagechange")));
+          tests.client_setup_language = await next.evaluate(el => el === document.activeElement);
+          await page.keyboard.press("Escape");
+          await panel.waitFor({state:"hidden"});
           tests.single_client_card = await page.locator(".ops-flat").evaluate(panel => {
             const names = [...panel.querySelectorAll(".agent-name-row strong")].map(e => e.textContent);
             return names.length > 0 && new Set(names).size === names.length &&

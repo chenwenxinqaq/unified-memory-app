@@ -9,6 +9,7 @@
   "scripts/unimem/app/memory_service.py",
   "scripts/unimem/app/session_service.py",
   "scripts/unimem/app/signals.py",
+  "scripts/unimem/app/sync_status.py",
   "scripts/unimem/core/__init__.py",
   "scripts/unimem/core/markdown.py",
   "scripts/unimem/core/results.py",
