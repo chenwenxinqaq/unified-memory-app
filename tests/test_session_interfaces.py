@@ -20,8 +20,10 @@ class InterfaceTests(unittest.TestCase):
         self.home = Path(temp.name).resolve()
         self.work = self.home / "work"
         self.work.mkdir()
+        # Avoid aliasing the macOS launcher directory ~/Library on case-insensitive volumes.
+        self.library = self.home / "memory-root"
         self.env = dict(os.environ, HOME=str(self.home), UNIFIED_MEMORY_ENV_ID="isolated-sessions",
-                        UNIFIED_MEMORY_ROOT=str(self.home / "library"), UNIFIED_MEMORY_DISABLE_APP_FALLBACK="1",
+                        UNIFIED_MEMORY_ROOT=str(self.library), UNIFIED_MEMORY_DISABLE_APP_FALLBACK="1",
                         UNIFIED_MEMORY_CONFIG_DIR=str(self.home / "config"), UNIFIED_MEMORY_STATE_DIR=str(self.home / "state"),
                         UNIFIED_MEMORY_ORIGIN="client")
         fixtures.seed(self.home, self.work, "codex", "demo", [("user", "薄暮客车订四张"),
@@ -38,9 +40,8 @@ class InterfaceTests(unittest.TestCase):
 
     @contextmanager
     def mcp(self, cwd=None, extra=None):
-        library = self.home / "library"
-        library.mkdir(exist_ok=True)
-        (library / "MEMORY.md").write_text("# Memory\n")
+        self.library.mkdir(exist_ok=True)
+        (self.library / "MEMORY.md").write_text("# Memory\n")
         proc = subprocess.Popen([sys.executable, "-B", str(ROOT / "mcp/server.py")],
                                 env={**self.env, **(extra or {})}, cwd=cwd or self.work, text=True,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -126,9 +127,7 @@ class InterfaceTests(unittest.TestCase):
 
     def test_cli_uses_exact_project_and_limited_context(self):
         self.enroll("codex")
-        # A real connect initializes the library. Session commands must also
-        # work without it, and must not recreate it while querying transcripts.
-        (self.home / "library").rename(self.home / "initialized-library")
+        self.assertFalse(self.library.exists())
         st = self.cli("status")
         self.assertTrue(st["enabled"])
         self.assertEqual(st["mode"], "all")
@@ -148,7 +147,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(self.cli("search", "薄暮", "--project", self.work, cwd=child)["hits"])
         self.cli("disable", "--project", self.work)
         self.cli("read", ref, ok=False)
-        self.assertFalse((self.home / "library").exists())
+        self.assertFalse(self.library.exists())
 
     def test_stdio_no_schema_or_implicit_access_and_immediate_revocation(self):
         self.enroll("codex")
