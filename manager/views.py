@@ -49,6 +49,7 @@ from ui.editor import (
 )
 from unimem.app.sync_service import hub_state
 from unimem.app.conflicts import conflict_state
+from unimem.app.rules import rules_state
 from unimem.app.sharing import share_state
 from ui.review_actions import render_l0_review, render_upkeep_panel
 from unimem.app.import_service import inbox_state
@@ -148,7 +149,7 @@ def render(
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
-    if data_only and tab != "skills":
+    if data_only and tab != "skills" and view != "index":
         if entry.name or review:
             return None
         if view == "memory_import" and key == "primary":
@@ -515,31 +516,10 @@ def render(
         reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "index":
         heading = "记忆规则与索引"
-        index_scope = "全库原始索引（含所有环境）"
-        if restricted:
-            index_scope = "挂载范围内的适用索引"
-            markdown = library.store.read_entry("MEMORY.md", full=True)["content"]
-        detail_submeta = (
-            f'<p class="index-scope">MEMORY.md · {index_scope}</p>'
-            f'<p class="detail-path"><code>{escape(str(library.index))}</code></p>'
-        )
-        edit_idx_href = query(**link_params, view="edit_index") + "#detail-title"
-        toggle_href = query(**link_params, view="index", raw="" if raw_mode else "1") + "#detail-title"
-        edit_idx_btn = (
-            ""
-            if library.is_readonly or restricted
-            else f'<a class="btn btn-primary btn-compact" href="{escape(edit_idx_href)}">编辑 MEMORY.md</a>'
-        )
-        detail_toolbar = (
-            f'{edit_idx_btn}'
-            f'<a class="btn btn-secondary btn-compact" href="{escape(toggle_href)}">'
-            f'{"阅读视图" if raw_mode else "查看源码"}</a>'
-        )
-        reader = (
-            f'<pre class="markdown-raw">{escape(markdown)}</pre>'
-            if raw_mode
-            else render_markdown_html(markdown, "MEMORY.md", library.root, link_topics, link_params, skip_h1="")
-        )
+        data = rules_state(library, markdown, link_topics, link_params, raw=raw_mode, failed="MEMORY.md" in unreadable)
+        reader = Page("rules", {**data, "desktop": DESKTOP}, native_header=True)
+        if data_only:
+            return reader.snapshot()
     elif topic_path:
         try:
             if selection_error:
@@ -662,6 +642,9 @@ def render(
         feedback = f'<p class="message error" id="feedback" role="alert" tabindex="-1">{escape(error)}</p>'
     elif notice:
         feedback = f'<p class="message" id="feedback" role="status" tabindex="-1">{escape(notice)}</p>'
+    # The rules view already reports an unreadable index and offers a retry.
+    if view == "index":
+        unreadable = [name for name in unreadable if name != "MEMORY.md"]
     unreadable_note = ""
     if unreadable:
         names = "、".join(escape(name) for name in unreadable)

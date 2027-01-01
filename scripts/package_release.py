@@ -94,6 +94,8 @@ PUBLIC_FILES = (
     "manager/js/quotas/main.js",
     "manager/js/quotas/plans.js",
     "manager/js/quotas/view.js",
+    "manager/js/rules/main.js",
+    "manager/js/rules/view.js",
     "manager/js/share/i18n.js",
     "manager/js/share/setup.js",
     "manager/js/share/view.js",

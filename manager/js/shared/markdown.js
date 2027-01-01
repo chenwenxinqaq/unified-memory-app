@@ -61,15 +61,16 @@ function block([kind, content, extra], ui) {
   }
 }
 
-export function markdown(doc, ui) {
+export function markdown(doc, ui, {outlineAfter = false} = {}) {
   const {h, button, glyph, link} = ui;
   if (doc.raw != null) return h('pre', 'markdown-raw', doc.raw);
   const toc = doc.headings || [];
-  return [!!toc.length && h('nav', {class:'doc-toc', 'aria-label':t('nav')},
+  const outline = !!toc.length && h('nav', {class:'doc-toc', 'aria-label':t('nav')},
     button([glyph('toc'), t('toc', toc.length), glyph('down',14)], 'toc-jump',
       {type:'button', 'aria-label':t('toggle'), 'aria-expanded':'true'}),
-    h('div', 'doc-toc-links', toc.map(([tag, id, title]) => link('#' + id, title, 'doc-toc-link doc-toc-' + tag)))),
-  h('article', 'prose', doc.blocks.map(item => block(item, ui)))];
+    h('div', 'doc-toc-links', toc.map(([tag, id, title]) => link('#' + id, title, 'doc-toc-link doc-toc-' + tag))));
+  const article = h('article', 'prose', doc.blocks.map(item => block(item, ui)));
+  return outlineAfter ? [article, outline] : [outline, article];
 }
 
 export function setupMarkdown(root, {ui, signal}) {

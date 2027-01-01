@@ -470,7 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
                 if (any(k in params for k in ("entry", "starter")) or reviews
                         or (tab == "skills" and (view or topic_path or (not skill_slug and (sub_doc or raw_mode))))
-                        or (tab == "memory" and ("raw" in params or (topic_path and view != "memory_import")))):
+                        or (tab == "memory" and "raw" in params and view != "index")
+                        or (tab == "memory" and topic_path and view != "memory_import")):
                     return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
                 if key != "primary" or self.libraries[key].role != "personal":

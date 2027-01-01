@@ -907,6 +907,16 @@ class Scenario {
           tests.one_disclosure = await drawers.evaluateAll(items => items.length > 0 && items.every(e =>
             getComputedStyle(e).display === "flex" && getComputedStyle(e, "::after").content !== "none" && !/[▾⌄▶]/u.test(e.textContent)
           ));
+        } else if (view === "index") {
+          const menu = page.locator(".rule-reader .doc-toc");
+          const jump = menu.locator(".toc-jump");
+          const open = await jump.getAttribute("aria-expanded");
+          await jump.click();
+          tests.rules_outline = await jump.getAttribute("aria-expanded") !== open;
+          await page.locator('.detail-actions a[href*="raw=1"]').click();
+          tests.rules_raw = await page.locator(".rule-reader pre.markdown-raw").innerText().then(v => v.includes("##"));
+          await page.locator('.detail-actions a[href*="view=index"]').click();
+          tests.rules_reader = await page.locator(".rule-reader .prose").waitFor().then(() => true);
         } else if (view === "activity") {
           tests.recent_titles = await page.locator(".activity-cols").evaluate(e =>
             !!e.querySelector("a") && !e.innerText.includes(".md") &&

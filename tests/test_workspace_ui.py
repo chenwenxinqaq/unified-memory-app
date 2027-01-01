@@ -220,6 +220,34 @@ class WorkspaceTemplates(IsolatedWorkspace):
         self.assertEqual(page["data"]["health"], api["data"]["health"])
         self.assertEqual(page["data"]["filters"], api["data"]["filters"])
 
+    def test_rules_and_raw_index_share_the_same_visibility(self):
+        from tests.native_page import rendered, state
+        lib = self.libs["primary"]
+        for raw in (False, True):
+            args = dict(view="index", raw_mode=raw, q="demo")
+            html = self.show(**args)
+            self.assertEqual(state(html), self.show(**args, data_only=True))
+            self.assertIn("全库原始索引", rendered(html))
+            self.assertIn("view=edit_index", rendered(html))
+            self.assertIn("Original library index", rendered(html, lang="en"))
+            with patch.object(lib, "allowed_layers", frozenset({"L2"})), \
+                    patch.object(lib.store, "read_entry", return_value={"content": "Scoped rules"}):
+                data = state(self.show(**args))["data"]
+                self.assertTrue(data["limited"])
+                self.assertFalse(data["can_edit"])
+                self.assertIn("Scoped rules", json.dumps(data))
+                self.assertNotIn("methods/demo.md", json.dumps(data))
+
+    def test_rules_report_an_unreadable_index_once(self):
+        from tests.native_page import rendered
+        with patch.object(self.libs["primary"], "read_index", side_effect=OSError("unreadable")):
+            for desktop, template in [(False, "page.html"), (True, "desktop.html")]:
+                manager.configure_ui(desktop=desktop, template=Template((ROOT / "manager" / template).read_text()))
+                for raw in (False, True):
+                    html = self.show(view="index", raw_mode=raw)
+                    self.assertNotIn("无法读取这些文件", html)
+                    self.assertEqual(rendered(html, lang="en").count("Cannot read this library"), 1)
+
     def test_native_json_stays_on_the_same_origin_and_live_mount(self):
         server = manager.ManagerServer(("127.0.0.1", 0), manager.Handler)
         server.libraries, server.agent_home, server.token = self.libs, self.home, "private-test-token"

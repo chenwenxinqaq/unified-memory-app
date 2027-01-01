@@ -32,6 +32,7 @@ MODULE_NAMES = {
     "inbox": ('i18n', 'main', 'view'),
     "library": ('content',),
     "quotas": ('charts', 'controls', 'format', 'i18n', 'main', 'plans', 'view'),
+    "rules": ('main', 'view'),
     "share": ('i18n', 'setup', 'view'),
     "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'search', 'sync'),
     "skills": ('i18n', 'main', 'view'),

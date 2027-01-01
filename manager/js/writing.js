@@ -90,41 +90,4 @@
   }
   const editor=one('#memory-editor');
   if(editor)markdownTools(editor);
-  if(one('[data-screen=index]')){
-    const toc=one('.doc-toc'),article=one('article.prose,pre.markdown-raw');
-    if(article){
-      const section=node('section','rule-reader');
-      section.setAttribute('aria-label','全库规则和索引');
-      article.before(section);
-      if(toc) {
-        const jump=one('.toc-jump',toc);
-        const query=matchMedia('(min-width:1110px)');
-        function sizeMenu() {
-          if((jump.getAttribute('aria-expanded')==='true')!==query.matches)jump.click();
-        }
-        sizeMenu();query.addEventListener('change',sizeMenu);
-        section.append(toc);
-        const heads=all('h2[id],h3[id]',article);
-        const links=new Map(all('.doc-toc-link',toc).map(a=>[a.hash,a]));
-        let frame=0,current;
-        function position(){
-          if(frame)return;
-          frame=requestAnimationFrame(()=>{
-            frame=0;
-            const match=heads.filter(h=>h.getBoundingClientRect().top<=130).at(-1)||heads[0];
-            const next=links.get('#'+match?.id);
-            if(!next || current===next)return;
-            current?.removeAttribute('aria-current');
-            current=next;
-            current.setAttribute('aria-current','location');
-            const menu=one('.doc-toc-links',toc);
-            if(query.matches && (current.offsetTop<menu.scrollTop||current.offsetTop+current.offsetHeight>menu.scrollTop+menu.clientHeight))
-              menu.scrollTop=Math.max(0,current.offsetTop-38);
-          });
-        }
-        window.addEventListener('scroll',position,{passive:true});position();
-      }
-      section.prepend(article);
-    }
-  }
 })();
