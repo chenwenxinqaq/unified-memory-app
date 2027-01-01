@@ -361,10 +361,11 @@ class EnvironmentNavigationTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 403)
             self.assertEqual(json.load(caught.exception), {"error": reason})
         with patch("environment_scope.request_environment", side_effect=ValueError("unavailable")):
-            with self.assertRaises(HTTPError) as caught:
-                self.fetch("/api/commands")
-        self.assertEqual(caught.exception.code, 503)
-        self.assertEqual(json.load(caught.exception), {"error": "environment"})
+            for path in ("/api/commands", "/sync_jobs"):
+                with self.assertRaises(HTTPError) as caught:
+                    self.fetch(path)
+                self.assertEqual(caught.exception.code, 503)
+                self.assertEqual(json.load(caught.exception), {"error": "environment"})
 
     def test_list_json_and_background_overview_do_not_expose_bodies_or_out_of_scope_entries(self):
         self.start()

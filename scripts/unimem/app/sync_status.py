@@ -1,9 +1,11 @@
 """Minimal local status shared by the navigation and client panels."""
 
 import re
+from urllib.parse import parse_qs, urlsplit
 
 from async_sync import is_stale_active
 import sync_git
+from .documents import query
 
 SCOPE_CONTRACT_VERSION = 1
 
@@ -58,3 +60,23 @@ def library_health(key, library):
     except (OSError, ValueError, RuntimeError):
         health["sync_issue"] = "暂时无法检查同步状态"
     return health
+
+
+def job_state(key, job, library):
+    """Keep the legacy receipt fields for clients open during a runtime update."""
+    destination = query(library=key if library else "primary", view="sync_hub")
+    state = {"id": job.identifier, "label": library.label if library else "",
+             "interactive": job.interactive}
+    if not job.outcome.done():
+        message = "如果浏览器打开了 GitHub 授权页，请在浏览器中完成。" if job.interactive else "可以继续使用记忆库。"
+        state.update(state="running", title="正在同步", message=message)
+    elif job.outcome.exception() is not None:
+        state.update(state="error", title="同步未完成", message=sync_git.redact_remote_url(str(job.outcome.exception())),
+                     link=destination, link_text="返回同步")
+    else:
+        result = job.outcome.result()
+        if parse_qs(urlsplit(result).query).get("notice") == ["synced_conflicts"]:
+            state.update(state="conflict", title="同步有冲突", link=result + "#feedback", link_text="处理冲突")
+        else:
+            state.update(state="success", title="同步完成", link=destination, link_text="查看同步")
+    return state

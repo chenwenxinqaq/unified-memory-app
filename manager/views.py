@@ -10,7 +10,6 @@ from ui.constants import (
     MAX_BODY_CHARS,
     MAX_DESC_CHARS,
     MAX_TITLE_CHARS,
-    NAV_ICONS,
     ROOT_DIR,
     SKILL_CATS,
     STATES,

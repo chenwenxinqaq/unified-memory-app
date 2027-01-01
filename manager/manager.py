@@ -6,7 +6,6 @@ from concurrent.futures import Future
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import errno
-from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -21,7 +20,7 @@ import sys
 import tarfile
 import time
 import threading
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 SCOPE_CONTRACT_VERSION = 1
@@ -90,9 +89,9 @@ from memory_entries import (  # noqa: E402
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from unimem.app.browse import MemoryFilters, SOURCES  # noqa: E402
 from unimem.app.import_service import approve_import
-from unimem.app.sync_status import display_remote_url  # noqa: E402
+from unimem.app.sync_status import display_remote_url, job_state  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
-from ui.chrome import glyph  # noqa: E402
+from ui.shell import progress_page  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
 from unimem.app.commands import command_state, legacy_commands  # noqa: E402
 from unimem.app.editor import preview_state  # noqa: E402
@@ -350,7 +349,8 @@ class Handler(BaseHTTPRequestHandler):
                 expected = getattr(self.server, "environment_id", None)
                 stack.enter_context(environment_scope.request_environment(expected))
             except (OSError, ValueError):
-                if urlsplit(getattr(self, "path", "")).path.startswith("/api/"):
+                path = urlsplit(getattr(self, "path", "")).path
+                if path.startswith("/api/") or path == "/sync_jobs":
                     return self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "environment"})
                 self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
                              f"环境编号无效或已变化，已暂停记忆读写。请检查 {environment_scope.identity_source()} 后重启管理端。",
@@ -372,13 +372,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/cli_update/status" and not DESKTOP:
             self.respond_json(HTTPStatus.OK, {"version": self.server.running_version})
             return
-        if url.path == "/sync_jobs":
-            self.show_inline_sync_jobs()
-            return
         if url.path in MODULES:
             self.respond(HTTPStatus.OK, MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
             return
-        if url.path.startswith("/api/") or url.path in {"/version_diff", "/quick_search"}:
+        if url.path.startswith("/api/") or url.path in {"/version_diff", "/quick_search", "/sync_jobs"}:
             origin = self.headers.get("Origin")
             if ((origin and origin != f"http://127.0.0.1:{self.server.server_port}")
                     or self.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
@@ -391,6 +388,9 @@ class Handler(BaseHTTPRequestHandler):
         self._run_for_environment(self._get, url)
 
     def _get(self, url):
+        if url.path == "/sync_jobs":
+            self.show_inline_sync_jobs()
+            return
         if url.path in {"/api/commands", "/quick_search", "/version_diff"}:
             try:
                 params = parse_qs(url.query, max_num_fields=6 if url.path == "/version_diff" else 8, keep_blank_values=True)
@@ -1073,27 +1073,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.SEE_OTHER, "", location="/sync_progress?job=" + job.identifier)
 
     def show_inline_sync_jobs(self):
-        jobs = []
-        for key, job in self._sync_jobs_snapshot():
-            if not job.inline:
-                continue
-            library = self.libraries.get(key)
-            destination = query(library=key if library else "primary", view="sync_hub")
-            status = {"id": job.identifier, "label": library.label if library else "记忆库"}
-            if not job.outcome.done():
-                message = "如果浏览器打开了 GitHub 授权页，请在浏览器中完成。" if job.interactive else "可以继续使用记忆库。"
-                status.update(state="running", title="正在同步", message=message)
-            elif job.outcome.exception() is not None:
-                status.update(state="error", title="同步未完成", message=str(job.outcome.exception()),
-                              link=destination, link_text="返回同步")
-            else:
-                result = job.outcome.result()
-                if parse_qs(urlsplit(result).query).get("notice") == ["synced_conflicts"]:
-                    status.update(state="conflict", title="同步有冲突", link=result + "#feedback", link_text="处理冲突")
-                else:
-                    status.update(state="success", title="同步完成", link=destination, link_text="查看同步")
-            jobs.append(status)
-        self.respond_json(HTTPStatus.OK, jobs)
+        self.respond_json(HTTPStatus.OK, [
+            job_state(key, job, self.libraries.get(key))
+            for key, job in self._sync_jobs_snapshot() if job.inline
+        ])
 
     def handle_quick_search(self, params, *, native=False):
         key = params.get("library", ["primary"])[0]
@@ -1128,51 +1111,14 @@ class Handler(BaseHTTPRequestHandler):
             if job.identifier != job_id:
                 continue
             if not job.outcome.done():
-                # A POST redirect inherits the form's #feedback. Poll a fragment-free URL
-                # so Chromium requests the job result instead of scrolling the same page.
-                progress_url = "/sync_progress?" + urlencode({"job": job.identifier})
-                title = escape(f"正在{job.action}")
-                back_url = escape(query(library=key if key in self.libraries else "primary", view="sync_hub"))
-                content = f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="2;url={progress_url}">
-  <script src="/appearance.js"></script>
-  <link rel="stylesheet" href="/style.css">
-  <title>{title} · Unified Memory</title>
-</head>
-<body>
-  <main class="sync-progress">
-    <section class="sync-progress-card" aria-labelledby="sync-progress-title">
-      <header class="sync-progress-header">
-        <span class="sync-progress-icon">{glyph('sync', 23)}</span>
-        <div>
-          <h1 id="sync-progress-title">{title}</h1>
-          <p class="task-caption">正在连接远端仓库，本页会自动刷新。</p>
-        </div>
-      </header>
-      <div class="sync-progress-track" role="progressbar" aria-labelledby="sync-progress-title"></div>
-      <aside class="sync-progress-help" aria-labelledby="sync-auth-title">
-        <h2 id="sync-auth-title">{glyph('shield', 18)} GitHub 授权</h2>
-        <p>如果浏览器打开了授权页，请在该页面完成确认。返回工作台后可以继续查看同步状态。</p>
-      </aside>
-      <div class="sync-progress-actions">
-        <a class="btn btn-ghost" href="{progress_url}">查看最新状态</a>
-        <a class="btn btn-secondary" href="{back_url}">返回共享与同步</a>
-      </div>
-    </section>
-  </main>
-</body>
-</html>"""
-                self.respond(HTTPStatus.OK, content)
+                library = key if key in self.libraries else "primary"
+                self.respond(HTTPStatus.OK, progress_page(job, library))
             else:
                 try:
                     location = job.outcome.result()
                 except Exception as exc:
                     self.page(HTTPStatus.CONFLICT, key=key if key in self.libraries else "primary",
-                              view="sync_hub", error=f"操作未完成：{exc}")
+                              view="sync_hub", error="操作未完成：" + sync_git.redact_remote_url(str(exc)))
                 else:
                     self.respond(HTTPStatus.SEE_OTHER, "", location=location + "#feedback")
             return
@@ -1434,9 +1380,6 @@ class Handler(BaseHTTPRequestHandler):
         except (RuntimeError, ValueError, OSError, SystemExit, StaleEntry) as exc:
             if isinstance(exc, StaleEntry):
                 exc = InvalidEntry("目标条目已变化，请重新核对后分享。")
-            if self.wants_inline_sync():
-                self.respond_json(HTTPStatus.CONFLICT, {"error": str(exc)})
-                return
             err_view = "clients" if self.path == "/agent" and not return_tab else ""
             err_topic = ""
             if self.path in {"/sync", "/sync_test", "/sync_setup", "/mount_add", "/mount_update", "/mount_remove", "/library_description"}:
@@ -1445,13 +1388,17 @@ class Handler(BaseHTTPRequestHandler):
                 err_view = "conflicts"
             elif self.path == "/share_topic":
                 err_topic = fields.get("topic", "").strip()
+            message = sync_git.redact_remote_url(str(exc)) if err_view == "sync_hub" else str(exc)
+            if self.wants_inline_sync():
+                self.respond_json(HTTPStatus.CONFLICT, {"error": message})
+                return
             self.page(
                 HTTPStatus.CONFLICT,
                 key=key,
                 tab=return_tab or "memory",
                 view=err_view,
                 topic_path=err_topic,
-                error=f"操作未完成：{exc}",
+                error=f"操作未完成：{message}",
             )
             return
         view = "clients" if self.path == "/agent" and not return_tab else ""

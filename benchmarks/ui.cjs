@@ -80,6 +80,10 @@ class Scenario {
         this.report.tests.palette_missing = true;
         return;
       }
+      if (response.status() === 409 && response.request() === this.rejectedSync) {
+        this.report.tests.rejected_sync = true;
+        return;
+      }
       if (response.status() === 409 && response.request() === this.rejectedSave) {
         this.report.tests.rejected_save = true;
         return;
@@ -983,6 +987,7 @@ class Scenario {
           tests.mount_readonly = (await page.locator("#m-mode-hint").innerText()).includes("仅从团队库读取");
           await page.locator('#add-mount > summary').click();
           tests.vault_config = await page.locator("#vault-settings [name=auto_sync]").inputValue() === "false";
+          if (this.size.type === "desktop") await this.syncNotices();
           tests.one_disclosure = await drawers.evaluateAll(items => items.length > 0 && items.every(e =>
             getComputedStyle(e).display === "flex" && getComputedStyle(e, "::after").content !== "none" && !/[▾⌄▶]/u.test(e.textContent)
           ));
@@ -1214,6 +1219,59 @@ class Scenario {
     await review.locator('button[type="submit"]').click();
     await page.waitForURL(url => url.searchParams.get("notice") === "memory_import_approved");
     tests.review_save = (await page.locator("body").innerText()).includes(text + " 已核对");
+  }
+
+  async syncNotices() {
+    const { page, report: { tests } } = this;
+    // Intercept both endpoints. No remote repository is contacted by this exercise.
+    // A prior version persisted even temporary errors in this tab's dismissal list.
+    await page.evaluate(() => sessionStorage.setItem('dismissed-sync-jobs', '["submit-error"]'));
+    await this.go({view:'sync_hub'});
+    const setup = url => url.pathname === '/sync_setup';
+    const jobs = url => url.pathname === '/sync_jobs';
+    let count = 0, payload;
+    let job = {id:'ui-demo', label:'<b>保存</b>', state:'running', interactive:true};
+    const submit = async route => {
+      if (!this.rejectedSync) {
+        this.rejectedSync = route.request();
+        return route.fulfill({status:409, json:{error:'setup failure'}});
+      }
+      count++;
+      payload = new URLSearchParams(route.request().postData());
+      await route.fulfill({status:202, json:{id:job.id}});
+    };
+    const poll = route => route.fulfill({json:count ? [job] : []});
+    const refresh = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const card = page.locator('.sync-notice');
+    await page.route(setup, submit);
+    await page.route(jobs, poll);
+    try {
+      const form = page.locator('#personal-sync');
+      await form.evaluate(el => el.open = true);
+      await form.locator('[name=remote_url]').fill('https://git.invalid/demo.git');
+      await form.locator('[name=after_save]').click();
+      await card.filter({hasText:'setup failure'}).waitFor();
+      tests.sync_error_after_upgrade = !!tests.rejected_sync && await card.getAttribute('data-state') === 'error';
+      await card.locator('button').click();
+      await form.locator('[name=after_save]').click();
+      await card.filter({hasText:'GitHub'}).waitFor();
+      tests.sync_payload = count === 1 && !!payload.get('csrf') && payload.get('after_save') === 'sync' &&
+        payload.get('target_library') === 'personal' && !await card.locator('b,button').count();
+      job = {...job, state:'conflict', link:'/?library=sample&view=conflicts#feedback'};
+      await refresh();
+      await card.locator('button').waitFor();
+      tests.sync_conflict = await card.locator('a').getAttribute('href') === job.link &&
+        (await card.innerText()).includes('<b>保存</b>');
+      await card.locator('button').click();
+      const again = page.waitForResponse(response => jobs(new URL(response.url())));
+      await refresh();
+      await (await again).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      tests.sync_dismissed = !await card.count() && count === 1;
+    } finally {
+      await page.unroute(setup, submit);
+      await page.unroute(jobs, poll);
+    }
   }
 
   async commands() {

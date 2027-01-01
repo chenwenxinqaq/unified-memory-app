@@ -19,7 +19,7 @@ if (start) {
 function localize() {
   ui.localize(document.documentElement.lang);
   document.querySelector('.wb-list')?.setAttribute('aria-label', ui.text(t('filter')));
-  document.getElementById('sync-notices').setAttribute('aria-label', ui.text(t('syncStatus')));
+  document.getElementById('sync-notices')?.setAttribute('aria-label', ui.text(t('syncStatus')));
 }
 localize();
 document.addEventListener('umem:languagechange', localize);

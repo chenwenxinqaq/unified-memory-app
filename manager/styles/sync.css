@@ -310,7 +310,12 @@
     block-size: 100%;
     border-radius: inherit;
     background: var(--primary);
-    animation: sync-progress-slide 2s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-calm=yes]) .sync-progress-track::before {
+      animation: sync-progress-slide 2s ease-in-out infinite;
+    }
   }
 
   @keyframes sync-progress-slide {
