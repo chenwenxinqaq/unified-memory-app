@@ -34,7 +34,7 @@ MCP ───────────────── 工具定义、会话核
 | 改客户端探测、配置格式或安装恢复 | [features/clients](../scripts/unimem/features/clients/) 和 [control.py](../scripts/unimem/app/control.py) | 会话来源只依赖只读探测。接入记录和实际 MCP 启动目标都要匹配 |
 | 改客户端设置或会话检索范围 | [client_service.py](../scripts/unimem/app/client_service.py) 和 [session_service.py](../scripts/unimem/app/session_service.py) | 展示和保存使用同一修订号。筛选操作保留 MCP 权限和独立目录授权 |
 | 改终端命令或 AI 工具 | [interfaces](../scripts/unimem/interfaces/) 或 [server.py](../mcp/server.py) | 入口负责解析、授权、审计与返回格式，应用服务不导入入口 |
-| 改浏览器或桌面布局 | [views.py](../manager/views.py) 和 [管理端组件](../manager/ui/) | 两个界面共用 HTTP 处理器。桌面窗口生命周期由 Electron 管理 |
+| 改浏览器或桌面布局 | [原生组件](../manager/js/) 和 [样式](../manager/styles/) | 两个界面共用 HTTP 处理器。桌面窗口生命周期由 Electron 管理 |
 
 ## 哪些差异有意保留
 
@@ -62,13 +62,38 @@ python3 -B benchmarks/ui.py
 
 第一项通过真实 CLI、MCP 标准输入输出和两种 HTTP 界面验证双环境读写与坏挂载恢复。第二项对同一语料比较匹配和分数。离线评测覆盖同步及分层检索。界面评测需要本机 Chromium、Node.js 和 playwright-core，支持用 `--source` 指定解包后的程序目录。
 
-## Agent 用量页如何读取数据
+## 网页和桌面怎样共用页面
 
-用量页是前后端分离的第一个试点。[页面入口](../manager/ui/quotas.py) 只输出挂载点和已转义的页面上下文。[原生 ES 模块](../manager/js/quotas/main.js) 仅在打开这页时加载，需要启用 JavaScript。网页和桌面共用一份组件，通过现有 CSS 层适配 Classic 和 Bento，中文与英文由[页面词典](../manager/js/quotas/i18n.js)按键选择。无需前端构建或新增运行时依赖。
+打开记忆库时，[HTTP 处理器](../manager/manager.py)核对环境、挂载与请求参数，[页面路由](../manager/views.py)选择 [应用服务](../scripts/unimem/app/) 生成当前用户可见的数据。Python 输出文档框架、导航状态和页面挂载点。浏览器用原生 ES 模块构建界面。Classic 和 Bento 共用 DOM、事件和业务逻辑，通过 `@layer app, theme` 切换外观。使用管理界面需要启用 JavaScript，无需安装 Node.js 或运行前端构建。
+
+### 以阅读一条记忆为例
+
+1. 首次打开链接时，[Page](../manager/ui/pages.py) 把 `{page, data}` 转义后放进 `<template id="page-state">`，令牌单独放在挂载点。[列表](../manager/js/library/list.js) 或 [阅读器](../manager/js/reader/main.js) 直接使用已有数据，工作台按需加载另一栏。
+2. 在列表选中另一条时，[工作台](../manager/js/library/workbench.js) 用相同的库和筛选参数请求 `GET /api/page`。服务端重新核对权限，返回同结构的快照。切换条目时只安装最新请求的结果。点击列表后若预览请求失败，浏览器直接打开原链接。
+3. [编辑器](../manager/js/editor/main.js)沿用原表单端点。[草稿保护](../manager/js/shared/drafts.js)等待带 CSRF 令牌的 POST 成功回执。服务端仍负责校验权限和版本。响应中断时保留输入，避免自动重试写操作。
+
+| 任务 | 首选入口 |
+| --- | --- |
+| 增加设置或工具页 | 参考 [读写动态](../manager/js/activity/main.js)。应用服务决定数据范围，`view.js` 管渲染，`main.js` 通过 [mount](../manager/js/shared/page.js) 绑定交互。用传入的 `signal` 在视图更换时解除监听 |
+| 复用 UI | [shared](../manager/js/shared/) 提供控件、表单字段、差异、复制反馈和搜索。页面独有的行为留在功能目录。Markdown 先由 [documents.py](../scripts/unimem/app/documents.py) 生成结构，再由 [markdown.js](../manager/js/shared/markdown.js) 创建节点 |
+| 翻译与回执 | 用 [labels](../manager/js/shared/i18n.js) 和 [createView](../manager/js/shared/dom.js) 绑定应用自己的文字与属性。回执用 [已登记的键](../manager/js/shared/receipts.js)。保留用户标题、正文、路径及未识别的诊断原文 |
+| 修改全局交互 | [shell](../manager/js/shell/) 负责导航、外观与桌面菜单。命令面板走 `/api/commands`，保留旧 `/quick_search`。浏览器和桌面分别加载 CLI 和 Electron 更新器 |
+
+`/api/page` 只处理可重复读取的页面状态。客户端设置沿用 `?view=clients#session-search-settings`，旧 `?view=sessions` 页面链接仍会跳转。密钥箱的一次性结果只随本次提交返回。后台同步进度与 Agent 用量各自使用独立接口。
+
+### 静态资源与验证
+
+[资产清单](../manager/ui/assets.py) 按明确路径登记模块。管理器启动时固定当前布局的脚本和样式，用全部静态文件的内容摘要生成版本目录。相对导入保留同一目录，更新任何一个模块都会更换版本。只有命中清单、不带查询参数的版本化静态请求允许浏览器私有缓存。HTML、JSON、写入回执及原有未版本化资源使用 `no-store`。开发时修改静态文件后重启管理器。
+
+新增或删除资源后同步更新资产清单和 [发布清单](../scripts/package_release.py)。[界面测试说明](../benchmarks/README.md#用浏览器检查发布包)涵盖桌面窗口、会话设置、用量页和解包验证。测试时还可用 `node --test tests/*.test.mjs` 检查共享组件。
+
+### Agent 用量页如何读取数据
+
+[页面入口](../manager/ui/quotas.py) 只输出挂载点和已转义的页面上下文。[原生 ES 模块](../manager/js/quotas/main.js) 仅在打开这页时加载，需要启用 JavaScript。网页和桌面共用一份组件，通过现有 CSS 层适配 Classic 和 Bento，中文与英文由[页面词典](../manager/js/quotas/i18n.js)按键选择。无需前端构建或新增运行时依赖。
 
 - 首屏通过 `GET /api/quotas` 读取 [QuotaService.web_payload](../scripts/agent_quota.py) 的快照。设置、刷新、清理和可选的 AGY 查询都沿用带 CSRF 令牌的 POST，返回值的 `state` 与首屏结构一致。CLI 保留原有字段。最近七天使用 `daily_trend`，近三十天和全部时间分别使用 `period_trend` 的日、月数据。
 - 本地写操作按顺序发送，连续切换时段只保留最后一次待处理选择。AGY 须单独开启且页面处于前台。若查询和本地操作重叠，页面通过 `GET /api/quotas?scan=0` 核对缓存，不再扫描日志或查询账号。清理缓存也会阻止此前的查询回写。
-- 新增页面模块时同步更新[静态资源清单](../manager/ui/assets.py)和[发布文件清单](../scripts/package_release.py)。运行 `python3 -B benchmarks/ui.py --quotas` 检查交互，也可加 `--source` 指向解包后的程序。
+- 运行 `python3 -B benchmarks/ui.py --quotas` 检查交互，也可加 `--source` 指向解包后的程序。
 
 ## 旧版升级与发布清单
 

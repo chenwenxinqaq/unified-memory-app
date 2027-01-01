@@ -142,14 +142,17 @@ python3 -B benchmarks/longmemeval.py --data /path/to/longmemeval_s_cleaned.json
 
 ## 用浏览器检查发布包
 
-另装 Node.js 18+、playwright-core 和本机 Chrome 或 Chromium。可以在独立目录安装测试依赖，再将该目录里的 `node_modules` 加到 `NODE_PATH`。桌面应用和命令行运行时均无需这些依赖。
+推荐用 Node.js 22.7 或更新版本运行界面测试，另装 playwright-core 和本机 Chrome 或 Chromium。可以在独立目录安装测试依赖，再将该目录里的 `node_modules` 加到 `NODE_PATH`。桌面应用和命令行运行时均无需这些依赖。
 
 ```sh
+node --test tests/*.test.mjs desktop/updater.test.cjs
 python3 -B benchmarks/ui.py
 python3 -B benchmarks/ui.py --sessions
 python3 -B benchmarks/ui.py --quotas
 python3 -B benchmarks/ui.py --source /path/to/unpacked/framework --output dist/benchmark-installed
 ```
+
+Python 的 [页面契约测试](../tests/native_page.py)会调用本机 Node.js 渲染实际 ES 模块，在没有兼容运行时的环境中标为跳过。发布前请在具备完整测试依赖的环境核对跳过项，并用浏览器覆盖布局与交互。桌面验收重点是默认窗口与 730 × 505 分屏窗口、中英文切换、键盘导航、编辑草稿以及两套主题。检查审批和密钥箱流程可分别运行 `python3 -B benchmarks/reviews.py` 和 `python3 -B benchmarks/vault_ui.py`。
 
 `--sessions` 在 6 种窗口宽度下验证旧链接跳转、三种全局范围、自动与手动来源、排除目录、更新索引、仅 CLI 的授权保留、明确启用 MCP 和关闭。测试只使用临时目录和四种来源的合成会话，检查中英文、窄屏布局和外部请求。截图和 `summary.json` 输出到 `dist/benchmark-ui/sessions`。桌面视图使用浏览器模拟 Electron 桥接。
 
