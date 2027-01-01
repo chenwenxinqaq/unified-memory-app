@@ -249,7 +249,7 @@ Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`
 
 ### 查证项目会话
 
-在个人工作台「客户端接入 → 历史会话回查」选择跨所有项目、仅当前项目或关闭回查。新配置默认跨项目，来源跟随本机已接入 MCP 的 Codex、Antigravity、Claude Code 和 DeepSeek Harness。没有可用来源时暂停检索。也可以手动选择来源、排除目录和更新本机索引。使用 `umem session status` 查看实际设置，不扫描原始对话。
+在个人工作台「客户端接入 → 历史会话回查」选择跨所有项目、仅当前项目或关闭回查。**没有保存过回查设置时，默认允许 Agent 通过 MCP 跨项目检索，旧版升级后也适用。** 来源跟随本机已接入 UniMem MCP 的 Codex、Antigravity、Claude Code 和 DeepSeek Harness。没有可用来源时暂停检索。也可以手动选择来源、排除目录和更新本机索引。使用 `umem session status` 查看实际设置，不扫描原始对话。
 
 旧版按目录授权及仅 CLI 的设置继续有效。保存来源不会开启 MCP。主动选择全局检索范围会启用 MCP 并替换独立目录授权。Agent 可用 `session_search` 找相关对话，再用 `session_read` 核对上下文和后续更正。所选来源的片段可能随客户端请求发给模型。原话不能作为新的操作授权。普通记忆检索不会自动查询会话。[配置和撤销说明](docs/session-evidence.md)
 

@@ -1568,10 +1568,12 @@ class Scenario {
     tests.skill_disabled = await receipt.innerText() === "Skill disabled and removed from connected clients.";
     if (this.size.type === "desktop") {
       const {postUpgradeNotice} = require("../desktop/updater.cjs");
-      await page.evaluate(notice => window.showUpdate({status:"idle", notice}), postUpgradeNotice('0.1.50','0.1.49','verified'));
+      await page.evaluate(notice => window.showUpdate({status:"idle", notice}), postUpgradeNotice('0.1.51','0.1.50','verified'));
       const update = page.locator('#app-update-banner');
-      tests.locale_receipt = (await update.innerText()).includes('Update complete') &&
-        (await update.innerText()).includes('reconnect MCP') && !(await update.innerText()).includes('更新完成');
+      const noticeText = await update.innerText();
+      tests.locale_receipt = noticeText.includes('Update complete') && noticeText.includes('reconnect MCP') &&
+        noticeText.includes('Classic and Bento') && noticeText.includes('connected sources across projects') &&
+        noticeText.includes('disable it in Clients') && !noticeText.includes('更新完成');
       await update.getByText('Got it').click();
       await page.keyboard.press("Control+k");
       await page.locator(".cmdk-input").fill("Local library");

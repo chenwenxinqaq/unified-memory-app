@@ -641,6 +641,9 @@ test('post-update notice keeps installed version and local highlights across con
   assert.match(notices[1].detail, /重启.*重连 MCP/);
   assert.equal(notices[2].kind, 'error');
   assert.match(notices[2].detail, /尚未核实/);
+  const bento = updater.postUpgradeNotice('0.1.51', '0.1.50', 'verified');
+  assert.equal(bento.receipt.release, '0.1.51');
+  assert.match(bento.highlight, /显示与快捷键.*经典.*Bento.*未设置过历史会话回查.*升级后默认跨项目.*客户端接入/);
   const passages = updater.postUpgradeNotice('0.1.50', '0.1.49', 'verified');
   assert.match(passages.highlight, /行号.*4,000.*full=true/);
   const components = updater.postUpgradeNotice('0.1.49', '0.1.48', 'verified');

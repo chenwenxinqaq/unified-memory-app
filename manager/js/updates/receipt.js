@@ -2,6 +2,7 @@ import { t } from './i18n.js';
 
 // Only installed release identifiers select these labels. Never translate remote release notes.
 const highlights = {
+  '0.1.51':'Switch between Classic and Bento in Display & shortcuts. If you haven’t configured session search, it now searches connected sources across projects by default. Change or disable it in Clients.',
   '0.1.50':'Search links to sections and lines. Documents over 4,000 characters open as summaries. Read by line or use full=true.',
   '0.1.49':'Save defaults in Clients and adjust individual connections. AGY can review silently. Codex prompts no longer interrupt the first review.',
   '0.1.48':'Library descriptions guide automatic writes. Shared libraries need descriptions. Unclear entries stay personal.',
