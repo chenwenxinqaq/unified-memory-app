@@ -72,6 +72,8 @@ class EngineParityTests(unittest.TestCase):
         self.assertEqual(batch, self.cli("read", *paths))
         self.assertEqual([e["ref"] for e in batch["entries"]], [shared, personal])
         self.assertTrue(batch["entries"][1]["gated"])
+        self.assertEqual(batch["entries"][1]["summary"], "Overview")
+        self.assertNotIn("content", batch["entries"][1])
         self.assertEqual([e["path"] for e in batch["errors"]], [missing])
         explicit = self.mcp("memory_read", paths=[missing, personal], library="personal")
         self.assertEqual(explicit["entries"], batch["entries"][1:])

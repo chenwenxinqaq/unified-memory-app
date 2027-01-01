@@ -56,7 +56,8 @@ from memory_query import (
 from unimem.core.markdown import (
     DEFAULT_READ_MAX_CHARS, FENCE_RE, OUTLINE_MAX_SECTIONS, OUTLINE_MIN_CHARS, OUTLINE_PREVIEW_CHARS,
     OUTLINE_TITLE_CHARS, SECTION_HEADING_RE, _bounded_outline, _check_read_options, _line_window,
-    extract_title, heading_line, patch_markdown_section, section_outline, split_sections, strip_generated_header,
+    extract_title, heading_line, overview_metadata, patch_markdown_section, section_outline, split_sections,
+    strip_generated_header,
 )
 from unimem.core.results import (
     SNIPPET_CHARS, SNIPPET_SECTION_CHARS, _passage, _search_snippet, _snippet_window,
@@ -1278,14 +1279,10 @@ class MemoryStore:
         if outline or (not full and len(text) > DEFAULT_READ_MAX_CHARS):
             heading = (preamble or f"# {rel_posix}") + "\n"
             result = _bounded_outline(text, body, heading, sections)
-            result["total_lines"] = len(text.splitlines())
+            result.update(overview_metadata(text, None if outline else meta))
             if not outline:
-                # Prefer the author's summary. For a document without one, show
-                # a bounded excerpt even when its only preamble is the title.
-                summary = meta.get("description", "").strip()
-                if summary:
-                    result["summary"] = summary[:OUTLINE_PREVIEW_CHARS]
-                elif sections:
+                # Without an author summary, include a bounded excerpt even for a title-only preamble.
+                if "summary" not in result and sections:
                     result["content"] = body[:OUTLINE_PREVIEW_CHARS]
                 result["notice"] = "Long entry. " + result["notice"]
             return {**base, **result}

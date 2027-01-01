@@ -325,12 +325,12 @@ def _infer_focus_mode(mode: str, query: str) -> str:
 def _bounded_sections_from_content(content: str, *, existing_sections=None, max_sections=24, max_title_chars=1024, intro_chars=512):
     """Build a bounded section outline + intro preview without importing engine internals."""
     from entry_metadata import parse_frontmatter
-    from unimem.core.markdown import _bounded_outline, split_sections
+    from unimem.core.markdown import _bounded_outline, overview_metadata, split_sections
 
-    _, body = parse_frontmatter(content)
+    meta, body = parse_frontmatter(content)
     preamble, sections = split_sections(body)
     heading = (preamble or "") + ("\n" if preamble else "")
-    return _bounded_outline(content, body, heading, sections)
+    return {**_bounded_outline(content, body, heading, sections), **overview_metadata(content, meta)}
 
 
 def _split_into_chunks(content: str, max_chunk_chars: int, *, max_bytes=None) -> list[dict]:
@@ -922,6 +922,11 @@ def _build_gate_envelope(entry: dict, content: str, *, threshold_chars: int, que
             "or read a specific short section via section='<title>'."
         )
     else:
+        # A section can have its own line count. Only expose document metadata on a whole-file read.
+        if not entry.get("section"):
+            res["total_lines"] = outline["total_lines"]
+            if "summary" in outline:
+                res["summary"] = outline["summary"]
         res["needs_distill"] = True
         res["notice"] = (
             f"Entry content ({len(content)} chars / ~{raw_tokens} tokens) exceeds threshold ({threshold_chars} chars) "

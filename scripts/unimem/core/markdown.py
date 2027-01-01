@@ -202,6 +202,15 @@ def _line_window(text, start_line, end_line):
     }
 
 
+def overview_metadata(text, meta=None):
+    """Use the same visible document for the line count and bounded author summary."""
+    fields = {"total_lines": len(text.splitlines())}
+    summary = meta.get("description", "").strip() if meta else ""
+    if summary:
+        fields["summary"] = summary[:OUTLINE_PREVIEW_CHARS]
+    return fields
+
+
 def _bounded_outline(text, body, heading, sections):
     """Return a contiguous prefix of whole, directly addressable section titles."""
     if not sections:

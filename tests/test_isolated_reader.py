@@ -115,10 +115,28 @@ class IsolatedReaderTests(unittest.TestCase):
         self.assertNotIn("content", data)
         self.assertGreater(data["chars"], 8000)
         self.assertEqual(data["threshold_chars"], 8000)
+        overview = self.store.read_entry("projects/huge-project.md")
+        self.assertEqual(data["summary"], overview["summary"])
+        self.assertEqual(data["total_lines"], overview["total_lines"])
         self.assertIn("updated_at", data)
         self.assertEqual(data["verified_at"], "2026-12-30")
         self.assertTrue(len(data["sections"]) >= 6)
         self.assertIn("query=", data["notice"])
+
+    def test_gate_keeps_bounded_author_summary_only_for_document_overviews(self):
+        path = "projects/huge-project.md"
+        body = "## Details\n" + "x" * 9000 + "tail-marker"
+        for summary in ("", "文" * 600):
+            with self.subTest(length=len(summary)):
+                text = f"---\ndescription: {summary}\n---\n# Guide\n\n{body}\n"
+                (self.store.root / path).write_text(text, encoding="utf-8")
+                _, item = mcp_server._handle_tool_call(self.store, "memory_read", {"path": path})
+                self.assertTrue(item["gated"])
+                self.assertEqual(item["total_lines"], len(text.splitlines()))
+                self.assertEqual(item.get("summary"), summary[:512] or None)
+                self.assertNotIn("tail-marker", str(item))
+                self.assertNotIn("content", item)
+                self.assertLessEqual(len(item["preview"]), 512)
 
     def test_raw_mode_and_outline_bypass_distillation(self):
         _, raw = mcp_server._handle_tool_call(
@@ -156,6 +174,8 @@ class IsolatedReaderTests(unittest.TestCase):
         self.assertTrue(big_sec["needs_distill"])
         self.assertEqual(big_sec["section"], "巨大章节")
         self.assertNotIn("content", big_sec)
+        self.assertNotIn("summary", big_sec)
+        self.assertNotIn("total_lines", big_sec)
 
     def test_server_backend_distills_caches_and_invalidates_on_edit(self):
         cmd = _mock_runner_script(self.base, mode="echo")
