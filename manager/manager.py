@@ -63,7 +63,6 @@ from markdown_render import (  # noqa: E402
     UNORDERED_ITEM_RE,
     _resolve_internal_md_url,
     format_inline_md,
-    hidden,
     query,
     render_markdown_html,
     render_md_link,
@@ -95,8 +94,8 @@ from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
 from unimem.app.import_service import approve_import
 from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
-from ui.chrome import BRAND, glyph  # noqa: E402
-from ui.review_actions import review_proposal  # noqa: E402
+from ui.chrome import glyph  # noqa: E402
+from unimem.app.review_service import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
 from ui.listing import STARTERS  # noqa: E402
 import views as manager_views  # noqa: E402
@@ -122,7 +121,6 @@ from views import (  # noqa: E402
     render_delete_dialog_html,
     render_detail_timestamps_html,
     render_index_editor_html,
-    render_l0_review,
     render_layer_radios,
     render_memory_editor_html,
     render_scope_radios,
@@ -827,31 +825,15 @@ class Handler(BaseHTTPRequestHandler):
         key = fields["library"]
         library = self.libraries[key]
         in_queue = fields.get("return_review") == "1"
-        return_fields = ""
-        if in_queue:
-            return_fields = hidden("mount_revision", fields["mount_revision"]) + "".join(
-                hidden("return_" + k, v) for k, v in self._return_filters.params().items())
         try:
-            result = review_proposal(self.server.token, key, library, fields, return_fields=return_fields)
+            filters = self._return_filters.params() if in_queue else None
+            result = review_proposal(key, library, fields, filters=filters)
             if fields.get("op") == "preview":
-                html, digest = result
+                card, digest = result
                 if self.wants_editor_reply():
-                    self.respond_json(HTTPStatus.OK, {"preview_html": html, "preview_digest": digest})
+                    self.respond_json(HTTPStatus.OK, {"preview": card, "preview_digest": digest})
                 else:
-                    back_url = escape(query(library=key, view="l0_review"))
-                    self.respond(HTTPStatus.OK, f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>修订预览 · Unified Memory</title><script src="/appearance.js"></script>
-  <link rel="stylesheet" href="/style.css"></head>
-<body class="standalone-task">
-  <main class="l0-review-panel revision-page">
-    <header class="task-heading"><div>{BRAND}<h1>修订预览</h1></div>
-      <a class="btn btn-secondary" href="{back_url}">返回待审批</a></header>
-    <p class="task-caption">本次修订尚未生效。请先核对下方差异，再决定是否批准。</p>
-    {html}
-  </main>
-</body></html>""")
+                    self.page(key=key, view="l0_review", review_preview=card)
                 return
             if fields["op"] == "approve":
                 notice = "l0_approved"

@@ -100,9 +100,11 @@ class LibraryActionTests(unittest.TestCase):
                                     title="Action policy", description="Revised", body="Ask before sending")
         self.rejected("/l0_review", library="primary", op="approve", **fields)
         preview = self.json_post("/l0_review", op="preview", **fields)
-        self.assertIn("Ask before sending", preview["preview_html"])
-        self.assertIn("preview_digest", preview["preview_html"])
-        self.assertIn("return_review", preview["preview_html"])
+        self.assertNotIn("preview_html", preview)
+        self.assertEqual(preview["preview"]["edit"]["body"], "Ask before sending")
+        self.assertEqual(preview["preview"]["preview_digest"], preview["preview_digest"])
+        self.assertEqual(preview["preview"]["fields"]["return_review"], "1")
+        self.assertNotIn("csrf", preview["preview"]["fields"])
         self.assertEqual(len(preview["preview_digest"]), 64)
         self.assertFalse((self.personal.root / "constraints/policy.md").exists())
         fields["preview_digest"] = preview["preview_digest"]
@@ -114,6 +116,33 @@ class LibraryActionTests(unittest.TestCase):
         self.assertIn("notice=l0_approved", loc)
         self.assertIn("Ask before sending", self.personal.read_topic("constraints/policy.md").body)
 
+    def test_review_snapshots_exclude_unrelated_fields_and_render_only_proposal_text(self):
+        from tests.native_page import state, view
+        title = "返回记忆库"
+        self.personal.store.upsert_entry("L0", "policy", title, "说明", "检查 <img src=x> & </template>",
+                                         require_l0_approval=True)
+        shell = self.request("/?view=l0_review")
+        expected = state(shell)
+        self.assertEqual(expected, json.loads(self.request("/api/page?view=l0_review")))
+        first, = expected["data"]["cards"]
+        self.assertNotIn("csrf", first["fields"])
+        self.assertNotIn("base_digest", first)
+        self.assertNotIn("body", first["after"])
+        embedded = state(self.request("/?lens=attention&proposal=" + first["id"]))
+        self.assertEqual(embedded["data"]["card"]["fields"]["return_lens"], "attention")
+        html = view("review", {**expected["data"], "desktop": False}, lang="en")
+        self.assertIn("Back to library", html)
+        desktop = {**expected["data"], "desktop": True}
+        self.assertNotIn("Back to library", view("review", desktop, lang="en"))
+        self.assertIn("Back to pending proposals", view("review", {**desktop, "preview": True}, lang="en"))
+        self.assertIn("<h2>" + title + "</h2>", html)
+        self.assertIn("&lt;img src=x&gt;", html)
+        self.assertNotIn("<img src=x>", html)
+        blocked = view("review", {"card": {**first, "stale": True}})
+        self.assertIn('value="reject"', blocked)
+        self.assertNotIn('value="approve"', blocked)
+        self.assertNotIn("textarea", blocked)
+
     def test_review_binds_scope_dates_and_version_in_json_and_html(self):
         store = self.personal.store
         old = store.upsert_entry("L0", "policy", "Policy", "Brief", "Shared line", scope="local",
@@ -121,7 +150,7 @@ class LibraryActionTests(unittest.TestCase):
         store.upsert_entry("L0", "policy", "Policy", "New brief", "Shared line\nExtra line", scope="global",
                            valid_until="2099-12-31", require_l0_approval=True, expected_updated_at=old["updated_at"])
         proposal, = store.list_l0_proposals()
-        page = self.request("/?view=l0_review")
+        page = rendered(self.request("/?view=l0_review"))
         self.assertIn("仅本机", page)
         self.assertIn("跨环境通用", page)
         self.assertIn('class="changed"', page)
@@ -131,7 +160,7 @@ class LibraryActionTests(unittest.TestCase):
         fields = self.review_fields(proposal_id=proposal["id"], revision=proposal["revision"])
         preview = self.request("/l0_review", library="primary", op="preview", title="Policy", description="Brief",
                                body="Compared", **fields)
-        self.assertIn("批准修订并生效", preview)
+        self.assertIn("批准修订并生效", rendered(preview))
         for op in ("approve", "reject"):
             for name in ("mount_revision", "environment_id", "revision", "proposal_id"):
                 self.rejected("/l0_review", library="primary", op=op, **{**fields, name: "invalid"})

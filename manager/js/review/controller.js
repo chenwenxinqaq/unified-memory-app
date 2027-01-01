@@ -1,5 +1,18 @@
 // Keep review drafts and receipts scoped to the active document, including swapped panes.
-(() => {
+import { createView } from '../shared/dom.js';
+import { serverMessage } from '../shared/messages.js';
+import { proposal } from './proposal.js';
+import { t } from './i18n.js';
+
+const bindings = new WeakMap();
+document.addEventListener('umem:languagechange', () => {
+  for (const node of document.querySelectorAll('.review-card, .review-error')) {
+    bindings.get(node)?.localize(document.documentElement.lang);
+  }
+});
+const text = key => t(key)(document.documentElement.lang);
+
+function bindReview() {
   const ui = window.__umemUi;
   const otherDraft = ui.hasDraft;
   let pending = false;
@@ -9,7 +22,7 @@
   ui.canLeaveReview = () => {
     if (pending) return false;
     if (!draft()) return true;
-    if (!confirm(window.__umemUi.translate("还有未提交的修订。放弃修订并离开？"))) return false;
+    if (!confirm(text('discard'))) return false;
     document.querySelectorAll(".review-card[data-draft]").forEach(node => node.removeAttribute("data-draft"));
     return true;
   };
@@ -20,18 +33,12 @@
   });
 
   function message(card, text, href) {
-    const alert = card.querySelector(".review-error") || document.createElement("div");
-    alert.className = "message error review-error";
-    alert.setAttribute("role", "alert");
-    alert.textContent = text;
-    if (href) {
-      const check = document.createElement("a");
-      check.href = href;
-      check.textContent = " 打开最新状态";
-      check.target = "_blank";
-      check.rel = "noopener";
-      alert.append(check);
-    }
+    card.querySelector(".review-error")?.remove();
+    const ui = createView();
+    const alert = ui.h('div', {class:'message error review-error', role:'alert'}, text,
+      href && [' ', ui.link(href.startsWith(location.origin + '/') ? href.slice(location.origin.length) : '/',
+        t('latest'), null, {target:'_blank', rel:'noopener'})]);
+    bindings.set(alert, ui);
     card.prepend(alert);
     alert.tabIndex = -1;
     alert.focus();
@@ -40,9 +47,14 @@
   document.addEventListener("input", event => {
     const card = event.target.closest(".review-card .edit-form")?.closest(".review-card");
     if (!card) return;
-    card.dataset.draft = "edited";
+    const changed = [...event.target.form.elements].some(
+      input => input.matches('input:not([type=hidden]),textarea') && input.value !== input.defaultValue
+    );
+    if (changed) card.dataset.draft = "edited";
+    else if (card.querySelector('[name=preview_digest]')) card.dataset.draft = "preview";
+    else delete card.dataset.draft;
     const approve = card.querySelector('input[name="op"][value="approve"]')?.form;
-    if (approve) approve.querySelector("button").disabled = true;
+    if (approve) approve.querySelector("button").disabled = changed;
     window.dispatchEvent(new Event("umem-review-edit"));
   });
 
@@ -57,13 +69,13 @@
     const fields = new URLSearchParams(new FormData(form));
     const op = fields.get("op");
     if (op === "approve" && card.dataset.draft === "edited") {
-      return message(scope, "内容已修改，请先重新预览差异。");
+      return message(scope, t('changed'));
     }
     // Preview is local to this card. A successful write navigates the whole page.
     const losesDraft = [...document.querySelectorAll(".review-card[data-draft]")].some(
       node => node !== card || op === "reject"
     );
-    if (op !== "preview" && losesDraft && !confirm(window.__umemUi.translate("要放弃未提交的修订并继续吗？"))) return;
+    if (op !== "preview" && losesDraft && !confirm(text('continue'))) return;
     const current = document.querySelector(".wb-list [aria-current].wb-task, .wb-list .entry-link[aria-current]");
     const check = current?.href || location.href;
     window.dispatchEvent(new Event("umem-review-edit"));
@@ -83,16 +95,18 @@
       });
       const result = await response.json();
       if (!response.ok) {
-        failure = result.error || "版本或权限已变化，请核对最新状态。";
+        failure = result.error ? serverMessage(result.error) : t('conflict');
         return;
       }
       if (op === "preview") {
-        const next = new DOMParser().parseFromString(result.preview_html, "text/html").querySelector(".review-card");
-        if (!next || next.id !== card.id || !result.preview_digest ||
-            next.querySelector('[name="preview_digest"]')?.value !== result.preview_digest) {
-          throw Error("Invalid preview");
-        }
-        next.dataset.draft = "preview";
+        const item = result.preview;
+        if (!card.isConnected || !item || item.id !== card.id || !result.preview_digest ||
+            item.preview_digest !== result.preview_digest || !item.edit ||
+            !['proposal_id', 'revision', 'library', 'mount_revision', 'environment_id'].every(
+              name => item.fields[name] === fields.get(name))) throw Error("Invalid preview");
+        const view = createView();
+        const next = proposal(item, view, fields.get('csrf'));
+        bindings.set(next, view);
         card.replaceWith(next);
         next.tabIndex = -1;
         next.focus({preventScroll:true});
@@ -115,7 +129,7 @@
       pending = false;
       location.replace(dest.href);
     } catch {
-      failure = op === "preview" ? "预览失败，已保留修订。" : "未收到操作回执。请先核对最新状态，避免重复提交。";
+      failure = t(op === 'preview' ? 'failed' : 'missing');
     } finally {
       clearTimeout(timeout);
       if (pending) {
@@ -125,5 +139,7 @@
         if (failure) message(scope, failure, check);
       }
     }
-  });
-})();
+  }, {capture:true});
+}
+
+bindReview();

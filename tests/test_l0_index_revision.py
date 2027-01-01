@@ -13,7 +13,7 @@ sys.path[:0] = [str(CODE / folder) for folder in ("scripts", "manager", "tests")
 import l0_guard
 from memory_library import Library
 from test_search_resilience import _store
-from ui.review_actions import render_proposal_card, review_proposal
+from unimem.app.review_service import proposal_state, review_proposal
 
 
 class ProposalIndexTests(unittest.TestCase):
@@ -44,11 +44,13 @@ class ProposalIndexTests(unittest.TestCase):
     def assert_blocked(self, item, **edit):
         before = self.snapshot()
         fields = dict(proposal_id=item["id"], revision=item["revision"])
-        card = render_proposal_card("token", "primary", self.lib, item["id"])
-        self.assertNotIn('value="approve"', card)
-        self.assertIn('value="reject"', card)
+        card = proposal_state("primary", self.lib, item["id"])
+        self.assertTrue(card["stale"])
+        self.assertTrue(card["writable"])
+        self.assertNotIn("body", card)
+        self.assertNotIn("before", card)
         with self.assertRaisesRegex(ValueError, "索引"):
-            review_proposal("token", "primary", self.lib, dict(op="approve", **fields, **edit))
+            review_proposal("primary", self.lib, dict(op="approve", **fields, **edit))
         with self.assertRaisesRegex(ValueError, "索引"):
             self.store.approve_l0_proposal(item["id"])
         self.assertEqual(self.snapshot(), before)
@@ -59,11 +61,11 @@ class ProposalIndexTests(unittest.TestCase):
         item = self.stage()
         edit = dict(title="规则", description="新摘要", body="人工修订")
         fields = dict(proposal_id=item["id"], revision=item["revision"], op="preview", **edit)
-        _, digest = review_proposal("token", "primary", self.lib, fields)
+        _, digest = review_proposal("primary", self.lib, fields)
         self.index.write_text(self.index.read_text().replace("旧摘要", "单独修改的索引摘要"))
         self.assert_blocked(item, preview_digest=digest, **edit)
         with self.assertRaisesRegex(ValueError, "索引"):
-            review_proposal("token", "primary", self.lib, fields)
+            review_proposal("primary", self.lib, fields)
 
     def test_create_and_move_cover_destination_source_and_duplicate_rows(self):
         initial = self.index.read_text()

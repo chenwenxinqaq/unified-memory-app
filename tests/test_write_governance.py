@@ -16,7 +16,8 @@ sys.path.insert(0, str(CODE / "manager"))
 import l0_guard  # noqa: E402
 import memory_import  # noqa: E402
 import server as mcp_server  # noqa: E402
-from manager import Library, approve_import, render_l0_review  # noqa: E402
+from unimem.app.review_service import proposals_state  # noqa: E402
+from manager import Library, approve_import  # noqa: E402
 
 
 from unimem.app.import_service import inbox_state
@@ -89,10 +90,11 @@ class WriteGovernanceTests(unittest.TestCase):
         self.assertNotIn("prod-db-guard", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
 
         # Desktop review page shows the staged diff and approval controls.
-        html = render_l0_review("tok", "primary", self.library)
-        self.assertIn("禁止直接修改生产库", html)
-        self.assertIn("确认生效", html)
-        self.assertIn("拒绝丢弃", html)
+        card, = proposals_state("primary", self.library)["cards"]
+        self.assertIn("禁止直接修改生产库", card["title"])
+        self.assertTrue(card["writable"])
+        self.assertFalse(card["stale"])
+        self.assertEqual(card["fields"]["proposal_id"], res["proposal_id"])
 
         # CLI lists and approves the proposal.
         listed = json.loads(

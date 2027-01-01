@@ -997,7 +997,12 @@ class Scenario {
     await page.locator(".wb-task").click();
     await page.locator(".l0-edit-details summary").click();
     const edited = "需明确核对目标文件和接收人后，再决定是否覆盖。";
-    await page.locator(".l0-edit-details textarea").fill(edited);
+    const body = page.locator(".l0-edit-details textarea");
+    const original = await body.inputValue();
+    await body.fill(edited);
+    await body.fill(original);
+    tests.reverted_review = !await page.evaluate(() => window.__umemUi.hasDraft());
+    await body.fill(edited);
     tests.proposal_draft = await page.evaluate(() => window.__umemUi.hasDraft());
     await page.locator(".l0-edit-details button").click();
     const approval = page.getByRole("button", {name:"批准修订并生效"});
@@ -1005,6 +1010,20 @@ class Scenario {
     tests.preview = (await page.locator(".review-card .diff-view").innerText()).includes(edited) &&
       await page.evaluate(() => window.__umemUi.hasDraft());
     await this.capture("preview");
+    await page.locator('[data-language-choice="en"]').evaluate(e => e.click());
+    tests.translated_review = await page.getByRole("button", {name:"Approve revision"}).isVisible() &&
+      (await page.locator(".review-card .diff-view").innerText()).includes(edited) &&
+      await body.inputValue() === edited;
+    await page.locator('[data-language-choice="zh-CN"]').evaluate(e => e.click());
+    const toggle = page.locator(".l0-edit-details summary");
+    await toggle.click();
+    await body.fill(edited + " Changed.");
+    await toggle.click();
+    tests.outdated_review = await approval.isDisabled();
+    await toggle.click();
+    await body.fill(edited);
+    await toggle.click();
+    tests.restored_review = await approval.isEnabled() && await page.evaluate(() => window.__umemUi.hasDraft());
     await approval.click();
     await page.waitForURL(url => url.searchParams.get("notice") === "l0_approved");
     await page.locator("#detail-title").filter({hasText:"访谈整理进展"}).waitFor();

@@ -255,6 +255,16 @@ async function mergePair(page) {
   check("daily report reflects dismissal and merge", daily.includes("暂无整理建议") && daily.includes("恢复已忽略"));
 }
 
+async function emptyProposals(page, base) {
+  const platform = base === desktop ? "desktop" : "web";
+  await page.goto(base + "?view=l0_review");
+  await page.locator(".activity-usage.illustrated").waitFor();
+  check(platform + " empty proposals", await page.locator(".activity-usage.illustrated svg").count() > 0 &&
+    await page.locator(".detail-header .detail-actions a").count() === Number(base === web));
+  await page.goto(base + "?view=upkeep");
+  check(platform + " daily review guards", await page.evaluate(() => typeof window.__umemUi.canLeaveReview === "function"));
+}
+
 async function main() {
   const executable = executablePath || (process.env.PLAYWRIGHT_BROWSERS_PATH && chromium.executablePath());
   const browser = await chromium.launch({
@@ -266,10 +276,11 @@ async function main() {
       [narrowAndReadonly, web, 390], [draftChecks, desktop], [simultaneousDrafts, desktop],
       [approveOnce, desktop],
       [lostReply, web], [ignoreArchive, desktop], [mergePair, web],
+      [emptyProposals, desktop], [emptyProposals, web],
     ]) {
       const page = await pageFor(browser, base, width);
       try {
-        await test(page);
+        await test(page, base);
         console.log(test.name + " passed");
       } catch (error) {
         await shot(page, test.name + "-error").catch(() => {});

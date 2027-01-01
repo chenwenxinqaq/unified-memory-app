@@ -59,6 +59,5 @@
   decorateEmpty(one('.activity-empty'),'pulse');
   const screen=one('.app-bar')?.dataset.screen;
   if(screen==='upkeep' && !one('.review-card'))decorateEmpty(one('.l0-review-panel'),'check');
-  if(screen==='l0_review' && !one('.review-card'))decorateEmpty(one('main .activity-usage'),'shield');
   window.__umemUi.decorateEmpty = decorateEmpty;
 })();

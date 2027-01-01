@@ -51,7 +51,8 @@ from unimem.app.sync_service import hub_state
 from unimem.app.conflicts import conflict_state
 from unimem.app.rules import rules_state
 from unimem.app.sharing import share_state
-from ui.review_actions import render_l0_review, render_upkeep_panel
+from ui.review_actions import render_upkeep_panel
+from unimem.app.review_service import proposal_state, proposals_state
 from unimem.app.import_service import inbox_state
 from ui.activity import activity_state, _ref_link
 from ui.pages import Page, legacy_header
@@ -98,6 +99,8 @@ def configure_ui(*, desktop=False, template=None):
 
 
 def _panel(view, libraries, key, filters, agent_home):
+    if view == "l0_review":
+        return Page("review", {**proposals_state(key, libraries[key]), "desktop": DESKTOP}, native_header=True)
     if view == "conflicts":
         return Page("conflicts", {**conflict_state(key, libraries[key]), "desktop": DESKTOP}, native_header=True)
     if view == "sync_hub":
@@ -136,6 +139,7 @@ def render(
     view="",
     topic_path="",
     review=None,
+    review_preview=None,
     raw_mode=False,
     notice="",
     error="",
@@ -264,13 +268,14 @@ def render(
         else:
             error = "环境字段损坏，请在原始文件中核对适用范围。"
     elif review:
-        from ui.review_actions import render_proposal_card, render_suggestion_card
+        from ui.review_actions import render_suggestion_card
 
         kind, item_id = review
         heading = {"proposal": "审批操作约束", "upkeep": "核对整理建议", "sync_issue": "核对同步状态"}[kind]
         try:
             if kind == "proposal":
-                reader = render_proposal_card(token, key, library, item_id, return_fields=return_fields)
+                card = proposal_state(key, library, item_id, filters=filters.params())
+                reader = Page("review", {"card": card}).mount(token, embedded=True)
             elif kind == "upkeep":
                 reader = render_suggestion_card(token, key, library, item_id, return_fields=return_fields,
                                                 agent_home=agent_home)
@@ -501,13 +506,18 @@ def render(
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(query(view="clients"))}">返回客户端接入</a>'
         reader = Page("inbox", inbox_state(library, import_client, topic_path, q, import_draft))
     elif view == "l0_review":
-        heading = "L0 操作约束待确认区"
-        detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">返回记忆库</a>'
-        reader = render_l0_review(token, key, library)
+        heading = "修订预览" if review_preview else "L0 操作约束待确认区"
+        if review_preview:
+            reader = Page("review", {"library": key, "cards": [review_preview], "desktop": DESKTOP,
+                                     "preview": True}, native_header=True)
+        else:
+            reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "upkeep":
         heading = f"记忆整理日报 · {library.label}"
         detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(activity_link)}">返回读写动态</a>'
         reader = render_upkeep_panel(token, key, library, agent_home=agent_home)
+        # Keep pending writes guarded until the daily report has its own native entry point.
+        reader += '<script type="module" src="/js/review/controller.js"></script>'
     elif view == "sync_hub":
         heading = "共享记忆库与 Git 同步中心"
         reader = _panel(view, libraries, key, filters, agent_home)
@@ -709,7 +719,7 @@ def render(
         elif settings:
             detail_badges = detail_submeta = ""
             topbar_cta = ""
-            if view in {"upkeep", "l0_review", "memory_import"}:
+            if view in {"upkeep", "memory_import"}:
                 detail_toolbar = ""
             if view == "upkeep":
                 desk_back_href = activity_link

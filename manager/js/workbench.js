@@ -122,7 +122,7 @@
   }
   async function preview(row, mode, saved) {
     const compact = !wide.matches;
-    if (!row || !window.__umemUi.canLeaveReview()) return;
+    if (!row || window.__umemUi.canLeaveReview?.() === false) return;
     if (compact && mode !== "click" && mode !== "history") return;
     if (mode === "arrow" && !active) position.save();
     position.reset();
@@ -239,7 +239,7 @@
   });
   window.addEventListener("popstate", (event) => {
     if (route === location.search) return;
-    if (!window.__umemUi.canLeaveReview()) {
+    if (window.__umemUi.canLeaveReview?.() === false) {
       history.pushState(null, "", location.pathname + route);
       return;
     }
@@ -311,7 +311,7 @@
 
   // Keep the live input and IME composition intact across server-ranked searches.
   async function search(input) {
-    if (!window.__umemUi.canLeaveReview()) {
+    if (window.__umemUi.canLeaveReview?.() === false) {
       input.value = new URL(list.dataset.listUrl, location.href).searchParams.get("q") || "";
       return;
     }
