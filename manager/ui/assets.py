@@ -22,6 +22,7 @@ STYLE_PARTS = (
     "editor-focus.css",
 )
 DESKTOP_STYLE = "desktop.css"
+THEME_STYLES = ("bento.css",)
 
 # Ordered JS feature modules: shared platform helpers must load first.
 SCRIPT_PARTS = (
@@ -46,7 +47,6 @@ SCRIPT_PARTS = (
     "motion.js",
     "plans.js",
     "quota.js",
-    "sessions.js",
     "reading-position.js",
     "workbench.js",
     "en.js",
@@ -77,8 +77,14 @@ def load_style(desktop=None):
     parts.extend(("workbench.css", "memory-list.css", "inspector.css", "review.css", "quotas.css", "motion.css", "plans.css"))
     parts.extend(("chrome.css", "documents.css", "panels.css", "catalog.css", "clients.css",
                   "activity.css", "sharing.css", "approvals.css", "illustrations.css", "forms.css",
-                  "sessions.css", "transitions.css"))
-    return b"\n".join((STYLES_DIR / name).read_bytes() for name in parts)
+                  "transitions.css"))
+    # Keep the existing base/component layers and unlayered view rules in their
+    # original order *inside* app. Otherwise unlayered rules would outrank theme.
+    app = b"\n".join((STYLES_DIR / name).read_bytes() for name in parts)
+    themes = b"\n".join((STYLES_DIR / name).read_bytes() for name in THEME_STYLES)
+    # Navigation opts in at the document level. Only the animation styles cascade.
+    return (b"@layer app, theme;\n@view-transition {navigation:auto}\n"
+            b"@layer app {\n" + app + b"\n}\n" + themes)
 
 
 def load_script():

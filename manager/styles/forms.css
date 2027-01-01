@@ -79,7 +79,8 @@ dialog.cmdk-dialog {width:min(650px,calc(100vw - 36px));max-height:min(620px,75d
   .display-dialog .shortcut-list :is(dt,dd) {font-size:12px}
 }
 @media(forced-colors:active){
-  .motion-choice input[type=checkbox] {appearance:auto}
+  .motion-choice input[type=checkbox] {appearance:auto;accent-color:auto;width:20px;padding:0}
+  .motion-choice input[type=checkbox]::before {content:none}
   .btn,.icon-btn,.editor-tab,.setting-pills button {border:1px solid ButtonText}
   [aria-current],[aria-selected=true],[aria-pressed=true] {outline:2px solid Highlight}
 }

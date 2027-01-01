@@ -50,7 +50,7 @@ import environment_scope  # noqa: E402
 import library_actions  # noqa: E402
 import memory_import  # noqa: E402
 import secret_guard  # noqa: E402
-import session_api  # noqa: E402
+import session_access  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
 import vault_view  # noqa: E402
@@ -627,14 +627,17 @@ class Handler(BaseHTTPRequestHandler):
                 raise InvalidEntry("请从待我关注重新选择一项。")
             import_client = params.get("client", ["codex"])[0]
             raw_mode = params.get("raw", [""])[0] == "1"
+            if view == "sessions":
+                if key != "primary" or self.libraries[key].role != "personal":
+                    raise InvalidEntry("筛选条件无效。")
+                self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="clients") + "#session-search-settings")
+                return
             if (
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
                 or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
-                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "sessions", "vault"}
+                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "vault"}
                 or (view == 'vault' and (key != 'primary' or self.libraries[key].role != 'personal' or tab != 'memory' or topic_path or 'entry' in params))
-                or (view == "sessions" and (key != "primary" or self.libraries[key].role != "personal"
-                                            or tab != "memory" or topic_path or "entry" in params or raw_mode))
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or import_client not in memory_import.CLIENTS))
                 or (view == "l0_review" and (key != "primary" or tab != "memory"))
             ):
@@ -674,6 +677,8 @@ class Handler(BaseHTTPRequestHandler):
             "deepseek_connected": "DeepSeek Harness 配置已保存。重启 Harness 后，在新会话中试用 Unified Memory。",
             "defaults_saved": "全局配置已保存。已接入的客户端保持原有配置。",
             "activation_saved": "记忆启用方式已保存并同步到已接入客户端。请重启客户端或打开新会话，使规则与 MCP 提示生效。",
+            "session_saved": "历史会话回查设置已保存。新会话或重连 MCP 后立即生效。",
+            "session_indexed": "历史会话索引已更新。",
             "disconnected": "客户端接入已干净移除，原备份已还原。",
             "doctored": "自检完成，所有可自动修复项已同步对齐。",
             "skill_enabled": "技能已启用并同步到已连通客户端。",
@@ -725,12 +730,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.known_host() or (origin and origin != expected_origin):
             self.respond(HTTPStatus.FORBIDDEN, "请求来源无效。", "text/plain; charset=utf-8")
             return
-        if self.path in session_api.ROUTES and (origin != expected_origin or not self._wants_json()):
-            self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请从本机工作台发起会话查证。"})
-            return
         allowed_routes = {
             "/vault",
-            *session_api.ROUTES,
             "/save",
             "/save_index",
             "/archive_topic",
@@ -823,13 +824,6 @@ class Handler(BaseHTTPRequestHandler):
             })
         except InvalidEntry as exc:
             self.page(HTTPStatus.BAD_REQUEST, error=str(exc))
-            return
-        if self.path in session_api.ROUTES:
-            if fields.get("library") != "primary" or self.libraries["primary"].role != "personal":
-                self.respond_json(HTTPStatus.FORBIDDEN, {"error": "会话查证仅在个人工作台可用。"})
-                return
-            status, result = session_api.dispatch(self.path, fields, getattr(self.server, "agent_home", None))
-            self.respond_json(status, result)
             return
         self._draft_memory_scope = fields.get("memory_scope", "")
         if self.path == '/vault':
@@ -1604,6 +1598,25 @@ class Handler(BaseHTTPRequestHandler):
                     if result["errors"]:
                         raise RuntimeError("启用方式已保存，部分客户端配置待检查。" + "、".join(item["id"] + " " + item["error"] for item in result["errors"]))
                     notice = "activation_saved"
+                elif op == "session-search":
+                    if key != "primary" or self.libraries["primary"].role != "personal":
+                        raise InvalidEntry("历史会话回查仅在个人工作台可用。")
+                    mode = fields.get("session_mode", "").strip()
+                    rev = fields.get("session_revision") or None
+                    if fields.get("session_advanced") == "1":
+                        sources = [s for s in session_access.SOURCES if fields.get(f"source_{s}") == "1"]
+                        excluded = fields.get("session_excluded", "").splitlines()
+                        session_access.configure(mode, sources=sources, excluded=excluded,
+                                                 allow_mcp=(mode != "off"), revision=rev, home=agent_home)
+                    else:
+                        session_access.configure(mode, allow_mcp=(mode != "off"), revision=rev, home=agent_home)
+                    notice = "session_saved"
+                elif op == "session-index":
+                    if key != "primary" or self.libraries["primary"].role != "personal":
+                        raise InvalidEntry("历史会话回查仅在个人工作台可用。")
+                    import session_index
+                    session_index.refresh(agent_home)
+                    notice = "session_indexed"
                 elif op == "connect":
                     for aid, spec in targets:
                         try:

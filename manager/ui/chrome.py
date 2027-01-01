@@ -58,7 +58,7 @@ BRAND = """<svg class="symbol" width="34" height="34" viewBox="0 0 36 36" aria-h
 
 _NAMES = {
     "vault": "密钥箱",
-    "library": "记忆库", "activity": "读写动态", "sessions": "会话查证", "quotas": "Agent 用量", "skills": "技能",
+    "library": "记忆库", "activity": "读写动态", "quotas": "Agent 用量", "skills": "技能",
     "skill": "技能文档", "clients": "客户端接入", "memory_import": "导入确认",
     "sync_hub": "共享与同步", "conflicts": "冲突处理", "index": "记忆规则与索引",
     "l0_review": "约束审批", "upkeep": "整理日报", "edit_index": "编辑索引",
@@ -110,7 +110,7 @@ def extras(key, screen="library"):
                               ("quotas", "用量", {"view": "quotas"}), ("skills", "技能", {"tab": "skills"})):
         state = ' aria-current="page"' if slug == section else ""
         dock.append(f'<a href="{escape(query(library=key, **opts))}"{state}>{glyph(slug, 20)}<span>{label}</span></a>')
-    state = ' aria-current="page"' if section in {"clients", "sync_hub", "index", "sessions", "vault"} else ""
+    state = ' aria-current="page"' if section in {"clients", "sync_hub", "index", "vault"} else ""
     dock.append(f'<button type="button" aria-controls="wb-rail" aria-expanded="false"{state}>{glyph("more", 20)}<span>更多</span></button>')
     return f"""<button class="wb-scrim" type="button" aria-label="收起导航" tabindex="-1"></button>
     <nav class="portable-nav" aria-label="常用页面">{''.join(dock)}</nav>
@@ -122,7 +122,11 @@ def extras(key, screen="library"):
         <button type="button" data-language-choice="en" lang="en">English</button>
         <button type="button" data-language-choice="auto">跟随系统</button>
       </div></fieldset>
-      <fieldset><legend>外观</legend><div class="setting-pills">
+      <fieldset><legend>界面主题</legend><div class="setting-pills">
+        <button type="button" data-theme-choice="classic">{glyph("sidebar")}经典</button>
+        <button type="button" data-theme-choice="bento">{glyph("grid")}Bento</button>
+      </div></fieldset>
+      <fieldset><legend>明暗模式</legend><div class="setting-pills">
         <button type="button" data-tone-choice="auto">{glyph("auto")}自动</button>
         <button type="button" data-tone-choice="light">{glyph("sun")}浅色</button>
         <button type="button" data-tone-choice="dark">{glyph("theme")}深色</button>

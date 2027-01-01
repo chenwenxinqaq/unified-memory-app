@@ -34,8 +34,6 @@ def desktop_navigation(key, selected, *, back_href="", back_label="", current_la
         ("", "quotas", "Agent 用量", {"view": "quotas"}),
         ("", "skills", "技能", {"tab": "skills"}),
     ]
-    if key == "primary":
-        routes.insert(2, ("", "sessions", "会话查证", {"view": "sessions"}))
     if key == "primary" and (badges.get("l0_review") or selected == "l0_review"):
         routes.append(("", "l0_review", "L0 待确认", {"view": "l0_review"}))
     routes.extend([
@@ -99,7 +97,6 @@ def web_navigation(key, active=""):
         ("记忆规则与索引", "index"),
     ]
     if key == "primary":
-        links.insert(1, ("会话查证", "sessions"))
         links.append(("待确认的约束", "l0_review"))
     if key == 'primary' and vault_view.enabled():
         links.append(('密钥箱', 'vault'))

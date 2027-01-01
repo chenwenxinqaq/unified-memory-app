@@ -401,6 +401,7 @@ function registerUpdateIpc() {
 // may cross sessions. Keep the ephemeral browser partition for all other data.
 const appearanceChoices = new Map([
   ['umem-ui-language', ['zh-CN', 'en', 'auto']],
+  ['umem-ui-theme', ['classic', 'bento']],
   ['umem-ui-tone', ['light', 'dark', 'auto']],
   ['umem-ui-density', ['regular', 'dense']],
   ['umem-ui-rail', ['full', 'small']],

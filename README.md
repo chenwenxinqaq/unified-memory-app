@@ -19,6 +19,8 @@ On Linux or without the desktop app, download `unified-memory-cli.tar.gz` from t
 
 The web and desktop apps use the same language menu. Choose **System** to use Simplified Chinese for Chinese locales and English otherwise. Changing the language leaves your memories and drafts untouched.
 
+In **Display & shortcuts**, choose **Classic** (default) or **Bento** under **Theme**. Both themes support automatic, light and dark color modes. The browser or desktop app remembers your choice locally.
+
 ### Choosing a library for new memories
 
 Under **Sharing & sync**, edit a writable library’s description to explain what belongs there and what to exclude. It follows the library through Git. Use **Local scope** to narrow the description on this device or supply one when the library has none. Agents use both when choosing a single destination. Read-only and undescribed shared libraries are skipped. Private notes and ambiguous matches stay in your personal library. Existing entries stay where they are.
@@ -75,7 +77,7 @@ Web 和桌面版共用记忆工作台。宽屏左侧选库与视图，中间搜�
 
 - **快速抽查**　宽屏按 ↑ 或 ↓ 连续切换条目。点顶部「搜索与跳转」或按 ⌘K / Ctrl+K 可跨库查找。列表上方的搜索框只查当前列表。
 - **阅读与编辑**　点正文上方的目录可跳到对应小节。打开「专注阅读」后按 Esc 退出。编辑时可切换到 Markdown 预览，空间足够时还能点「分栏」边写边看。按 ⌘S 或点保存按钮提交修改。
-- **显示与快捷键**　在右上角切换简体中文（默认）、English 或跟随系统，也可调整外观、列表间距和动态效果。跟随系统时，中文环境显示简体中文，其他环境显示英文。切换界面语言不会翻译记忆内容或改写草稿。显示偏好保存在当前浏览器或桌面端。
+- **显示与快捷键**　在右上角的「界面主题」中选择经典（默认）或 Bento。两套主题都可单独设置自动、浅色或深色模式，调整列表间距和动态效果。界面支持简体中文（默认）、English 或跟随系统。跟随系统时，中文环境显示简体中文，其他环境显示英文。切换界面语言不会翻译记忆内容或改写草稿。显示偏好保存在当前浏览器或桌面端。
 - **待我关注**　汇总本库待确认的 L0 提议、近 7 天 AI 新写入且尚未核实的当前版本、临近到期或已过期的记忆，以及同步问题。点开提议先核对差异，再决定是否生效。
 - **AI 近期命中**　只统计近 7 天可识别的 AI 客户端成功搜索或读取本库可见条目的次数。同次调用中重复引用一条记忆只计一次。命中无法证明模型采纳了内容。左下角显示近期活跃端数，点环境编号可查看口径，Web 还会列出本地路径。
 - **读写动态**　趋势图按本地日期统计最近七天的成功调用，待审批的提案尚未生效，不计入成功写入。旧日志没有环境编号时，单独展示每天成功读写的次数和有记录的用量估算。旧记录不会归给当前环境中的任何条目。已打开的 AI 客户端需要重启或重连 MCP，使用新版服务后产生的读写才带环境编号。

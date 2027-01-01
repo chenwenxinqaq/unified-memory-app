@@ -3868,8 +3868,15 @@ def _session_parser(sub):
     from session_access import SOURCES
     parser = sub.add_parser("session", help="Manage project and opt-in cross-project access to local conversation history.")
     actions = parser.add_subparsers(dest="session_cmd", required=True)
-    actions.add_parser("status", help="Show grants, without scanning logs.")
-    enable = actions.add_parser("enable", help="Replace this directory's grant. Prior result references are invalidated.")
+    actions.add_parser("status", help="Show current session search configuration, without scanning logs.")
+    mode_cmd = actions.add_parser("mode", help="Set global session search scope (all, project, or off).")
+    mode_cmd.add_argument("scope", choices=["all", "project", "off"],
+                          help="all: cross-project (default); project: current workspace only; off: disabled.")
+    mode_cmd.add_argument("--source", choices=list(SOURCES), action="append",
+                          help="Repeat to limit sources. Defaults to keeping current sources (or all).")
+    mode_cmd.add_argument("--exclude", action="append", metavar="PATH",
+                          help="Exclude an absolute project directory and descendants. Repeatable.")
+    enable = actions.add_parser("enable", help="Replace a directory or cross-project grant. Prior result references are invalidated.")
     def scope(command, required=False):
         group = command.add_mutually_exclusive_group(required=required)
         group.add_argument("--project", help="Exact absolute project directory.")
@@ -3906,6 +3913,13 @@ def _session_action(args):
     action = args.session_cmd
     if action == "status":
         return session_access.status()
+    if action == "mode":
+        return session_access.configure(
+            args.scope,
+            sources=args.source,
+            excluded=args.exclude,
+            allow_mcp=(args.scope != "off"),
+        )
     if action == "index":
         import session_index
         return session_index.refresh()
@@ -3924,7 +3938,15 @@ def _session_action(args):
     import session_recall
     options = {k: v for k, v in vars(args).items()
                if k not in ("command", "session_cmd", "project", "all_projects") and v is not None}
-    target = session_access.ALL if args.all_projects else args.project or os.getcwd()
+    if args.all_projects:
+        target = session_access.ALL
+    elif args.project:
+        target = args.project
+    else:
+        st = session_access.status()
+        target = session_access.ALL if st.get("mode") == "all" and not any(
+            p.get("project") == os.path.realpath(os.getcwd()) and p.get("active") for p in st.get("projects", [])
+        ) else os.getcwd()
     return session_recall.call(action, target, options)
 
 

@@ -1,0 +1,201 @@
+/* The same controls, data and accessibility states as Classic. */
+@layer theme {
+  :root[data-theme="bento"] {
+    --bg: light-dark(#f2f4f7, #111315);
+    --rail: light-dark(#f8f9fb, #15171b);
+    --surface: light-dark(#fff, #1c1f24);
+    --surface-subtle: light-dark(#f2f4f7, #272b31);
+    --surface-hover: light-dark(#e6e9ef, #32373f);
+    --line: light-dark(#e4e7ec, #2d3239);
+    --line-strong: light-dark(#cfd5de, #4a515b);
+    --text: light-dark(#202328, #eceef1);
+    --text-strong: light-dark(#101215, #fafbfc);
+    --text-secondary: light-dark(#5d646d, #b5bbc4);
+    --faint: light-dark(#656d77, #a9b1bc);
+    --primary: light-dark(#0b51dc, #8fb6ff);
+    --primary-hover: light-dark(#093fb0, #b3ceff);
+    --primary-soft: light-dark(#eaf1ff, #223554);
+    --primary-border: light-dark(#b6ceff, #3e5d8c);
+    --focus: var(--primary);
+    --solid: var(--text-strong);
+    --solid-hover: light-dark(#31353a, #d9dfe6);
+    --on-primary: light-dark(white, #111315);
+    --series-1: var(--primary);
+    --series-2: light-dark(#252930, #edeff4);
+    --series-3: light-dark(#828b97, #858e9e);
+    --series-4: light-dark(#c3cbd3, #555e6b);
+    --section-radius: 20px;
+    --card-edge: color-mix(in srgb, var(--line) 65%, transparent);
+    --lift: 0 1px 2px light-dark(#0f172a08, #0004), 0 10px 28px -10px light-dark(#0f172a14, #0007);
+    --spring: cubic-bezier(.22,1.25,.36,1);
+
+    .app-bar {background:color-mix(in srgb,var(--bg) 92%,transparent); border-color:transparent}
+    .detail-header h1 {font-size:clamp(21px,1.8vw,26px); font-weight:650}
+    .btn:not(.action-menu-item), .small-search, .omnibox, .memory-search {border-radius:999px}
+    .btn-primary:not(:disabled,.lint-urgent *), .wb-list-head .wb-compose {box-shadow:0 4px 12px #0002}
+    .btn-secondary:not(:disabled,.wb-reader-head *) {box-shadow:var(--shadow-xs)}
+    /* Keep solid black reserved for segmented pills and the single page hero CTA. */
+    #quota-refresh-all:not(:disabled) {
+      background:var(--surface); color:var(--text-strong); border:1px solid var(--line); box-shadow:var(--shadow-xs);
+      &:hover {background:var(--surface-subtle); border-color:var(--line-strong)}
+    }
+    .agent-btns .btn-primary:not(:disabled) {
+      background:var(--surface-subtle); color:var(--text-strong); border:1px solid var(--line); box-shadow:none;
+      &:hover {background:var(--solid); color:var(--on-primary); border-color:transparent; box-shadow:0 4px 12px #0002}
+    }
+    .motion-choice input:checked {background:var(--solid)}
+    .motion-choice input:checked::before {background:var(--on-primary)}
+
+    /* The navigation follows the chosen color mode, including its compact form. */
+    .wb-rail {
+      --rail-text:var(--text-secondary);
+      --rail-faint:var(--faint);
+      --rail-border:var(--line);
+      --rail-hover:var(--surface-hover);
+      --rail-current:var(--surface);
+      --rail-marker:var(--primary);
+    }
+    .wb-rail :focus-visible {outline-color:var(--focus)}
+    .wb-brand a, .setup-head, .wb-rail-scroll a:is(:hover,[aria-current]), .wb-bottom :is(a,button):hover {color:var(--text-strong)}
+    .wb-brand .symbol {padding:5px; background:var(--primary); border-radius:30%; box-shadow:0 3px 10px color-mix(in srgb,var(--primary) 24%,transparent)}
+    .symbol path {fill:var(--on-primary)}
+    .symbol path:nth-child(-n+2) {opacity:.75}
+    .wb-switch :is(summary,.wb-only-library) {color:var(--text); background:var(--surface); border-radius:12px}
+    .wb-switch>.glyph, .wb-rail-scroll a[aria-current] svg, .wb-bottom .rail-ver-btn:is(.is-available,.is-ready) {color:var(--primary)}
+    .wb-rail-scroll {scrollbar-color:var(--line-strong) transparent}
+    .wb-rail-scroll nav a {border-radius:11px}
+    .wb-rail-scroll a[aria-current] {box-shadow:0 0 0 1px var(--line),var(--shadow-xs)}
+    .wb-rail-scroll a[aria-current] small, .wb-tag {color:var(--text-secondary)}
+    .wb-tag {border-color:var(--line-strong)}
+    .wb-attention small:not(:empty), .wb-badge:not(:empty) {color:var(--warn-fg);background:var(--warn-bg)}
+    .wb-badge-danger:not(:empty), .wb-bottom .rail-ver-btn.is-error {color:var(--danger-fg);background:var(--danger-bg)}
+    .wb-status::before {background:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+
+    /* The sliding background fits two or three columns. Longer groups wrap
+       and highlight the button directly, without a limit on option count. */
+    :is(.setting-pills,.quota-seg,.usage-modes,.layout-switch) {
+      display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:0; padding:4px;
+      position:relative; isolation:isolate; background:var(--surface-hover);
+      box-shadow:inset 0 1px 2px #0000000a; border:0; border-radius:999px;
+      &::before {
+        content:""; position:absolute; grid-column:1 / 2; inset:4px 0; z-index:-1;
+        background:var(--solid); border-radius:inherit; box-shadow:0 2px 6px #0002;
+      }
+      &:has(> :nth-child(2)[aria-pressed=true], > :nth-child(2) .is-active)::before {translate:100%}
+      &:has(> :nth-child(3)[aria-pressed=true], > :nth-child(3) .is-active)::before {translate:200%}
+      button {width:100%; background:transparent; border-radius:999px; box-shadow:none; transition:none}
+      button:is([aria-pressed=true],.is-active) {color:var(--on-primary);font-weight:600}
+      @media (prefers-reduced-motion:no-preference) {
+        &::before {transition:translate 350ms var(--spring)}
+        button {transition:color .2s}
+      }
+      &:where(:has(> :nth-child(4))) {
+        display:flex; flex-wrap:wrap; border-radius:22px;
+        &::before {content:none}
+        > :is(button,form) {flex:1 0 auto; width:auto}
+        button {transition:none}
+        button:is([aria-pressed=true],.is-active) {background:var(--solid)}
+      }
+      @media (forced-colors:active) {
+        &::before {content:none}
+        button:is([aria-pressed=true],.is-active) {
+          forced-color-adjust:none; background:Highlight; color:HighlightText; transition:none
+        }
+      }
+    }
+    :is(.memory-scopes,.memory-view-switch,.activity-tabs,.skill-states) {border:0; border-radius:999px}
+    :is(.memory-scopes a,.memory-view-switch a,.state-choice,.activity-tab,.seg-link) {border-radius:999px}
+    :is(.memory-scopes a,.memory-view-switch a,.activity-tab,.seg-link)[aria-current], .state-choice[aria-pressed=true] {
+      background:var(--solid); color:var(--on-primary); border-color:transparent; box-shadow:var(--shadow-xs)
+    }
+    .activity-tab {padding-block:7px; padding-inline:clamp(8px,2cqi,14px)}
+    .activity-tab[aria-current]::after {content:none}
+    .activity-tab>span:not(.attention) {color:var(--text)}
+    .activity-tab[aria-current]>span {background:var(--surface-hover)}
+
+    /* Sculpted floating cards with hairline edge and ambient shadow. */
+    :is(.quota-kpi,.plot-panel,.share-panel,.quota-list-box,.day-total,.activity-usage:not(.lint-urgent),.activity-cols>section,.agent-item,.client-defaults) {
+      border-color:var(--card-edge); box-shadow:var(--lift)
+    }
+
+    /* Live statistics retain the app's warning and critical colors. */
+    .quota-kpi:first-child {background:var(--surface);border-color:var(--card-edge)}
+    .quota-kpi:first-child :is(span,svg) {color:var(--text-secondary)}
+    .quota-kpi:first-child strong {color:var(--text)}
+    .quota-kpi strong, .day-total dd {font-weight:620}
+    .quota-seg-btn {min-width:58px; padding-inline:10px; font-size:12.5px}
+    @media (min-width:1180px) {
+      .usage-modes button, .quota-toolbar .btn {padding-inline:10px}
+    }
+    @media (max-width:540px) {
+      .quota-seg {width:100%}
+    }
+    .quota-kpi {container:stat/inline-size}
+    .kpi-meter {
+      display:block; width:clamp(36px,21cqi,52px); aspect-ratio:1; rotate:-90deg;
+      position:absolute; top:50%; right:7cqi; translate:0 -50%;
+      stroke:light-dark(#e6eaf0, #2c313a); stroke-width:4.5; color:var(--text-strong)
+    }
+    .kpi-meter circle + circle {stroke:currentColor; stroke-linecap:round}
+    .quota-stat-ok .kpi-meter {color:var(--primary)}
+    .quota-stat-warn .kpi-meter {color:var(--warn-fg)}
+    .quota-stat-critical .kpi-meter {color:var(--danger-fg)}
+    .quota-kpi strong {font-size:clamp(20px,11.4cqi,29px)}
+    .quota-kpi[data-percent] small {padding-right:24cqi}
+    @container stat (max-width:175px) {
+      .quota-kpi[data-percent] span, .kpi-meter {grid-area:1/1}
+      .quota-kpi[data-percent] span svg {display:none}
+      .quota-kpi[data-percent] small {padding:0}
+      .kpi-meter {position:static; justify-self:end; translate:none; width:20px}
+    }
+
+    /* Noiseless sparkline: fade Y ticks, hide idle middle dots, glow latest live point. */
+    .axis-grid {stroke:none}
+    .axis-label:not([text-anchor]) {fill:var(--faint); opacity:.68}
+    .plot-wash {opacity:.65}
+    .plot-line {stroke-width:2.5px}
+    .plot-graph {color:var(--primary)}
+    .plot-dot {opacity:0; fill:currentColor; stroke:var(--surface); stroke-width:2.4px}
+    .plot-dot:last-of-type, .plot-dot[r="5.8"] {opacity:1}
+    .plot-dot:last-of-type {r:4.4px; filter:drop-shadow(0 0 6px color-mix(in srgb,currentColor 50%,transparent))}
+    .share-base, .share-arc {stroke-width:12.5}
+    .share-arc.hovering {stroke-width:15.5}
+
+    /* Weekly Focus rhythm on activity bars: calm neutral gray except active/hovered day. */
+    .activity-panel .daily-trend {background:none}
+    .activity-panel .trend-col {border-radius:14px}
+    .activity-panel .trend-col[aria-pressed=true] {background:var(--surface-subtle)}
+    .activity-panel .trend-col:hover:not([aria-pressed=true]) {background:color-mix(in srgb,var(--surface-subtle) 65%,transparent)}
+    .activity-panel .trend-col:not([aria-pressed=true],:hover) .trend-stick {color:light-dark(#d8dde6,#303640)}
+    .activity-panel .trend-col:not([aria-pressed=true],:hover) .trend-stick.writes {color:light-dark(#e7eaf0,#242931)}
+    .activity-panel .trend-col:not([aria-pressed=true],:hover) .trend-counts span {color:var(--text-secondary)}
+    .trend-counts span + span {color:var(--series-2)}
+
+    .provider-icon {color:var(--text-secondary); background:var(--surface-subtle)}
+    .agent-item {--agent:var(--text)}
+    .client-mark {border-radius:14px}
+    .setup-presets, .setup-preset {border-radius:999px}
+    .setup-preset[aria-pressed=true] {background:var(--solid);color:var(--on-primary)}
+    .defaults-tags span, .client-custom, .quota-plan-tag {background:var(--surface-subtle);color:var(--text-secondary);border-radius:999px}
+    .status-pill-detected {color:var(--text-secondary)}
+    .status-pill-managed {color:var(--primary)}
+
+    /* Keep the reading surface uninterrupted. Compact windows need all their width. */
+    @media (min-width:980px) {
+      .wb-reader, .wb-list {
+        margin:0 16px 16px; border:0; border-radius:var(--section-radius);
+        box-shadow:0 0 0 1px var(--card-edge),var(--lift); --list-bg:var(--surface)
+      }
+      .wb-list {margin-right:0}
+      .wb-list-head {border-radius:var(--section-radius) var(--section-radius) 0 0}
+    }
+    .memory-column .entry-link[aria-current] {border-color:var(--primary-border);border-radius:13px}
+    .entry-link[aria-current]::before {content:none}
+    @media (hover:hover) and (prefers-reduced-motion:no-preference) {
+      &[data-calm=no] :is(.agent-item,.quota-kpi,.day-total) {
+        transition:translate .28s var(--spring),box-shadow .28s var(--ease);
+        &:hover {translate:0 -2px;box-shadow:var(--shadow-md)}
+      }
+    }
+  }
+}

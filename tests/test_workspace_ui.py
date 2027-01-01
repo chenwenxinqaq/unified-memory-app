@@ -17,7 +17,7 @@ sys.path[:0] = [str(ROOT / "manager"), str(ROOT / "scripts")]
 import agent_quota  # noqa: E402
 import manager  # noqa: E402
 import memoryctl  # noqa: E402
-from ui import assets  # noqa: E402
+from ui import assets, quotas  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 from package_release import CLI_FILES, PUBLIC_FILES  # noqa: E402
 
@@ -100,6 +100,48 @@ class QuotaWindowTests(IsolatedWorkspace):
         self.cache.return_value = {"files": {}}
         self.assertEqual(self.status(0)["period_trend"], [])
 
+    def test_summary_meters_distinguish_zero_from_missing_and_follow_display_metric(self):
+        state = self.status(7)
+        summary = state["summary"]
+        with patch.object(self.service, "status_payload", return_value=state):
+            def panel():
+                return quotas.render_quotas_panel("", "", service=self.service)
+
+            summary.update(period_cache_hit_rate=None, tightest_quota=None)
+            self.assertNotIn("data-percent=", panel())
+            summary.update(period_cache_hit_rate=0, tightest_quota=dict(
+                display_name="Codex", group="Pro", window="5h", severity="ok",
+                used_percent=62.5, remaining_percent=37.5))
+            for metric, value in (("used", 62.5), ("remaining", 37.5)):
+                state["config"]["display_metric"] = metric
+                html = panel()
+                self.assertIn('data-percent="0.0"', html)
+                self.assertIn(f'data-percent="{value}"', html)
+                self.assertEqual(html.count("data-percent="), 2)
+
+    def test_missing_quota_percentage_does_not_become_a_zero_meter(self):
+        state = self.status(7)
+        state["summary"]["period_cache_hit_rate"] = None
+        window = dict(display_name="Codex", group="Pro", window="5h", label="5h",
+                      severity="ok", passed_reset=False)
+        state["summary"]["tightest_quota"] = window
+        item = next(p for p in state["providers"] if p["provider"] == "codex")
+        item.update(status="ok", quota_status="", quota_hint="", quota=dict(
+            source="local_log", tightest=window, groups=[dict(name="Pro", windows=[window])]))
+        with patch.object(self.service, "status_payload", return_value=state):
+            for metric in ("used", "remaining"):
+                state["config"]["display_metric"] = metric
+                for value in (None, float("nan"), float("inf")):
+                    with self.subTest(metric=metric, value=value):
+                        window[metric + "_percent"] = value
+                        html = quotas.render_quotas_panel("", "", service=self.service)
+                        self.assertNotIn("data-percent=", html)
+                        self.assertNotIn('class="quota-inline-bar', html)
+                        self.assertEqual(html.count('<strong>—</strong>'), 2)
+                        self.assertIn('Pro · 5h</span><b>—</b>', html)
+            state["summary"]["tightest_quota"] = {"display_name": "Balance only"}
+            self.assertIn("<small>Balance only</small>", quotas.render_quotas_panel("", "", service=self.service))
+
     def test_projection_does_not_trigger_second_scan(self):
         agent_quota.update_config(home=self.home, lookback_days=30)
         with patch.object(self.service, "_scan_incremental", return_value=({}, 0, 0)) as scan:
@@ -129,12 +171,13 @@ class WorkspaceTemplates(IsolatedWorkspace):
         for desktop, template in [(False, "page.html"), (True, "desktop.html")]:
             manager.configure_ui(desktop=desktop, template=Template((ROOT / "manager" / template).read_text()))
             cases = [{}, {"tab": "skills"}, {"topic_path": "methods/demo.md"}]
-            cases += [dict(view=v) for v in ("activity", "sessions", "quotas", "clients", "sync_hub", "conflicts",
+            cases += [dict(view=v) for v in ("activity", "quotas", "clients", "sync_hub", "conflicts",
                                              "index", "edit_index", "l0_review", "upkeep", "new")]
             for args in cases:
                 with self.subTest(desktop=desktop, args=args):
                     page = self.show(**args)
                     for marker in ('id="wb-rail"', 'class="app-bar"', 'class="portable-nav"',
+                                   'data-theme-choice="classic"', 'data-theme-choice="bento"',
                                    'id="display-dialog"', 'src="/app.js"', 'src="/appearance.js"'):
                         self.assertEqual(page.count(marker), 1, marker)
                     self.assertLess(page.index('src="/appearance.js"'), page.index('href="/style.css"'))
@@ -187,6 +230,11 @@ class WorkspaceTemplates(IsolatedWorkspace):
         self.assertLess(script.index(b"window.drawQuotaCharts = "), script.index(b"window.drawQuotaCharts(trendWrap"))
         for desktop in (False, True):
             css = assets.load_style(desktop=desktop)
+            self.assertTrue(css.startswith(b"@layer app, theme;"))
+            self.assertEqual(css.count(b"@view-transition"), 1)
+            self.assertIn(b"@view-transition {navigation:auto}", css.split(b"@layer app {", 1)[0])
+            self.assertLess(css.index(b"@layer app {"), css.index(b"@layer theme {"))
+            self.assertIn(b'[data-theme="bento"]', css)
             self.assertIn(b"prefers-reduced-motion", css)
             self.assertIn(b"[data-calm=yes]", css)
             self.assertIn(b".quota-settings-panel", css)

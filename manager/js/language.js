@@ -41,7 +41,7 @@
     '.usage-hint a, .usage-stat > span, .activity-origin > span, .pipeline-strip span, .recent-stats, .metric-note, .usage-rank, .usage-count, .usage-hint, .act-meta, .lint-more summary',
     '.chip-warn, .chip-ok, .state-choice span, .chip-off, .chip-on, .filter-empty, .status-pill, .mode-card-badge, .ops-callout :is(p,strong,h2), summary span',
     '.layer-check-chip span, .checkbox-row span, .check-chips span, .hub-section-title, .hub-card-path, .hub-form option, .hub-inline-form option, .sync-hub :is(p,h2,small), .conflict-subhead',
-    '.quotas-page :is(h2,h3,p,dt,th,small,option,strong,span,a), .quota-kpi > *, .quota-dim, .quota-detail-meta, .qr-status',
+    '.quotas-page :is(h2,h3,p,dt,th,small,option,strong,span,a), .quota-kpi > *, .quota-inline-bar b, .quota-dim, .quota-detail-meta, .qr-status',
     '#session-evidence :is(h2,legend,li,small), .ev-consent strong, .ev-notes p, .ev-caveat, .ev-field > span, .ev-badge, .ev-help, .ev-foot, .ev-hit-meta span, .ev-hit-time span',
     '#ev-intro, #ev-agent-help, #ev-storage, #ev-access, #ev-scope-summary, #ev-empty-text, #ev-order, #ev-coverage',
     '#ev-role option, #ev-source option, #ev-project option[value="*"], .ev-turn-meta strong, #ev-feedback, #ev-warnings',

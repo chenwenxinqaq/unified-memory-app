@@ -300,10 +300,8 @@ SESSION_TOOLS = [
 
 
 def session_tools(project, home):
-    target = session_access.mcp_target(project, home)
-    try:
-        session_access.authorize(target, mcp=True, home=home)
-    except (OSError, ValueError):
+    target = session_access.mcp_mode(project, home)
+    if target is None:
         return []
     if target != session_access.ALL:
         return SESSION_TOOLS
