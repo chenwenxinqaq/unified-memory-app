@@ -198,6 +198,80 @@ class Scenario {
     tests.notice_error = await fits() && await notice.getByText("查看日志").isVisible();
     await notice.getByText("知道了").click();
     tests.notice_dismiss = !await notice.isVisible();
+    const rail = page.locator('.rail-ver-btn');
+    await page.evaluate(() => {
+      window.umemDesktop.checkForUpdates = () => new Promise(resolve => window.delayedCheck = resolve);
+    });
+    await rail.click();
+    await page.evaluate(() => {
+      window.showUpdate({status:'downloading', currentVersion:'1.2.3', latestVersion:'1.2.4',
+        progress:{transferred:0, total:0, bytesPerSecond:0, percent:0}});
+      window.delayedCheck({status:'up-to-date', currentVersion:'1.2.3'});
+    });
+    tests.update_delayed = await notice.locator('progress').getAttribute('value') === '0' && await rail.isDisabled();
+    const detail = notice.locator('.update-banner-detail');
+    tests.update_start_hint = (await detail.innerText()).includes('SHA-256') && !(await detail.innerText()).includes('0 B');
+    await page.evaluate(() => window.showUpdate({status:'downloading', latestVersion:'1.2.4',
+      progress:{transferred:2048, total:4096, bytesPerSecond:0, percent:50}}));
+    tests.update_waiting = await detail.textContent() === '2 KB / 4 KB';
+    await progress('verifying');
+    tests.update_unknown = !await notice.locator('progress[value]').count();
+    await page.evaluate(() => window.showUpdate({status:'available', latestVersion:'1.2.4',
+      canAutoInstall:true, releaseNotes:'# <b>保存</b>'}));
+    tests.update_literal = !await notice.locator('b').count() && (await notice.innerText()).includes('<b>保存</b>');
+    await notice.getByText('稍后').click();
+    tests.update_later = !await notice.isVisible();
+    await progress('ready');
+    tests.update_ready = await notice.getByText('立即重启并安装').isVisible();
+    await page.evaluate(() => window.showUpdate({currentVersion:'1.2.3',status:'idle'}));
+  }
+
+  async cliUpdate() {
+    const {page, report: {tests}} = this;
+    await this.go({view:'new'});
+    const field = this.editor.locator('#body');
+    const calls = [];
+    let release;
+    const gate = new Promise(resolve => release = resolve);
+    const match = url => url.pathname.startsWith('/cli_update');
+    const intercept = async route => {
+      const request = route.request();
+      if (request.method() === 'GET') {
+        await gate;
+        return route.fulfill({json:{version:'1.2.4'}});
+      }
+      const body = new URLSearchParams(request.postData());
+      const apply = body.get('action') === 'install';
+      calls.push([body.get('action'), !!body.get('csrf'), body.get('version')]);
+      return route.fulfill({json:{latest_version:'1.2.4', current_version:'1.2.3', can_replace:true,
+        update_available:!apply, restart_version:apply ? '1.2.4' : ''}});
+    };
+    await page.route(match, intercept);
+    try {
+      const install = async () => {
+        await page.locator('#cli-update-check').click();
+        await page.locator('#cli-update-install').click();
+      };
+      const result = page.locator('#cli-update-result');
+      await field.fill('edited');
+      await install();
+      await result.filter({hasText:'请先保存'}).waitFor();
+      tests.update_rejected_dirty = calls.length === 1 && await field.inputValue() === 'edited';
+      await page.keyboard.press('Escape');
+      await field.fill('');
+      await install();
+      await result.filter({hasText:'正在重新连接'}).waitFor();
+      await page.keyboard.press('Escape');
+      await field.fill('edited during restart');
+      release();
+      await page.waitForFunction(() => document.querySelector('#cli-update-result').textContent.includes('请先保存编辑'));
+      tests.update_preserved_draft = await field.inputValue() === 'edited during restart' &&
+        JSON.stringify(calls) === JSON.stringify([['check',true,null],['check',true,null],['install',true,'1.2.4']]);
+      await field.fill('');
+    } finally {
+      release();
+      await page.unroute(match, intercept);
+    }
   }
 
   async checkPreviewResize() {
@@ -682,6 +756,7 @@ class Scenario {
     });
     if (this.size.type === "desktop") await this.step("update_notice", () => this.checkUpdateNotice());
     await this.step("layout", () => this.checkLayout());
+    if (this.size.type === "web" && this.size.width === 1100) await this.step("cli_update", () => this.cliUpdate());
     if (this.size.type === "desktop") await this.step("commands", () => this.commands());
     if (this.size.width === 730) await this.step("preview_resize", () => this.checkPreviewResize());
     await this.step("read", async () => {
@@ -1353,6 +1428,8 @@ class Scenario {
     }
     tests.locale_switch = await select("en") && await page.locator("html").getAttribute("lang") === "en" &&
       await page.locator(".view-options").getAttribute("aria-label") === "Display & shortcuts";
+    const updateControl = this.size.type === 'desktop' ? '.rail-ver-btn' : '#cli-update-check';
+    tests.locale_update = await page.locator(updateControl).textContent() === 'Check for updates';
     tests.locale_library = await page.locator('.trail-library').textContent() === 'Local library' &&
       await page.locator('.library-switch summary span').textContent() === 'Local library' &&
       await page.locator('.wb-views .wb-library').getAttribute('data-label') === 'Available';
@@ -1391,6 +1468,12 @@ class Scenario {
     await this.go({tab:"skills", notice:"skill_disabled"});
     tests.skill_disabled = await receipt.innerText() === "Skill disabled and removed from connected clients.";
     if (this.size.type === "desktop") {
+      const {postUpgradeNotice} = require("../desktop/updater.cjs");
+      await page.evaluate(notice => window.showUpdate({status:"idle", notice}), postUpgradeNotice('0.1.50','0.1.49','verified'));
+      const update = page.locator('#app-update-banner');
+      tests.locale_receipt = (await update.innerText()).includes('Update complete') &&
+        (await update.innerText()).includes('reconnect MCP') && !(await update.innerText()).includes('更新完成');
+      await update.getByText('Got it').click();
       await page.keyboard.press("Control+k");
       await page.locator(".cmdk-input").fill("Local library");
       const local = page.locator('.cmdk-item[data-kind="action"] .cmdk-item-sub');

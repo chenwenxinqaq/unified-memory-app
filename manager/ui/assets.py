@@ -40,9 +40,10 @@ MODULE_NAMES = {
     "rules": ('main', 'view'),
     "share": ('i18n', 'setup', 'view'),
     "shared": ('clipboard', 'detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'icons', 'import', 'layers', 'markdown', 'messages', 'page', 'read-errors', 'reference', 'search', 'signals', 'sync', 'time'),
-    "shell": ('chrome', 'dialogs', 'display', 'en', 'i18n', 'illustrations', 'language', 'library', 'main', 'mount', 'platform', 'rail', 'reading-position', 'submission', 'updater', 'view'),
+    "shell": ('chrome', 'dialogs', 'display', 'en', 'i18n', 'illustrations', 'language', 'library', 'main', 'mount', 'platform', 'rail', 'reading-position', 'submission', 'view'),
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
+    "updates": ('cli', 'desktop', 'i18n', 'main', 'receipt', 'view'),
     "upkeep": ('i18n', 'main', 'view'),
     "vault": ('i18n', 'main', 'settings', 'view'),
 }

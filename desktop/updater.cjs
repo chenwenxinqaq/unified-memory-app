@@ -124,6 +124,8 @@ function postUpgradeNotice(current, previous, phase, cli = 'absent') {
     : '已核对启动器和接入配置。请重启 AI 客户端或重连 MCP。';
   return {
     kind: failed ? 'error' : 'success',
+    // The UI translates only our receipt keys. Keep message/detail for older renderers.
+    receipt: { version, release: to, phase, cli, title: issue ? 'cli' : upgrading || !from ? 'updated' : 'current' },
     message: issue ? `桌面已更新 · ${version} · CLI 待核对` : `${label} · ${version}`,
     highlight: highlights[to] || '',
     detail: cliText + detail,
@@ -142,6 +144,7 @@ function postUpgradeState(current, previous, result) {
       (!result.from || result.from === current)) {
     return { check: false, notice: {
       kind: 'error',
+      receipt: { title: result.status, fallback: !result.message },
       message: result.status === 'rolled_back' ? '上次更新失败，已自动回滚到旧版本' : '上次更新未完成',
       detail: result.message || '请查看更新日志或前往 GitHub 发布页手动更新。',
     }};

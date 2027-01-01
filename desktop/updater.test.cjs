@@ -632,6 +632,8 @@ test('post-update notice keeps installed version and local highlights across con
   const notices = ['checking', 'verified', 'error'].map(stage =>
     updater.postUpgradeNotice('0.1.39', '0.1.38', stage));
   for (const item of notices) {
+    assert.equal(item.receipt.title, 'updated');
+    assert.equal(item.receipt.release, '0.1.39');
     assert.match(item.message, /v0\.1\.38 → v0\.1\.39/);
     assert.match(item.highlight, /恢复旧版读写趋势/);
   }
@@ -677,6 +679,7 @@ test('the running app version takes precedence over stale installer receipts', (
   const rollback = startup('0.1.37', '0.1.37', {...result, status:'rolled_back'});
   assert.equal(rollback.check, false);
   assert.match(rollback.notice.message, /回滚/);
+  assert.equal(rollback.notice.receipt.title, 'rolled_back');
   assert.equal(startup('0.1.38', '', undefined).notice, undefined);
 });
 

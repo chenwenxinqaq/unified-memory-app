@@ -19,7 +19,7 @@ export function displayDialog({h, button, glyph}, modifier) {
 }
 
 export function updateDialog({h, button}) {
-  return h('dialog', {class:'confirm-dialog', id:'cli-update-dialog', 'aria-labelledby':'cli-update-title'},
+  return h('dialog', {class:'confirm-dialog', id:'cli-update-dialog', translate:'no', 'aria-labelledby':'cli-update-title'},
     h('h2', {id:'cli-update-title'}, t('check')),
     h('p', {class:'confirm-dialog-desc', id:'cli-update-result', role:'status','aria-live':'polite'}),
     h('form', {method:'dialog', class:'confirm-dialog-actions'},

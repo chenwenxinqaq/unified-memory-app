@@ -6,7 +6,7 @@ import './library.js';
 import './dialogs.js';
 import '../commands/main.js';
 import '../progress/notices.js';
-import './updater.js';
+import '../updates/main.js';
 import './illustrations.js';
 import './reading-position.js';
 import './en.js';
