@@ -1,3 +1,4 @@
+import { receipt } from '../shared/receipts.js';
 import { readMessage } from '../shared/read-errors.js';
 import { query } from '../shared/dom.js';
 import { labels } from '../shared/i18n.js';
@@ -90,7 +91,7 @@ export function render(data, ui, csrf) {
       button(glyph('zoom',18), 'icon-btn reader-zoom', {type:'button', 'aria-label':t('focus'), title:t('focus'), 'aria-pressed':'false'}),
       h('div', {class:'reading-progress','aria-hidden':'true'}, h('progress', {max:100, value:0}))),
     h('div', 'wb-body', feedback(ui, {error:data.error ? serverMessage(data.error) : error,
-      notice:notice && serverMessage(notice)}),
+      notice:receipt(notice)}),
       badges, h('h1', {id:'detail-title', tabindex:-1}, title(data)), body),
   ];
 }

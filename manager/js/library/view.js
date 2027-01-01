@@ -1,3 +1,4 @@
+import { receipt } from '../shared/receipts.js';
 import { controls, address } from './filters.js';
 import { groups, taskLink } from './rows.js';
 import { layerName } from '../shared/format.js';
@@ -35,7 +36,7 @@ export function render(data, ui) {
   const {error, notice, total, filters} = data;
   const compose = data.can_create && (total > 0 || !['first','incomplete'].includes(emptyKind(data)));
   return [
-    feedback(ui, {error:error && serverMessage(error), notice:notice && serverMessage(notice)}),
+    feedback(ui, {error:error && serverMessage(error), notice:receipt(notice)}),
     !!data.unreadable?.length && h('p', 'message error', t('failed', lang => data.unreadable.join(lang === 'en' ? ', ' : '、'))),
     h('header', 'wb-list-head', h('h1', null, heading(filters)),
       h('span', {'aria-live':'polite'}, t(total === 1 ? 'one' : 'total', total)),

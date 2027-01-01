@@ -44,12 +44,15 @@ function build({page, data}) {
     };
     localize();
   }
-  return {list, install, title:ui.text(t(data.filters.q ? 'results' : 'library')) + ' · Unified Memory'};
+  return {list, install, title:t(data.filters.q ? 'results' : 'library')};
 }
 
 export function initialList(list) {
   const payload = list.querySelector('#page-state');
-  if (payload) build(JSON.parse(payload.content.textContent)).install(list);
+  if (!payload) return;
+  const page = build(JSON.parse(payload.content.textContent));
+  page.install(list);
+  return page.title;
 }
 export async function loadList(url, signal) {
   const snapshot = await readPage(url, signal);

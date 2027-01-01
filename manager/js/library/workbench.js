@@ -1,4 +1,5 @@
 import { docked as wide } from '../shell/platform.js';
+import { setTitle } from '../shared/title.js';
 import { readingPosition } from './reading-position.js';
 import { canLeaveReview } from '../review/controller.js';
 // The server owns visibility, ranking and write controls. Only swap panes from the same library.
@@ -14,8 +15,8 @@ function start() {
   const reader = document.querySelector(".wb-reader");
   const list = document.querySelector(".wb-list");
   if (!list) return;
-  initialList(list);
-  initialDocument();
+  let listTitle = initialList(list) || t('library');
+  setTitle(initialDocument() || listTitle);
   // Small screens expose the list and the reader as separate views.
   function syncLandmark() {
     if (!list) return;
@@ -47,7 +48,6 @@ function start() {
 
   let detailRequest, searchRequest, typing, active = null;
   const position = readingPosition(list, reader);
-  let listTitle = document.title;
   // Keep the list in the document on narrow displays, but never reuse another
   // library's results, a read-only remote view, or an approval with a draft.
   function listMatches(href) {
@@ -100,7 +100,7 @@ function start() {
       if (mode === "history") {
         const explicit = Boolean(identity(location.href));
         reading(explicit);
-        window.__umemUi.setTitle(explicit ? page.title : listTitle);
+        setTitle(explicit ? page.title : listTitle);
         if (hadFocus || compact) article.querySelector("#detail-title")?.focus({preventScroll:true});
       } else if (mode !== "initial") {
         const replace = mode === "arrow" && history.state?.arrow;
@@ -108,7 +108,7 @@ function start() {
         history[replace ? "replaceState" : "pushState"]({ arrow: mode === "arrow", fromList }, "", href);
         route = location.search;
         reading(true);
-        window.__umemUi.setTitle(page.title);
+        setTitle(page.title);
         if (mode === "click" || hadFocus) article.querySelector("#detail-title")?.focus({ preventScroll: true });
       }
       if (mode === "initial") positionBanner();
@@ -213,7 +213,7 @@ function start() {
         const from = selected();
         markCurrent(null);
         reading(false);
-        window.__umemUi.setTitle(listTitle);
+        setTitle(listTitle);
         from?.focus({preventScroll: true});
         position.restore(saved, {onlyList: true});
         return;
@@ -307,7 +307,7 @@ function start() {
       reader.scrollTop = 0;
       reading(false);
       listTitle = page.title;
-      window.__umemUi.setTitle(page.title);
+      setTitle(page.title);
       position.reset();
       history.replaceState(null, "", url);
       route = location.search;

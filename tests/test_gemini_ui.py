@@ -139,7 +139,7 @@ class GeminiUIImportTests(unittest.TestCase):
                 import memoryctl
                 original["mcpServers"]["unified-memory"]["command"] = str(memoryctl.shim_path("umem-mcp"))
                 config.write_text(json.dumps(original), encoding="utf-8")
-                connected = click("connect")
+                connected = rendered(click("connect"))
                 self.assertIn("请重新打开 Gemini CLI", connected)
                 self.assertIn("gemini mcp list", connected)
                 self.assertIn("禁用设置均保留", connected)

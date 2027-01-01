@@ -1,3 +1,4 @@
+import { receipt } from '../shared/receipts.js';
 import { modifier } from '../shared/search.js';
 import { query } from '../shared/dom.js';
 import { blockedEditorTitle } from '../shared/read-errors.js';
@@ -8,9 +9,13 @@ import { displayDialog, updateDialog } from './display.js';
 import { rail, destination, parent } from './rail.js';
 import { libraryLabel, t } from './i18n.js';
 
-function trailTitle({screen, filters, blocked}) {
-  if (blocked) return blockedEditorTitle(blocked);
-  if (screen !== 'library') return t(screen);
+export function screenTitle({screen, blocked, preview}) {
+  return blocked ? blockedEditorTitle(blocked) : t(preview ? 'reviewPreview' : screen);
+}
+
+function trailTitle(data) {
+  if (data.screen !== 'library') return screenTitle(data);
+  const {filters} = data;
   if (filters.q) return t('results');
   if (filters.layer) return layerName(filters.layer);
   return t(filters.lens || 'library');
@@ -55,10 +60,10 @@ export function render(data, ui, csrf) {
 export function sheet(data, ui) {
   const {screen, desktop, client, error, notice} = data;
   const inbox = screen === 'memory_import';
-  const title = inbox ? t('inbox',client) : t(screen);
+  const title = inbox ? t('inbox',client) : screenTitle(data);
   const actions = inbox && ui.link(destination(data.library, 'clients'), t('back'), 'btn btn-ghost btn-compact');
   return [
-    feedback(ui, {error:error && serverMessage(error), notice:notice && serverMessage(notice)}),
+    feedback(ui, {error:error && serverMessage(error), notice:receipt(notice)}),
     (inbox || ['activity','quotas','clients'].includes(screen)) && detailHeader(ui, {desktop, title, actions}),
   ];
 }

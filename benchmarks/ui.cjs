@@ -1457,12 +1457,34 @@ class Scenario {
           window.copiedBody === document.getElementById("copy-markdown-source").value);
     }
     tests.locale_content = JSON.stringify(before) === JSON.stringify(await sample());
+    await this.go({view:'clients', notice:'session_saved'});
+    tests.locale_feedback = (await page.title()) === 'Clients · Unified Memory' &&
+      (await page.locator('#feedback').textContent()).includes('Session search settings saved.');
+    await this.go({view:'clients', notice:'__proto__'});
+    tests.locale_unknown = !await page.locator('#feedback').count();
+    await this.go({library:'design', view:'new'});
+    const blocked = async label => (await page.title()).startsWith(label+' · ') &&
+      await page.locator('.trail-current').textContent() === label &&
+      await page.locator('#detail-title').textContent() === label &&
+      !await page.locator('body.editing-memory,#memory-editor').count();
+    tests.locale_blocked = await blocked('Unable to edit entry') &&
+      await select('zh-CN') && await blocked('无法编辑条目') && await select('en') && await blocked('Unable to edit entry');
     await this.go();
     tests.locale_persisted = await page.locator("#filter-q").getAttribute("placeholder") === "Search memories…";
     await this.entries.first().click();
     await page.locator("#brief-title").waitFor();
     tests.locale_reader = (await page.locator("#brief-title").textContent()).includes("Summary");
     await this.screenshot("english");
+    if (this.size.type === "desktop") {
+      await page.waitForURL(url => ['entry','topic'].some(key => url.searchParams.has(key)));
+      const readerTitle = await page.title();
+      await page.goBack();
+      await page.waitForFunction(() => document.title === 'Library · Unified Memory');
+      await page.goForward();
+      await page.waitForFunction(title => document.title === title, readerTitle);
+      tests.locale_history = readerTitle !== 'Library · Unified Memory' &&
+        readerTitle.startsWith((await page.locator('#detail-title').innerText()).trim());
+    }
     await this.go({tab:"skills", notice:"skill_enabled"});
     const receipt = page.locator("#feedback");
     tests.skill_receipt = await receipt.innerText() === "Skill enabled and synced to connected clients." &&

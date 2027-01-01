@@ -207,6 +207,19 @@ class WorkspaceTemplates(IsolatedWorkspace):
                     self.assertNotIn(" style=", page)
                     self.assertEqual(page.count('/js/quotas/main.js'), int(args.get("view") == "quotas"))
 
+    def test_every_redirect_receipt_has_two_explicit_translations(self):
+        from tests.native_page import node_command
+        script = '''
+import { receipt } from './manager/js/shared/receipts.js';
+const keys = JSON.parse(process.argv[1]);
+for (const key of keys) {
+  const text = receipt(key);
+  if (!text || !text('zh-CN') || !text('en') || text('zh-CN') === text('en')) throw Error(key);
+}
+'''
+        subprocess.run([*node_command(), '--input-type=module', '-e', script, json.dumps(sorted(manager.NOTICE_IDS))],
+                       cwd=ROOT, text=True, capture_output=True, check=True)
+
     def test_native_snapshot_is_inert_and_mirrors_the_json_projection(self):
         from tests.native_page import state
         marker = "</template><script>alert(1)</script> &amp; 😀"

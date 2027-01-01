@@ -239,4 +239,5 @@ def render(
     css = "editing-memory" if editing else "reading-memory" if view == "index" else "settings-view"
     return shell.auxiliary(libraries, key, view, heading, reader or "", error=error, blocked=blocked,
                            css="memory-page" if blocked else "memory-page " + css,
-                           notice=notice, client=client, agent_home=agent_home, filters=filters.params())
+                           notice=notice, client=client, agent_home=agent_home, filters=filters.params(),
+                           preview=bool(review_preview))

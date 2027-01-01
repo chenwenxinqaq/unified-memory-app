@@ -116,6 +116,16 @@ MASKED_REMOTE_URL_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?\*\*\*@", re.IGNOR
 
 MAX_POST = MAX_MARKDOWN_SIZE
 
+NOTICE_IDS = frozenset("""
+saved topic_saved topic_verified scope_local scope_global topic_archived index_saved deleted archived
+restored version_restored connected claude-desktop_connected workbuddy_connected gemini_connected
+deepseek_connected defaults_saved activation_saved session_saved session_indexed disconnected doctored
+skill_enabled skill_disabled synced synced_conflicts index_rebuilt remote_readable sync_setup_saved
+mount_added description_saved mount_updated mount_removed conflict_resolved topic_shared
+memory_import_approved import_pending import_unchanged l0_approved l0_rejected upkeep_applied
+upkeep_dismissed upkeep_reset quotas_saved quotas_cleared quotas_refreshed
+""".split())
+
 DESKTOP = False
 PAGE_TEMPLATE = manager_views.PAGE_TEMPLATE
 
@@ -494,55 +504,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self.page(HTTPStatus.BAD_REQUEST, key=key, error="无法打开条目，请重新选择。")
             return
-        notices = {
-            "saved": "个人手记已保存。",
-            "topic_saved": "记忆已保存并同步更新 MEMORY.md 索引。",
-            "topic_verified": "已将该记忆标记为今日核实。",
-            "scope_local": "已设为仅本环境适用。",
-            "scope_global": "已设为跨环境通用。",
-            "topic_archived": "记忆已移入 L4 事故归档并同步更新索引。",
-            "index_saved": "MEMORY.md 规范与索引已保存。",
-            "deleted": "记忆条目已移除（已在本机回收站保留安全备份）。",
-            "archived": "手记已归档。",
-            "restored": "手记已恢复生效。",
-            "version_restored": "历史版本已恢复为当前内容（原内容已另存为新备份）。",
-            "connected": "客户端配置已保存。请重启对应客户端，在读写动态中查看实际调用。",
-            "claude-desktop_connected": "Claude Desktop 配置已保存。请重启 Claude Desktop 并在新会话中试用 Unified Memory。",
-            "workbuddy_connected": "WorkBuddy 配置已保存。如果当前会话还看不到记忆工具，请重新打开 WorkBuddy 会话。",
-            "gemini_connected": "Gemini CLI 配置已保存。请重新打开 Gemini CLI，用 gemini mcp list 核对 unified-memory。已有信任、MCP 启用状态、Skills 与 Hooks 禁用设置均保留；需要使用时请按自己的选择启用。",
-            "deepseek_connected": "DeepSeek Harness 配置已保存。重启 Harness 后，在新会话中试用 Unified Memory。",
-            "defaults_saved": "全局配置已保存。已接入的客户端保持原有配置。",
-            "activation_saved": "记忆启用方式已保存并同步到已接入客户端。请重启客户端或打开新会话，使规则与 MCP 提示生效。",
-            "session_saved": "历史会话回查设置已保存。新会话或重连 MCP 后立即生效。",
-            "session_indexed": "历史会话索引已更新。",
-            "disconnected": "客户端接入已干净移除，原备份已还原。",
-            "doctored": "自检完成，所有可自动修复项已同步对齐。",
-            "skill_enabled": "技能已启用并同步到已连通客户端。",
-            "skill_disabled": "技能已停用并从已连通客户端卸载。",
-            "synced": "Git 同步完成。",
-            "synced_conflicts": "已合并远端更新，发现正文冲突副本，请前往冲突对比页合并后再推送。",
-            "index_rebuilt": "MEMORY.md 索引已按磁盘条目重新生成。",
-            "remote_readable": "读取连接成功。远端仓库可访问，本次测试未上传记忆。",
-            "sync_setup_saved": "地址、分支和自动同步设置已保存。本次没有发起同步。",
-            "mount_added": "共享记忆库已挂载生效，顶栏可直接切换。",
-            "description_saved": "记忆库描述已保存。",
-            "mount_updated": "共享库挂载设置已更新。",
-            "mount_removed": "已解除挂载（本地目录与文件已完整保留）。",
-            "conflict_resolved": "冲突已解决并清理冲突副本。",
-            "topic_shared": "已将该个人记忆分享到目标共享库。",
-            "memory_import_approved": "已将确认后的记忆归入个人记忆库。",
-            "import_pending": "已加入待确认列表，请核对内容和类别后再归入记忆库。",
-            "import_unchanged": "已找到相同内容，本次没有新增待确认记忆。",
-            "l0_approved": "L0 操作约束已确认生效并写入 constraints/。",
-            "l0_rejected": "已拒绝并丢弃该条 L0 约束提案，现有约束未改动。",
-            "upkeep_applied": "整理建议已应用（原内容已在本机回收站保留历史版本备份）。",
-            "upkeep_dismissed": "已忽略该条整理建议（条目内容变化后会重新评估）。",
-            "upkeep_reset": "已恢复所有被忽略的整理建议。",
-            "quotas_saved": "Agent 用量设置已保存。",
-            "quotas_cleared": "本地 Agent 用量扫描缓存已清除。",
-            "quotas_refreshed": "已重新扫描本机各 Agent 日志。",
-        }
-        notice = notices.get(params.get("notice", [""])[0], "")
+        notice = params.get("notice", [""])[0]
+        if notice not in NOTICE_IDS:
+            notice = ""
         self.page(
             entry=entry,
             key=key,
@@ -675,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.wants_editor_reply():
                     return self.respond_json(HTTPStatus.OK, {"result": result, "state": vault_service.panel_state()})
                 self.page(key=key, view=target, vault_result=None if settings else result,
-                          notice='密钥箱操作完成，密码未缓存。')
+                          notice='vault_done')
             except (ValueError, OSError, subprocess.SubprocessError):
                 self.page(HTTPStatus.BAD_REQUEST, key=key, view=target, error='密钥箱操作未完成。请检查密码、条目 ID、JSON 内容及同步状态；远端若有更新，先保留本地修改再处理冲突。')
             return
@@ -791,9 +755,9 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 name = memory_import.CLIENTS[client]
                 if report["found"]:
-                    notice = f'找到 {report["found"]} 条 {name} 记忆，新增 {report["added"]} 条，更新 {report["updated"]} 条。'
+                    notice = ["import_found", report["found"], name, report["added"], report["updated"]]
                 else:
-                    notice = f"未发现可直接导入的 {name} 记忆。可选择文件或粘贴原文。"
+                    notice = ["import_empty", name]
                 self.page(view="memory_import", import_client=client, notice=notice, error=" ".join(report["warnings"]))
                 return
             if op != "approve":

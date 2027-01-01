@@ -31,13 +31,16 @@ function build({page, data}) {
     setupHistory(article, data, context);
     bindDialogs(article, context.signal);
   }
-  return {article, install, title:ui.text(title(data)) + ' · Unified Memory'};
+  return {article, install, title:title(data)};
 }
 
 export function initialDocument() {
   const current = document.querySelector('.wb-document');
   const payload = current.querySelector('#page-state');
-  if (payload) build(JSON.parse(payload.content.textContent)).install(current);
+  if (!payload) return;
+  const page = build(JSON.parse(payload.content.textContent));
+  page.install(current);
+  return page.title;
 }
 export function clearDocument(current) {
   active?.abort();

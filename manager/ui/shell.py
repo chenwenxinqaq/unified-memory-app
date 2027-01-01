@@ -13,9 +13,9 @@ WORKBENCH = Template((assets.MANAGER_DIR / "workbench.html").read_text(encoding=
 
 
 def frame(libraries, key, screen, heading, *, agent_home=None, filters=None, parent=None, skip="detail-title",
-          error="", notice="", client="", blocked=""):
+          error="", notice="", client="", blocked="", preview=False):
     data = shell_state(libraries, key, screen, desktop=assets.DESKTOP, agent_home=agent_home)
-    data.update(filters=filters or {}, parent=parent, skip=skip, error=error, notice=notice, client=client)
+    data.update(filters=filters or {}, parent=parent, skip=skip, error=error, notice=notice, client=client, preview=preview)
     if blocked:
         data["blocked"] = blocked
     return {"shell": state_template("shell-state", data), "key": escape(key), "heading": escape(heading)}

@@ -1,6 +1,7 @@
 import { labels } from '../shared/i18n.js';
 
 export const t = labels({
+  reviewPreview:['修订预览','Revision preview'],
   skip:['跳到内容区','Skip to content'], nav:['工作台导航','Workspace navigation'], closeNav:['关闭导航','Close navigation'],
   dismiss:['收起导航','Hide navigation'], switch:['切换记忆库','Switch library'], only:[' · 只读',' · Read-only'], team:[' · 共写',' · Editable'],
   local:['统一本地记忆','Local library'], available:['全部可用','Available'],

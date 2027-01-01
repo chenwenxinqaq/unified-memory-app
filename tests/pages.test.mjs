@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createView } from '../manager/js/shared/dom.js';
 import { percentage } from '../manager/js/shared/format.js';
 import { mount } from '../manager/js/shared/page.js';
+import { serverMessage } from '../manager/js/shared/messages.js';
 
 class Node {
   children = [];
@@ -64,4 +65,35 @@ test('POST error page retries its canonical URL, ignores obsolete failures and l
   await retry.onclick(new Event('click'));
   assert.deepEqual(root.children, ['ok']);
   assert.deepEqual(calls, Array(4).fill('/api/page?library=team&view=activity&q=test'));
+});
+
+test('activation feedback translates the manager prefix and keeps client details verbatim', () => {
+  const heading = '启用方式已保存，部分客户端配置待检查。';
+  const details = 'codex 保存、example <error> 请刷新页面后重试。';
+  const full = '操作未完成：' + heading + details;
+  assert.equal(serverMessage(full)('en'), 'Action incomplete. Memory mode saved. Check the remaining client settings. ' + details);
+  assert.equal(serverMessage(full)('zh-CN'), full);
+  assert.equal(serverMessage(heading)('en'), 'Memory mode saved. Check the remaining client settings.');
+  assert.equal(serverMessage(details + heading), details + heading);
+});
+
+test('language changes preserve user titles and bind only application-owned receipts', async () => {
+  global.document = Object.assign(new EventTarget(), {documentElement:{lang:'zh-CN'}});
+  const {setTitle} = await import('../manager/js/shared/title.js');
+  const {receipt} = await import('../manager/js/shared/receipts.js');
+  const {t} = await import('../manager/js/shell/i18n.js');
+  const locale = lang => {
+    document.documentElement.lang = lang;
+    document.dispatchEvent(new Event('umem:languagechange'));
+  };
+  setTitle('保存 · 记忆库');
+  locale('en');
+  assert.equal(document.title, '保存 · 记忆库 · Unified Memory');
+  setTitle(t('vault'));
+  assert.equal(document.title, 'Vault · Unified Memory');
+  locale('zh-CN');
+  assert.equal(document.title, '密钥箱 · Unified Memory');
+  for (const key of ['constructor', '__proto__', '<em>saved</em>']) assert.equal(receipt(key), null);
+  assert.equal(receipt('saved')('en'), 'Note saved.');
+  assert.equal(receipt(['import_empty', '删除'])('en'), 'No 删除 memories available for direct import. Select a file or paste text.');
 });

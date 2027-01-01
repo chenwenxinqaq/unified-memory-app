@@ -1,9 +1,12 @@
+import { setTitle } from '../shared/title.js';
+import { t } from './i18n.js';
 import { decorateEmpty } from '../shared/illustrations.js';
 import { mount } from '../shared/page.js';
 import { setupMarkdown } from '../shared/markdown.js';
 import { render } from './view.js';
 
 mount(render, (root, data, context) => {
+  if (data.slug) setTitle(data.problem ? t('issue') : data.title);
   if (data.skill) setupMarkdown(root, context);
   const collection = root.querySelector('.skills-collection');
   if (!collection) return;

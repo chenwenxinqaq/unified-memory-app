@@ -235,7 +235,7 @@ class PublicFrameworkTests(unittest.TestCase):
                     data = urlencode(dict(csrf=csrf, target="workbuddy", op=op)).encode()
                     with urlopen(Request(base + "/agent", data=data, headers={"Origin": base}), timeout=8) as response:
                         self.assertIn("view=clients", response.geturl())
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
                 self.assertIn("WorkBuddy 配置已保存", click("connect"))
                 config_data = json.loads(config.read_text())
@@ -385,7 +385,7 @@ class PublicFrameworkTests(unittest.TestCase):
                     data = urlencode(dict(csrf=csrf, target="claude-desktop", op=op)).encode()
                     with urlopen(Request(base + "/agent", data=data, headers={"Origin": base}), timeout=8) as response:
                         self.assertIn("view=clients", response.geturl())
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
                 self.assertIn("Claude Desktop 配置已保存", click("connect"))
                 config_data = json.loads(config.read_text(encoding="utf-8"))
@@ -592,7 +592,7 @@ class PublicFrameworkTests(unittest.TestCase):
                 def click(op):
                     data = urlencode(dict(csrf=csrf, target="deepseek", op=op)).encode()
                     with urlopen(Request(base + "/agent", data=data, headers={"Origin": base}), timeout=8) as response:
-                        return response.read().decode()
+                        return rendered(response.read().decode())
 
                 self.assertIn("DeepSeek Harness 配置已保存", click("connect"))
                 configured = patch.read_bytes()
@@ -653,7 +653,7 @@ class PublicFrameworkTests(unittest.TestCase):
                 fields = dict(csrf=csrf, client="cursor", op="text", title="Cursor 导入标题", body="Cursor 原文标记")
                 request = Request(base + "/memory_import", data=urlencode(fields).encode(), headers={"Origin": base})
                 with urlopen(request, timeout=8) as response:
-                    self.assertIn("新增 1 条", response.read().decode())
+                    self.assertIn("新增 1 条", rendered(response.read().decode()))
                 self.assertIn("Cursor 导入标题", queue("cursor"))
                 self.assertIn("待确认 · 1 条", queue("workbuddy"))
                 self.assertIn("待确认 · 2 条", queue("claude"))
@@ -2067,7 +2067,7 @@ os.execv(git, [git, *args])
                             with urlopen(location, timeout=10) as response:
                                 page = response.read().decode()
                                 if "/sync_progress?" not in response.geturl():
-                                    return page
+                                    return rendered(page)
                                 location = refresh_target(page, response.geturl())
                         except HTTPError as error:
                             return error.read().decode()

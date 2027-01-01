@@ -1,3 +1,4 @@
+import { receipt } from '../shared/receipts.js';
 import { serverMessage } from '../shared/messages.js';
 import { query } from '../shared/dom.js';
 import { detailHeader, feedback } from '../shared/detail.js';
@@ -97,8 +98,7 @@ export function render(data, ui, csrf) {
     h('p', 'detail-path', t(can_toggle ? 'local' : 'shared')),
   ];
   return [
-    feedback(ui, {error:data.error ? serverMessage(data.error) : problem && t(problem),
-      notice:data.notice && serverMessage(data.notice)}),
+    feedback(ui, {error:data.error ? serverMessage(data.error) : problem && t(problem), notice:receipt(data.notice)}),
     detailHeader(ui, {desktop, title:problem ? t('issue') : slug ? title : t('title'), meta, actions,
       badges:skill && h('div', 'detail-badges', category(skill, ui), status(skill, ui))}),
     !slug && collection(data, ui),
