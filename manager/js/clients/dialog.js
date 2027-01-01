@@ -98,7 +98,7 @@ export function setupDialog(panel, data, {ui, signal}) {
     const draft = chosen(current);
     if (!checked && k === 'mcp' && draft.some(v => !['mcp','skill'].includes(v))) {
       pending = true;
-      draw('cancel');
+      draw('cancel-disable');
       return;
     }
     replace(checked ? [...draft,k] : draft.filter(v => v !== k), k);
@@ -133,7 +133,8 @@ export function setupDialog(panel, data, {ui, signal}) {
   }
   function draw(focus, step = false) {
     const active = document.activeElement;
-    if (!focus && dialog.contains(active)) focus = active.dataset.focus;
+    const previous = dialog.contains(active) ? active?.dataset?.focus : null;
+    focus ||= previous;
     const c = current;
     const head = node('header','setup-head');
     const title = node('h2','',text(mode==='defaults'?'editDefaults':confirming?'reviewChanges':mode==='remove'?'removeHooks':mode==='batch'?'connectSelected':'clients'));
@@ -238,7 +239,7 @@ export function setupDialog(panel, data, {ui, signal}) {
     const target = [...dialog.querySelectorAll('[data-focus]:not(:disabled)')].find(el=>el.dataset.focus===focus)
       || body.querySelector('input:not(:disabled)') || close;
     target.focus({preventScroll:true});
-    if (!step && active.dataset.focus !== focus) target.scrollIntoView({block:'nearest'});
+    if (!step && previous !== focus) target.scrollIntoView({block:'nearest'});
   }
   defaultsForm?.querySelector('[data-edit-defaults]')?.addEventListener('click',()=>{
     const config = data.defaults;

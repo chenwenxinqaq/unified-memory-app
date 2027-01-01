@@ -65,6 +65,7 @@ export function editComponents(body, c, {
     const alert = node('div','setup-alert');
     alert.setAttribute('role','alert');
     const cancel = action('cancel',cancelChange);
+    cancel.dataset.focus = 'cancel-disable';
     alert.append(note(text('disableWarning')),cancel,
       action('disableTogether',()=>replace(draft.filter(k=>k==='skill'),'mcp'),'btn btn-secondary'));
     body.append(alert);

@@ -1045,13 +1045,38 @@ class Scenario {
           const rail = panel.locator(".setup-client");
           const narrow = await picker.isVisible();
           const next = narrow ? picker : rail.nth(1);
+          const expected = await picker.locator('option').nth(1).textContent();
           await next.focus();
           await page.keyboard.press(narrow ? "ArrowDown" : "Enter");
           tests.client_setup_focus = await next.evaluate(el => el === document.activeElement);
+          // Some native pickers only open on ArrowDown. Commit the same choice
+          // before checking the re-render and the title of the selected client.
+          if (narrow && await picker.evaluate(el => el.selectedIndex === 0)) {
+            await picker.selectOption({index:1});
+          }
+          tests.client_setup_selected = await picker.evaluate(el => el.selectedIndex === 1) &&
+            await panel.locator('.setup-current h2').textContent() === expected &&
+            await next.evaluate(el => el === document.activeElement);
           await page.evaluate(() => document.dispatchEvent(new Event("umem:languagechange")));
           tests.client_setup_language = await next.evaluate(el => el === document.activeElement);
           await page.keyboard.press("Escape");
           await panel.waitFor({state:"hidden"});
+          if (this.size.type === "desktop") {
+            await page.locator('[data-edit-defaults]').click();
+            const mcp = panel.locator('[data-focus=mcp]');
+            await mcp.click();
+            const alertCancel = panel.locator('.setup-alert button').first();
+            tests.client_disable_focus = await alertCancel.evaluate(el => el === document.activeElement);
+            const footerCancel = panel.locator('.setup-footer [data-focus=cancel]');
+            await footerCancel.focus();
+            await page.evaluate(() => document.dispatchEvent(new Event('umem:languagechange')));
+            tests.client_dialog_cancel = await footerCancel.evaluate(el => el === document.activeElement);
+            await alertCancel.click();
+            tests.client_disable_cancelled = await mcp.isChecked() &&
+              await mcp.evaluate(el => el === document.activeElement) && !await panel.locator('.setup-alert').count();
+            await page.keyboard.press('Escape');
+            await panel.waitFor({state:'hidden'});
+          }
           tests.single_client_card = await page.locator(".ops-flat").evaluate(panel => {
             const names = [...panel.querySelectorAll(".agent-name-row strong")].map(e => e.textContent);
             return names.length > 0 && new Set(names).size === names.length &&
