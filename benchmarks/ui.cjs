@@ -309,8 +309,8 @@ class Scenario {
     const { page, size, report: { tests } } = this;
     tests.platform_updater = await page.evaluate(platform => {
       const modules = performance.getEntriesByType('resource').map(entry => new URL(entry.name).pathname);
-      return modules.includes('/js/updates/' + platform + '.js') &&
-        !modules.includes('/js/updates/' + (platform === 'desktop' ? 'cli' : 'desktop') + '.js');
+      const loaded = name => modules.some(path => path.endsWith('/js/updates/' + name + '.js'));
+      return loaded(platform) && !loaded(platform === 'desktop' ? 'cli' : 'desktop');
     }, size.type === 'desktop' ? 'desktop' : 'cli');
     tests.flat_browse = await page.evaluate(() => {
       const visible = e => e.getClientRects().length > 0;

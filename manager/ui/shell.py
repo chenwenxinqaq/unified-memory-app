@@ -18,7 +18,8 @@ def frame(libraries, key, screen, heading, *, agent_home=None, filters=None, par
     data.update(filters=filters or {}, parent=parent, skip=skip, error=error, notice=notice, client=client, preview=preview)
     if blocked:
         data["blocked"] = blocked
-    return {"shell": state_template("shell-state", data), "key": escape(key), "heading": escape(heading)}
+    return {"assets": assets.asset_prefix(), "shell": state_template("shell-state", data),
+            "key": escape(key), "heading": escape(heading)}
 
 
 def auxiliary(libraries, key, screen, heading, content, *, css, **options):
@@ -31,4 +32,5 @@ def progress_page(job, library):
     url = "/sync_progress?" + urlencode({"job": job.identifier})
     action = {"同步": "sync", "验证连接": "test", "挂载共享库": "mount"}.get(job.action, "sync")
     page = Page("progress", {"action": action, "url": url, "library": library, "interactive": job.interactive})
-    return PROGRESS.substitute(url=escape(url), title=escape("正在" + job.action), content=page.mount(""))
+    return PROGRESS.substitute(assets=assets.asset_prefix(), url=escape(url),
+                               title=escape("正在" + job.action), content=page.mount(""))

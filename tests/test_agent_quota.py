@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "manager"))
 
 import agent_quota  # noqa: E402
 import manager  # noqa: E402
+from ui import assets  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 
 
@@ -589,13 +590,29 @@ class AgentQuotaLocalTests(unittest.TestCase):
             res = conn.getresponse()
             html = res.read().decode("utf-8")
             self.assertEqual(res.status, 200)
-            self.assertIn('src="/js/quotas/main.js"', html)
+            self.assertEqual(res.getheader("Cache-Control"), "no-store")
+            prefix = assets.asset_prefix()
+            self.assertIn(f'src="{prefix}/js/quotas/main.js"', html)
+            for suffix in ("/js/quotas/main.js", "/js/shared/dom.js", "/style.css", "/appearance.js"):
+                conn.request("GET", prefix + suffix)
+                res = conn.getresponse()
+                self.assertEqual(res.status, 200)
+                self.assertEqual(res.getheader("Cache-Control"), "private, max-age=86400, immutable")
+                self.assertEqual(res.read(), assets.static_asset(prefix + suffix)[0])
+            for path, status in (("/static/older/js/quotas/main.js", 404), (prefix + "/api/page", 404),
+                                 (prefix + "/appearance.js?q=query", 200)):
+                conn.request("GET", path)
+                res = conn.getresponse()
+                self.assertEqual(res.status, status)
+                self.assertEqual(res.getheader("Cache-Control"), "no-store")
+                res.read()
             self.assertIn('data-csrf="test-csrf-token"', html)
             self.assertNotIn('data-chart=', html)
             for relative in ("/js/quotas/main.js", "/js/quotas/view.js"):
                 conn.request("GET", relative)
                 res = conn.getresponse()
                 self.assertEqual(res.status, 200)
+                self.assertEqual(res.getheader("Cache-Control"), "no-store")
                 self.assertEqual(res.getheader("Content-Type").split(";")[0], "application/javascript")
                 self.assertIn("script-src 'self'", res.getheader("Content-Security-Policy"))
                 self.assertEqual(res.read(), (ROOT / "manager" / relative[1:]).read_bytes())

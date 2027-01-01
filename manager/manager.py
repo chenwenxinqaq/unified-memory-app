@@ -80,7 +80,7 @@ from unimem.app.browse import (  # noqa: E402
 )
 from unimem.app.import_service import approve_import
 from unimem.app.sync_status import display_remote_url, job_state  # noqa: E402
-from ui.assets import MODULES, load_style  # noqa: E402
+from ui.assets import MODULES, asset_prefix, load_style, static_asset  # noqa: E402
 from ui.constants import CUR_ATTR, LAYER_SHORT, SKILL_CATS  # noqa: E402
 from ui.skills import render_skills_tab  # noqa: E402
 from ui.shell import progress_page  # noqa: E402
@@ -278,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 and getattr(self, "command", "") == "POST"
                 and self.headers.get("Accept") == "application/json")
 
-    def respond(self, status, content, mime="text/html; charset=utf-8", location=None):
+    def respond(self, status, content, mime="text/html; charset=utf-8", location=None, *, immutable=False):
         if status == HTTPStatus.SEE_OTHER and location and self.wants_editor_reply():
             # Acknowledge the write exactly once. The browser follows this with a GET.
             return self.respond_json(HTTPStatus.OK, {"location": location})
@@ -286,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "private, max-age=86400, immutable" if immutable else "no-store")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
@@ -374,6 +374,11 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/cli_update/status" and not DESKTOP:
             self.respond_json(HTTPStatus.OK, {"version": self.server.running_version})
             return
+        if url.path.startswith("/static/"):
+            asset = static_asset(url.path)
+            if asset is None:
+                return self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
+            return self.respond(HTTPStatus.OK, *asset, immutable=not url.query)
         if url.path in MODULES:
             self.respond(HTTPStatus.OK, MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
             return
@@ -1856,6 +1861,7 @@ def main():
     try:
         primary = data_root(args.memory_root).resolve(strict=True)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(primary)
+        asset_prefix()  # Pin this UI revision before accepting the first request.
         initial_config_signature = config_signature()
         mount_states = {}
         mount_issues = []

@@ -1,5 +1,7 @@
 """Static asset registry and template/style/script loaders for Unified Memory UI."""
 
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from string import Template
 
@@ -92,3 +94,26 @@ def load_style(desktop=None):
     # Navigation opts in at the document level. Only the animation styles cascade.
     return (b"@layer app, theme;\n@view-transition {navigation:auto}\n"
             b"@layer app {\n" + app + b"\n}\n" + themes)
+
+
+@lru_cache(maxsize=2)
+def _snapshot(desktop):
+    """Freeze one complete, public asset set per layout for this process."""
+    scripts = {**MODULES, "/appearance.js": SCRIPTS_DIR / "appearance.js"}
+    files = {url: (path.read_bytes(), "application/javascript; charset=utf-8") for url, path in scripts.items()}
+    files["/style.css"] = (load_style(desktop), "text/css; charset=utf-8")
+    # One versioned directory keeps relative imports on the same revision.
+    digest = sha256()
+    for url, (body, mime) in sorted(files.items()):
+        digest.update(f"{url} {mime} {len(body)}\n".encode("ascii"))
+        digest.update(body)
+    prefix = "/static/" + digest.hexdigest()[:24]
+    return prefix, {prefix + url: asset for url, asset in files.items()}
+
+
+def asset_prefix():
+    return _snapshot(DESKTOP)[0]
+
+
+def static_asset(path):
+    return _snapshot(DESKTOP)[1].get(path)

@@ -147,7 +147,7 @@ class QuotaWindowTests(IsolatedWorkspace):
         self.assertIn('data-library="a&amp;&quot;&lt;agent&gt;"', html)
         self.assertIn('data-csrf="tok&quot;&lt;en&gt;"', html)
         self.assertIn('translate="no"', html)
-        self.assertIn('type="module" src="/js/quotas/main.js"', html)
+        self.assertIn(f'type="module" src="{assets.asset_prefix()}/js/quotas/main.js"', html)
         self.assertNotIn("data-chart", html)
         self.assertNotIn("quota-kpi", html)
 
@@ -198,11 +198,14 @@ class WorkspaceTemplates(IsolatedWorkspace):
             for args in cases:
                 with self.subTest(desktop=desktop, args=args):
                     page = framed(self.show(**args))
+                    prefix = assets.asset_prefix()
                     for marker in ('id="wb-rail"', 'class="app-bar"', 'class="portable-nav"',
                                    'data-theme-choice="classic"', 'data-theme-choice="bento"',
-                                   'id="display-dialog"', 'src="/js/shell/main.js"', 'src="/appearance.js"'):
+                                   'id="display-dialog"',
+                                   f'src="{prefix}/js/shell/main.js"', f'src="{prefix}/appearance.js"'):
                         self.assertEqual(page.count(marker), 1, marker)
-                    self.assertLess(page.index('src="/appearance.js"'), page.index('href="/style.css"'))
+                    self.assertLess(page.index(f'src="{prefix}/appearance.js"'),
+                                    page.index(f'href="{prefix}/style.css"'))
                     self.assertEqual(page.count('/js/updates/'), 1)
                     self.assertIn('/js/updates/desktop.js' if desktop else '/js/updates/cli.js', page)
                     self.assertNotIn('<script src="http', page)
@@ -456,6 +459,26 @@ from manager import render_markdown_html
 assert "markdown_render" in sys.modules and callable(render_markdown_html)
 """
         subprocess.run([sys.executable, '-B', '-c', command], cwd=ROOT / "manager", check=True)
+
+    def test_asset_prefix_covers_imported_bytes_and_layout(self):
+        prefix = assets.asset_prefix()
+        module = "/js/shared/dom.js"
+        original = assets.static_asset(prefix + module)
+        self.assertEqual(original[0], assets.MODULES[module].read_bytes())
+        self.assertIsNone(assets.static_asset(prefix + "/api/page"))
+        self.assertIsNone(assets.static_asset(prefix + "/js/shared/../shared/dom.js"))
+        self.assertIsNone(assets.static_asset("/static/older" + module))
+        self.assertNotEqual(assets._snapshot(False)[0], assets._snapshot(True)[0])
+
+        changed = self.home / "updated.js"
+        changed.write_bytes(original[0] + b"\\n")
+        # A second process sees a complete new graph. The running one still
+        # serves its own bytes even if the installer has replaced the files.
+        with patch.dict(assets.MODULES, {module: changed}):
+            self.assertEqual(assets.static_asset(prefix + module), original)
+            new, files = assets._snapshot.__wrapped__(assets.DESKTOP)
+            self.assertNotEqual(new, prefix)
+            self.assertEqual(files[new + module][0], changed.read_bytes())
 
     def test_assets_ship_in_source_and_cli(self):
         files = {str(p.relative_to(ROOT)) for kind in ("styles", "js")

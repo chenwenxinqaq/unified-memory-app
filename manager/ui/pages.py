@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from html import escape
 import json
 
+from .assets import asset_prefix
+
 
 @dataclass(frozen=True)
 class Page:
@@ -15,7 +17,8 @@ class Page:
         return {"page": self.name, "data": self.data}
 
     def mount(self, token, *, embedded=False):
-        script = "" if embedded else f'<script type="module" src="/js/{escape(self.name)}/main.js"></script>'
+        url = f"{asset_prefix()}/js/{escape(self.name)}/main.js"
+        script = "" if embedded else f'<script type="module" src="{url}"></script>'
         return (f'<div id="page-root" data-page="{escape(self.name)}" data-csrf="{escape(token)}" translate="no">'
                 '<noscript>请启用 JavaScript。 / Please enable JavaScript.</noscript></div>'
                 + state_template("page-state", self.snapshot()) + script)
