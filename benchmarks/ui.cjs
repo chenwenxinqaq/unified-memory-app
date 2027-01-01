@@ -724,6 +724,35 @@ class Scenario {
     for (const library of ["design", "sample", "empty"]) {
       await this.step(library, () => this.checkLibrary(library));
     }
+    await this.step("conflicts", async () => {
+      await this.go({library:"sample", view:"conflicts"});
+      const card = page.locator(".conflict-card").first();
+      await card.waitFor();
+      await this.capture("conflicts");
+      const toggle = card.locator(".comparison-tools [aria-expanded]");
+      const columns = card.locator(".conflict-columns");
+      if (!await columns.isVisible()) await toggle.click();
+      tests.conflict_both = await columns.locator("pre").count() === 2 &&
+        (await card.locator(".diff-add").last().innerText()).includes("远端补充");
+      await toggle.click();
+      tests.conflict_toggle = !await columns.isVisible() && await toggle.getAttribute("aria-expanded") === "false";
+      await card.locator("summary").click();
+      const field = card.locator("textarea");
+      const original = await field.inputValue();
+      await field.fill(original + "合并草稿");
+      tests.conflict_draft = await page.evaluate(() => window.__umemUi.hasDraft());
+      await field.fill(original);
+      tests.conflict_revert = await page.evaluate(() => !window.__umemUi.hasDraft());
+      const quick = card.locator(".conflict-quick-actions");
+      tests.conflict_group = !await quick.locator("#feedback").count();
+      await page.route(url => url.pathname === "/resolve_conflict", route =>
+        route.fulfill({json:{error:"冲突内容或可用范围已变化，请刷新并重新核对。"}}), {times:1});
+      await quick.locator("button").first().click();
+      const error = card.locator(":scope > #feedback[role=alert]");
+      await error.waitFor();
+      tests.conflict_error = await error.evaluate(e =>
+        document.activeElement === e && e.nextElementSibling?.classList.contains("conflict-card-head"));
+    });
     await this.step("skills", async () => {
       await this.go({ tab: "skills" });
       await page.locator(".skills-collection").waitFor();

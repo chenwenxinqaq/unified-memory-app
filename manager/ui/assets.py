@@ -28,6 +28,7 @@ THEME_STYLES = ("bento.css",)
 MODULE_NAMES = {
     "activity": ('health', 'i18n', 'main', 'trend', 'usage', 'view'),
     "clients": ('changes', 'components', 'dialog', 'filters', 'i18n', 'main', 'sessions', 'setup-i18n', 'view'),
+    "conflicts": ('i18n', 'main', 'view'),
     "inbox": ('i18n', 'main', 'view'),
     "quotas": ('charts', 'controls', 'format', 'i18n', 'main', 'plans', 'view'),
     "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'search', 'sync'),
@@ -55,7 +56,6 @@ SCRIPT_PARTS = (
     "panels.js",
     "reader.js",
     "writing.js",
-    "sharing.js",
     "illustrations.js",
     "reading-position.js",
     "workbench.js",

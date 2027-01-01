@@ -7,13 +7,17 @@ const t = labels({
 });
 
 // Unified diff lines are always rendered as text, including any embedded markup.
-export function diffBox(lines, {h}, empty = t('same')) {
+export function diffBox(lines, {h}, empty = t('same'), files = null) {
   let added = 0, removed = 0;
   const rows = [];
   for (const [index,line] of lines.entries()) {
-    if (index < 2 && /^(?:\+\+\+ |--- )/.test(line)) continue;
+    if (index < 2 && /^(?:\+\+\+ |--- )/.test(line)) {
+      if (files) rows.push(h('div', 'diff-line diff-meta', line.slice(0,4), files[index]));
+      continue;
+    }
     if (line.startsWith('@@')) {
-      if (rows.length) rows.push(h('div', {class:'diff-line diff-ctx', 'aria-label':t('omitted')}, '…'));
+      if (files) rows.push(h('div', 'diff-line diff-hunk', line));
+      else if (rows.length) rows.push(h('div', {class:'diff-line diff-ctx', 'aria-label':t('omitted')}, '…'));
       continue;
     }
     const kind = line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'ctx';
@@ -24,7 +28,7 @@ export function diffBox(lines, {h}, empty = t('same')) {
   if (!rows.length) return h('p', 'field-hint', empty);
   const counts = [added && t('added', added), removed && t('removed', removed)].filter(Boolean);
   return [
-    h('div', 'review-diff-label', t('title'), h('span', null, lang => counts.map(f => f(lang)).join(' · '))),
+    !files && h('div', 'review-diff-label', t('title'), h('span', null, lang => counts.map(f => f(lang)).join(' · '))),
     h('div', {class:'diff-view', tabindex:0, 'aria-label':t('title')}, rows),
   ];
 }

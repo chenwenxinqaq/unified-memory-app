@@ -6,6 +6,7 @@ const catalog = {
   skillDisabled:['技能已停用并从已连通客户端卸载。','Skill disabled and removed from connected clients.'],
   skillRequest:['技能操作或筛选条件无效。','Invalid skill action or filter.'],
   skillOrigin:['请在个人库管理本机技能的启用状态。','Manage local skills from the personal library.'],
+  conflict:['冲突内容或可用范围已变化，请刷新并重新核对。','The conflict or your access changed. Refresh and review the two copies again.'],
   refresh:['请刷新页面后重试。','Refresh and try again.'],
   pending:['已加入待确认列表，请核对内容和类别后再归入记忆库。','Pending review. Check the content and category before adding to your library.'],
   unchanged:['已找到相同内容，本次没有新增待确认记忆。','This content is already in the queue. No new items were added.'],

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from tests.native_page import rendered
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -84,7 +85,7 @@ class LibraryActionTests(unittest.TestCase):
         original = self.personal.root / self.path
         remote = self.personal.root / rel
         remote.write_text(original.read_text().replace("Source body", "Remote body"))
-        html = self.request("/?view=conflicts")
+        html = rendered(self.request("/?view=conflicts"))
         loc = self.editor_post("/resolve_conflict", strategy="custom_merge", conflict_file=rel,
                                conflict_revision=re.search(r'name="conflict_revision" value="([^"]+)"', html)[1],
                                merged_content=original.read_text().replace("Source body", "Combined body"))
@@ -234,6 +235,31 @@ class LibraryActionTests(unittest.TestCase):
                 self.assertEqual(original.read_text(), private + "Local secret")
                 self.assertTrue((self.team.root / rel).exists())
 
+    def test_conflict_snapshot_blocks_replacement_after_moves_and_all_readonly_writes(self):
+        from unittest.mock import patch
+        from unimem.app import conflicts
+        from tests.native_page import view
+        from types import SimpleNamespace
+
+        name = "methods/guide.conflict-20261212-100000.md"
+        library = SimpleNamespace(label="测试", root=Path("."), is_readonly=True)
+        pair = ("projects/guide.md", "original", "incoming <script>", "test-version")
+        with patch.object(conflicts.sync_git, "find_conflict_files", return_value=[name, "private"]), \
+                patch.object(conflicts, "conflict_preview", side_effect=[pair, None, pair, None]):
+            readonly = conflicts.conflict_state("team", library)
+            library.is_readonly = False
+            moved = conflicts.conflict_state("team", library)
+        self.assertEqual(readonly["skipped"], 1)
+        self.assertNotIn("private", str(readonly))
+        self.assertNotIn("test-version", str(readonly))
+        doc = view("conflicts", readonly, lang="en")
+        self.assertNotIn("/resolve_conflict", doc)
+        self.assertIn("incoming &lt;script&gt;", doc)
+        doc = view("conflicts", moved)
+        self.assertIn("keep_local", doc)
+        self.assertNotIn("use_remote", doc)
+        self.assertNotIn("custom_merge", doc)
+
     def test_conflict_revision_depends_on_both_files(self):
         rel = "methods/guide.conflict-20261212-100000.md"
         original = self.personal.root / self.path
@@ -241,7 +267,7 @@ class LibraryActionTests(unittest.TestCase):
         remote.write_text(original.read_text().replace("Source body", "Remote body"))
 
         def form():
-            html = self.request("/?view=conflicts")
+            html = rendered(self.request("/?view=conflicts"))
             return dict(library="primary", strategy="use_remote", conflict_file=rel,
                         conflict_revision=re.search(r'name="conflict_revision" value="([^"]+)"', html)[1])
 

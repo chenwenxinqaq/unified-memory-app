@@ -48,8 +48,8 @@ from ui.editor import (
     topic_read_error,
 )
 from unimem.app.sync_service import hub_state
+from unimem.app.conflicts import conflict_state
 from ui.sync_views import (
-    render_conflicts_view_html,
     render_share_dialog_html,
 )
 from ui.review_actions import render_l0_review, render_upkeep_panel
@@ -99,6 +99,8 @@ def configure_ui(*, desktop=False, template=None):
 
 
 def _panel(view, libraries, key, filters, agent_home):
+    if view == "conflicts":
+        return Page("conflicts", {**conflict_state(key, libraries[key]), "desktop": DESKTOP}, native_header=True)
     if view == "sync_hub":
         return Page("sync", {**hub_state(key, libraries, agent_home), "desktop": DESKTOP}, native_header=True)
     if view == "activity":
@@ -512,11 +514,7 @@ def render(
         reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "conflicts":
         heading = f"同步冲突对比与合并 · {library.label}"
-        detail_toolbar = (
-            f'<a class="btn btn-ghost btn-compact" href="{escape(query(library=key, view="sync_hub"))}#detail-title">共享与同步</a>'
-            f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">返回记忆库</a>'
-        )
-        reader = render_conflicts_view_html(token, key, library)
+        reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "index":
         heading = "记忆规则与索引"
         index_scope = "全库原始索引（含所有环境）"
@@ -679,7 +677,7 @@ def render(
     native_header = isinstance(reader, Page) and reader.native_header
     if isinstance(reader, Page):
         reader = reader.mount(token)
-    elif editor_html or view == "conflicts":
+    elif editor_html:
         reader += '<script type="module" src="/js/shared/legacy-forms.js"></script>'
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",

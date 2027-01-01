@@ -3,6 +3,7 @@
   "scripts/unimem/app/__init__.py",
   "scripts/unimem/app/activity_service.py",
   "scripts/unimem/app/client_service.py",
+  "scripts/unimem/app/conflicts.py",
   "scripts/unimem/app/control.py",
   "scripts/unimem/app/doctor.py",
   "scripts/unimem/app/documents.py",

@@ -11,8 +11,8 @@ const t = labels({
 
 // Snapshot defaults from detached copies. Restored values and even input made
 // before the controller started are edits. Nothing is persisted in the browser.
-export function guardDrafts(root, {ui, signal}) {
-  const forms = Array.from(root.querySelectorAll('form.edit-form[method=post]')).filter(f => !f.closest('.review-card'));
+export function guardDrafts(root, {ui, signal}, selector = 'form.edit-form[method=post]') {
+  const forms = Array.from(root.querySelectorAll(selector)).filter(f => !f.closest('.review-card'));
   if (!forms.length) return;
   const snapshot = form => JSON.stringify([...new FormData(form)]);
   const initial = new Map(forms.map(form => {
@@ -22,7 +22,8 @@ export function guardDrafts(root, {ui, signal}) {
   }));
   const changed = form => form.dataset.retry === '1' || snapshot(form) !== initial.get(form);
   const feedback = document.getElementById('feedback') || ui.h('p', {id:'feedback', tabindex:-1, hidden:true});
-  if (!feedback.isConnected) forms[0].before(feedback);
+  const placeFeedback = form => (form.closest('[data-feedback-anchor]') || form).before(feedback);
+  if (!feedback.isConnected) placeFeedback(forms[0]);
   const app = window.__umemUi;
   const previous = app.hasDraft;
   let pending = false, submitted = false, save, label, status;
@@ -60,7 +61,7 @@ export function guardDrafts(root, {ui, signal}) {
     if (forms.some(other => other !== form && changed(other)) && !confirm(ui.text(t('discard')))) return;
     save = e.submitter || Array.from(form.elements).find(el => el.type === 'submit');
     const body = new URLSearchParams(new FormData(form));
-    if (form.id !== 'memory-editor') form.before(feedback);
+    if (form.id !== 'memory-editor') placeFeedback(form);
     setPending(true);
     feedback.hidden = true;
     status = t('uncertain');

@@ -132,6 +132,10 @@ def seed(source, directory, env):
             # Pre-populate before applying the mount's read-only policy.
             cli("write", "--layer", "L1", "--name", key, "--title", title, "--description", "共享资料",
                 "--body", "这是只供评测的共享资料。", "--scope", "global", UNIFIED_MEMORY_ROOT=path)
+            if key == "sample":
+                original = Path(path) / "methods" / "sample.md"
+                copy = original.with_name("sample.conflict-20261212-100000.md")
+                copy.write_text(original.read_text(encoding="utf-8") + "\n远端补充\n", encoding="utf-8")
         cli("mount", "add", key, "--path", path, "--label", label, "--mode", mode)
 
 

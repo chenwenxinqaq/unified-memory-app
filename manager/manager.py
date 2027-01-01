@@ -119,7 +119,6 @@ from views import (  # noqa: E402
     query_plan,
     render,
     render_card_time_html,
-    render_conflicts_view_html,
     render_delete_dialog_html,
     render_detail_timestamps_html,
     render_index_editor_html,
