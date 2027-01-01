@@ -53,18 +53,7 @@ import sync_git  # noqa: E402
 from unimem.app import vault_service  # noqa: E402
 import upkeep  # noqa: E402
 from async_sync import AsyncSyncScheduler, record_external_result  # noqa: E402
-from markdown_render import (  # noqa: E402
-    INLINE_TOKEN_RE,
-    ORDERED_ITEM_RE,
-    TABLE_SEP_RE,
-    UNORDERED_ITEM_RE,
-    _resolve_internal_md_url,
-    format_inline_md,
-    query,
-    render_markdown_html,
-    render_md_link,
-    split_table_row,
-)
+from unimem.app.documents import query  # noqa: E402
 
 # Retain the console's original import surface for callers and extensions.
 from memory_entries import (  # noqa: E402
@@ -87,10 +76,14 @@ from memory_entries import (  # noqa: E402
     validate_common_fields,
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
-from unimem.app.browse import MemoryFilters, SOURCES  # noqa: E402
+from unimem.app.browse import (  # noqa: E402
+    MemoryFilters, SOURCES, filter_and_score, query_plan, top_hit_citations, topic_search_fields,
+)
 from unimem.app.import_service import approve_import
 from unimem.app.sync_status import display_remote_url, job_state  # noqa: E402
-from ui.assets import MODULES  # noqa: E402
+from ui.assets import MODULES, load_style  # noqa: E402
+from ui.constants import CUR_ATTR, LAYER_SHORT, SKILL_CATS  # noqa: E402
+from ui.skills import render_skills_tab  # noqa: E402
 from ui.shell import progress_page  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
 from unimem.app.commands import command_state, legacy_commands  # noqa: E402
@@ -98,19 +91,18 @@ from unimem.app.editor import preview_state  # noqa: E402
 from unimem.app.reader import scope_target  # noqa: E402
 from unimem.app.workspace import STARTERS, summary_state  # noqa: E402
 import views as manager_views  # noqa: E402
-from views import (  # noqa: E402
-    CUR_ATTR,
-    LAYER_SHORT,
-    SKILL_CATS,
-    configure_ui,
-    filter_and_score,
-    load_style,
-    query_plan,
-    render,
-    render_skills_tab,
-    top_hit_citations,
-    topic_search_fields,
-)
+from views import configure_ui, render  # noqa: E402
+
+
+def __getattr__(name):
+    """Load the retired HTML serializer only for direct Python imports."""
+    if name in {"INLINE_TOKEN_RE", "ORDERED_ITEM_RE", "TABLE_SEP_RE", "UNORDERED_ITEM_RE",
+                "_resolve_internal_md_url", "format_inline_md", "render_markdown_html", "render_md_link",
+                "split_table_row"}:
+        import markdown_render
+        return getattr(markdown_render, name)
+    raise AttributeError(name)
+
 
 MASKED_REMOTE_URL_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?\*\*\*@", re.IGNORECASE)
 
@@ -428,9 +420,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         key = "primary"
         try:
-            params = parse_qs(url.query, max_num_fields=18)
+            params = parse_qs(url.query, keep_blank_values=True, max_num_fields=18)
             if url.path == "/api/page" and any(len(values) != 1 for values in params.values()):
                 return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "ambiguous_request"})
+            # Optional blank HTML controls have always meant "use the default".
+            params = {k: [v for v in values if v] for k, values in params.items() if any(values)}
             requested_key = params.get("library", ["primary"])[0]
             if requested_key not in self.libraries:
                 if url.path == "/api/page":
@@ -438,6 +432,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(HTTPStatus.BAD_REQUEST, "记忆库不存在或已解除挂载，请重新选择。", "text/plain; charset=utf-8")
                 return
             key = requested_key
+            library = self.libraries[key]
+            personal = key == "primary" and library.role == "personal"
             tab = "skills" if params.get("tab", [""])[0] == "skills" else "memory"
             filters = MemoryFilters.parse({k: v[0] for k, v in params.items()})
             cat = params.get("cat", [""])[0]
@@ -451,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
             if reviews and (len(reviews) != 1 or filters.lens != "attention" or filters.env == "other"
                             or tab != "memory" or view or topic_path or "entry" in params or "raw" in params
                             or len(params.get("library", ())) > 1 or len(reviews[0][1]) > 160
-                            or (reviews[0][0] == "proposal" and key != "primary")
+                            or (reviews[0][0] == "proposal" and not personal)
                             or (reviews[0][0] == "sync_issue" and reviews[0][1] != "1")):
                 raise InvalidEntry("请从待我关注重新选择一项。")
             import_client = params.get("client", ["codex"])[0]
@@ -474,7 +470,7 @@ class Handler(BaseHTTPRequestHandler):
                         or (tab == "memory" and topic_path and not detail and view not in {"memory_import", "edit_topic"})):
                     return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
-                if key != "primary" or self.libraries[key].role != "personal":
+                if not personal:
                     raise InvalidEntry("筛选条件无效。")
                 self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="clients") + "#session-search-settings")
                 return
@@ -482,14 +478,12 @@ class Handler(BaseHTTPRequestHandler):
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
                 or (view and view not in manager_views.MEMORY_HEADINGS)
-                or (view == 'vault' and (key != 'primary' or self.libraries[key].role != 'personal' or tab != 'memory' or topic_path or 'entry' in params))
-                or (view == "memory_import" and (key != "primary" or tab != "memory" or "entry" in params
-                    or self.libraries[key].role != "personal" or import_client not in memory_import.CLIENTS))
-                or (view == "l0_review" and (key != "primary" or tab != "memory"))
+                or (view in {"vault", "memory_import", "l0_review"} and (not personal or tab != "memory"))
+                or (view == "vault" and (topic_path or "entry" in params))
+                or (view == "memory_import" and ("entry" in params or import_client not in memory_import.CLIENTS))
             ):
                 raise InvalidEntry("筛选条件无效。")
             name = params.get("entry", [""])[0]
-            library = self.libraries[key]
             starter = params.get("starter", [""])[0]
             if starter:
                 # A template only seeds a new GET. POST retries keep the user's edited draft.

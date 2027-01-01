@@ -1,14 +1,8 @@
-"""Shared UI constants, navigation icons, and path bootstrapping."""
+"""Legacy import constants."""
 
-from pathlib import Path
-import sys
+from . import APP, ROOT_DIR  # noqa: F401
 
-APP = Path(__file__).resolve().parent.parent
-ROOT_DIR = APP.parent
-if str(ROOT_DIR / "scripts") not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR / "scripts"))
-if str(APP) not in sys.path:
-    sys.path.insert(0, str(APP))
+SCOPE_CONTRACT_VERSION = 1
 
 from memory_entries import (  # noqa: E402
     LAYERS,

@@ -395,10 +395,55 @@ for (const key of keys) {
         self.assertFalse(state["config"]["agy_usage_enabled"])
         self.assertEqual(state["mode"], "local_only")
 
+    def test_personal_panels_reject_direct_requests_under_a_shared_key_or_role(self):
+        from tests.native_page import state
+        lib = self.libs["primary"]
+        for key, role in (("team", "personal"), ("primary", "shared"), ("team", "shared")):
+            with patch.object(lib, "role", role), patch("views.proposals_state") as proposals, \
+                    patch("views.inbox_state") as inbox, patch("views.reader_state") as reader:
+                for route in (dict(view="l0_review"), dict(view="l0_review", review_preview={"id": "private-preview"}),
+                              dict(review=("proposal", "private-preview")), dict(view="memory_import")):
+                    args = ({key: lib}, key, "test-csrf")
+                    self.assertIsNone(manager.render(*args, **route, data_only=True, agent_home=self.home))
+                    html = manager.render(*args, **route, agent_home=self.home)
+                    self.assertEqual(state(html)["page"], "library")
+                    self.assertEqual(state(html)["data"]["error"], "请在个人库打开此页面。")
+                    self.assertNotIn("private-preview", html)
+                proposals.assert_not_called()
+                reader.assert_not_called()
+                inbox.assert_not_called()
+
+    def test_compatibility_imports_can_start_a_fresh_python_process(self):
+        for statement in ("import browse",
+                          "from ui import attention, inspector, listing, review_actions, signals, sync_views, workbench"):
+            with self.subTest(statement=statement):
+                subprocess.run([sys.executable, "-E", "-s", "-B", "-c", statement], cwd=ROOT / "manager", check=True)
+
+    def test_published_imports_forward_without_loading_legacy_html_during_navigation(self):
+        command = """
+import sys
+import manager
+import browse
+from ui import attention, inspector, listing, review_actions, signals, sync_views, workbench
+from unimem.app import attention as current, reader, review_service, workspace
+assert "markdown_render" not in sys.modules
+assert browse.MemoryFilters is manager.MemoryFilters
+assert attention.collect is current.collect and signals.WorkspaceSignals is workspace.WorkspaceSignals
+assert inspector.scope_target is reader.scope_target
+assert listing.Starter is workspace.Starter and workbench.Overview is workspace.Overview
+assert review_actions.review_proposal is review_service.review_proposal
+assert sync_views.display_remote_url is manager.display_remote_url
+from manager import render_markdown_html
+assert "markdown_render" in sys.modules and callable(render_markdown_html)
+"""
+        subprocess.run([sys.executable, '-B', '-c', command], cwd=ROOT / "manager", check=True)
+
     def test_assets_ship_in_source_and_cli(self):
         files = {str(p.relative_to(ROOT)) for kind in ("styles", "js")
                  for p in (ROOT / "manager" / kind).rglob("*") if p.suffix in {".css", ".js"}}
         files.update(str(p.relative_to(ROOT)) for p in (ROOT / "manager/ui").glob("*.py"))
+        files.update(str(p.relative_to(ROOT)) for p in (ROOT / "manager").iterdir()
+                     if p.suffix in {".py", ".html"})
         self.assertFalse(files.difference(PUBLIC_FILES))
         self.assertFalse(files.difference(CLI_FILES))
         script = assets.MODULES["/js/shell/main.js"].read_bytes()

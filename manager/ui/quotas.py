@@ -2,7 +2,7 @@
 
 from html import escape
 
-from markdown_render import query
+from unimem.app.documents import query
 
 
 def render_quotas_panel(key: str, token: str) -> str:

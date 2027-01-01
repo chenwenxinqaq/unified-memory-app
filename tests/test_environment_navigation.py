@@ -367,6 +367,16 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 503)
                 self.assertEqual(json.load(caught.exception), {"error": "environment"})
 
+    def test_native_page_rejects_mixed_empty_and_duplicate_targets(self):
+        self.start()
+        for params in ("library=&library=team", "view=&view=clients", "q=x&q=", "topic=&topic=methods/guide.md"):
+            with self.subTest(params=params), self.assertRaises(HTTPError) as caught:
+                self.fetch("/api/page?" + params)
+            self.assertEqual(caught.exception.code, 400)
+        default = json.loads(self.fetch("/api/page?layer=&q=&source=")[1])
+        self.assertEqual(default["page"], "library")
+        self.assertEqual(default["data"]["library"], "primary")
+
     def test_list_json_and_background_overview_do_not_expose_bodies_or_out_of_scope_entries(self):
         self.start()
         from tests.native_page import state, view

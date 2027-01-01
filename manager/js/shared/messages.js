@@ -22,6 +22,7 @@ const errors = new Map([
   ['删除冲突：该记忆刚刚被修改或已不存在，请刷新后重试。','The memory was changed or deleted. Reload and retry.'],
   ['归档冲突：该条目内容或索引刚发生变化，请刷新后再试。','Entry or index changed. Refresh before archiving.'],
   ['核实冲突：该条目内容或索引刚发生变化，请刷新后再试。','Entry or index changed. Refresh before verifying.'],
+  ['请在个人库打开此页面。','Open this page in your personal library.'],
   ['请从待我关注重新选择一项。','Select an item again in Needs attention.'],
   ['请刷新后重新核对记忆库和环境编号。','Refresh and check the library and environment ID.'],
   ['条目或索引已更新，请重新核对后再切换范围。','Entry or index changed. Review again before changing scope.'],

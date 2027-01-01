@@ -2,49 +2,31 @@
 
 from html import escape
 
-from ui.constants import (
-    APP,
-    CUR_ATTR,
-    LAYERS,
-    LAYER_SHORT,
-    MAX_BODY_CHARS,
-    MAX_DESC_CHARS,
-    MAX_TITLE_CHARS,
-    ROOT_DIR,
-    SKILL_CATS,
-    STATES,
-    _EMPTY_ENTRY,
-)
-from ui import assets as ui_assets
-from ui.assets import load_style
-from unimem.app.editor import EDITORS, editor_state
-from unimem.app.sync_service import hub_state
-from unimem.app.conflicts import conflict_state
-from unimem.app.rules import rules_state
-from unimem.app.reader import reader_state
-from unimem.app.upkeep_service import daily_state
-from unimem.app.review_service import proposals_state
-from unimem.app.import_service import inbox_state
-from unimem.app.activity_service import activity_state
+from ui.constants import _EMPTY_ENTRY
+from ui import assets as ui_assets, shell
 from ui.pages import Page, state_template
-from unimem.app.client_service import clients_page
 from ui.quotas import render_quotas_panel
-
 from ui.skills import render_skills_tab
-from unimem.app.browse import (
-    MemoryFilters, VisibleTopicLinks, filter_and_score, query_plan, top_hit_citations, topic_search_fields,
-)
-from unimem.app.workspace import library_state
-from ui import shell
+
 import environment_scope
 import memory_import
-from markdown_render import query
+from unimem.app import vault_service
+from unimem.app.activity_service import activity_state
+from unimem.app.browse import MemoryFilters, VisibleTopicLinks
+from unimem.app.client_service import clients_page
+from unimem.app.conflicts import conflict_state
+from unimem.app.documents import query
+from unimem.app.editor import EDITORS, editor_state
+from unimem.app.import_service import inbox_state
+from unimem.app.reader import reader_state
+from unimem.app.review_service import proposals_state
+from unimem.app.rules import rules_state
+from unimem.app.sync_service import hub_state
+from unimem.app.upkeep_service import daily_state
+from unimem.app.workspace import library_state
 
 DESKTOP = ui_assets.DESKTOP
 PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
-
-
-from unimem.app import vault_service
 
 
 def configure_ui(*, desktop=False, template=None):
@@ -135,6 +117,12 @@ def render(
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
+    # Reject direct Python requests before resolving the inbox, a proposal or its preview.
+    proposal = review and review[0] == "proposal"
+    if (view in {"l0_review", "memory_import"} or proposal) and (key != "primary" or library.role != "personal"):
+        if data_only:
+            return None
+        return render(libraries, key, token, agent_home=agent_home, error="请在个人库打开此页面。")
     if tab == "memory" and not view:
         reading = bool(topic_path or entry.name or review)
         if reading:
@@ -143,7 +131,6 @@ def render(
                 "proposal": "审批操作约束", "upkeep": "核对整理建议", "sync_issue": "核对同步状态",
                 "restricted": "这条记忆属于其他环境", "error": "无法读取条目",
             }.get(data["kind"], "待我关注")
-
         else:
             data = library_state(key, library, filters, agent_home)
             heading = "搜索结果" if q else "记忆库"
@@ -159,58 +146,38 @@ def render(
             column="" if reading else mount, selected=escape(data.get("selected", "")), reader=mount if reading else "",
         )
     editing = tab == "memory" and view in EDITORS
-    if editing:
-        data = editor_state(library, key, filters, view, entry, topic_path, topic_draft=topic_draft,
-                            index_draft=index_draft, draft_scope=draft_scope, draft_memory_scope=draft_memory_scope,
-                            draft_slug=draft_slug, retry=bool(error))
-        editor = Page("editor", {**data, "desktop": DESKTOP, "error": error})
-        if data_only:
-            return editor.snapshot()
-    elif data_only and tab != "skills" and view != "index":
-        if entry.name or review:
+    if data_only and not editing:
+        if entry.name or review or (topic_path and view != "memory_import"):
             return None
-        if view == "memory_import" and key == "primary":
-            return Page("inbox", inbox_state(library, import_client, topic_path, q)).snapshot()
-        if topic_path:
-            return None
-        panel = _panel(view, libraries, key, filters, agent_home)
-        return panel.snapshot() if panel else None
-    current = environment_scope.current_environment_id()
-    unreadable = []
+        if view == "quotas":
+            return None  # The usage dashboard has its own /api/quotas contract.
+
     if tab == "skills" or view == "index":
+        unreadable = []
         try:
             markdown, topics = library.read_index(enrich=False, unreadable=unreadable)
         except (ValueError, OSError):
             markdown, topics = "", {}
             unreadable.append("MEMORY.md")
+        links = VisibleTopicLinks(library, topics, filters, environment_scope.current_environment_id())
+        if tab == "skills":
+            return render_skills_tab(
+                libraries, key, token, links, q=q, cat=cat, sk_state=sk_state, skill_slug=skill_slug,
+                sub_doc=sub_doc, data_only=data_only, raw_mode=raw_mode, notice=notice,
+                error=error, agent_home=agent_home,
+            )
 
-    if tab == "skills":
-        links = VisibleTopicLinks(library, topics, filters, current)
-        return render_skills_tab(
-            libraries,
-            key,
-            token,
-            links,
-            q=q,
-            cat=cat,
-            sk_state=sk_state,
-            skill_slug=skill_slug,
-            sub_doc=sub_doc,
-            data_only=data_only,
-            raw_mode=raw_mode,
-            notice=notice,
-            error=error,
-            agent_home=agent_home,
-        )
-
-    link_params = dict(library=key, **filters.params())
     heading = MEMORY_HEADINGS.get(view, "记忆库")
     client = ""
-    blocked = data.get("blocked", "") if editing else ""
+    blocked = ""
     if editing:
+        data = editor_state(library, key, filters, view, entry, topic_path, topic_draft=topic_draft,
+                            index_draft=index_draft, draft_scope=draft_scope, draft_memory_scope=draft_memory_scope,
+                            draft_slug=draft_slug, retry=bool(error))
+        reader = Page("editor", {**data, "desktop": DESKTOP, "error": error})
+        blocked = data.get("blocked", "")
         if blocked:
             heading = _blocked_heading(blocked)
-        reader = editor
         error = ""
     elif view == "quotas":
         reader = render_quotas_panel(key, token)
@@ -221,13 +188,13 @@ def render(
         heading = "修订预览"
         reader = Page("review", {"library": key, "cards": [review_preview], "desktop": DESKTOP, "preview": True})
     elif view == "index":
-        link_topics = VisibleTopicLinks(library, topics, filters, current)
-        data = rules_state(library, markdown, link_topics, link_params, raw=raw_mode, failed="MEMORY.md" in unreadable)
+        link_params = dict(library=key, **filters.params())
+        data = rules_state(library, markdown, links, link_params, raw=raw_mode, failed="MEMORY.md" in unreadable)
         reader = Page("rules", {**data, "desktop": DESKTOP})
-        if data_only:
-            return reader.snapshot()
     else:
         reader = _panel(view, libraries, key, filters, agent_home)
+    if data_only:
+        return reader.snapshot() if isinstance(reader, Page) else None
     if view == "vault" and reader is None:
         vault_result = None
         reader = Page("vault", {"denied": True, "desktop": DESKTOP})
