@@ -16,6 +16,7 @@ from library_actions import mount_revision
 import environment_scope
 import audit_log
 import memory_import
+import session_access
 import upkeep
 from markdown_render import hidden, query
 
@@ -47,6 +48,89 @@ def _recent_clients(home):
     except (AttributeError, OSError, TypeError, ValueError):
         # Older or damaged logs must not prevent access to connection settings.
         return set()
+
+
+def _render_session_search_card(token, key, tab, agent_home):
+    """Compact configurable session_search card inside Clients (defaults to cross-project)."""
+    try:
+        st = session_access.status(agent_home)
+    except session_access.SessionError as exc:
+        return (
+            '<section class="ops-callout ops-callout-warn" id="session-search-settings" aria-label="历史会话回查">'
+            f'<div class="activation-head"><strong>历史会话回查</strong><span class="act-meta">{escape(str(exc))}</span></div>'
+            '</section>'
+        )
+    mode = st["mode"]
+    rev = st["revision"]
+    selected_sources = set(st["sources"])
+    exclusions = "\n".join(st.get("exclusions", ()))
+    index_info = st.get("index") or {}
+    mode_specs = (
+        ("all", "跨所有项目", "默认生效。Agent 可跨项目检索已选客户端的历史对话，无需手动添加目录。"),
+        ("project", "仅当前项目", "只允许检索 Agent 当前工作目录内的历史对话，不跨项目。"),
+        ("off", "关闭", "停用 session_search 与 session_read，不向 Agent 暴露会话检索工具。"),
+    )
+    cards = []
+    for val, title, desc in mode_specs:
+        active = mode == val
+        cls = "mode-card is-active" if active else "mode-card"
+        badge = ("默认生效" if st.get("default") and val == "all" else "当前生效") if active else "点击切换"
+        cards.append(f"""
+              <form method="post" action="/agent#session-search-settings">
+                {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
+                {hidden("target", "all")}{hidden("op", "session-search")}
+                {hidden("session_mode", val)}{hidden("session_revision", rev)}
+                <button class="{cls}" type="submit" aria-pressed="{"true" if active else "false"}"{" disabled" if active else ""}>
+                  <div class="mode-card-top">
+                    <strong>{title}</strong>
+                    <span class="mode-card-badge">{badge}</span>
+                  </div>
+                  <p>{desc}</p>
+                </button>
+              </form>""")
+    source_boxes = "".join(
+        f'<label class="session-src-chip"><input type="checkbox" name="source_{k}" value="1"'
+        f'{" checked" if k in selected_sources else ""}><span>{escape(label)}</span></label>'
+        for k, label in session_access.SOURCES.items()
+    )
+    idx_meta = ""
+    if mode == "all":
+        if index_info.get("files"):
+            idx_text = f'已索引 {index_info["projects"]} 个项目 · {index_info["files"]} 份会话'
+        else:
+            idx_text = "首次跨项目搜索时自动按需建立本地索引"
+        idx_meta = f"""
+              <form class="session-index-row" method="post" action="/agent#session-search-settings">
+                {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
+                {hidden("target", "all")}{hidden("op", "session-index")}
+                <span class="act-meta">{escape(idx_text)}</span>
+                <button class="btn btn-ghost btn-compact" type="submit">更新索引</button>
+              </form>"""
+    return f"""
+          <section class="ops-callout ops-callout-info" id="session-search-settings" aria-label="历史会话回查">
+            <div class="activation-head">
+              <strong>历史会话回查</strong>
+              <span class="act-meta">供 Agent 通过 MCP（session_search / session_read）按需核对本机历史对话，不影响普通记忆检索</span>
+            </div>
+            <div class="mode-cards mode-cards-3">{"".join(cards)}</div>
+            <details class="stray-files session-advanced">
+              <summary>来源、排除目录与索引</summary>
+              <form class="session-advanced-form" method="post" action="/agent#session-search-settings">
+                {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
+                {hidden("target", "all")}{hidden("op", "session-search")}
+                {hidden("session_mode", mode)}{hidden("session_revision", rev)}{hidden("session_advanced", "1")}
+                <div class="session-src-grid" role="group" aria-label="允许检索的客户端来源">{source_boxes}</div>
+                <label class="session-excl-field">
+                  <span>排除目录 <small>可选，每行一个绝对路径（含子目录）</small></span>
+                  <textarea name="session_excluded" rows="2" maxlength="16000" spellcheck="false" placeholder="/Users/name/private-project">{escape(exclusions)}</textarea>
+                </label>
+                <div class="session-advanced-actions">
+                  <button class="btn btn-secondary btn-compact" type="submit">保存来源与排除项</button>
+                </div>
+              </form>
+              {idx_meta}
+            </details>
+          </section>"""
 
 
 def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=False):
@@ -362,6 +446,11 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
               </form>
             </div>
           </section>"""
+        session_html = (
+            _render_session_search_card(token, key, tab, agent_home)
+            if key == "primary" and (library is None or library.role == "personal")
+            else ""
+        )
         quick_off = '<button type="button" class="btn btn-secondary btn-compact" data-remove-hooks>批量关闭 Hook</button>' if removable else ""
         sandbox = ('<div class="client-sandbox">隔离试用 · 保存只会修改示例客户端，不影响日用配置。</div>'
                    if os.environ.get("UNIFIED_MEMORY_TRIAL_HOME") else "")
@@ -397,6 +486,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
           {detected_banner}
           {clients_html}
           {activation_html}
+          {session_html}
           {stray_alert}
         </div>"""
         return f"""
@@ -420,6 +510,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
               {detected_banner}
               {clients_html}
               {activation_html}
+              {session_html}
               {stray_alert}
             </div>
           </details>

@@ -298,7 +298,7 @@ class Scenario {
         return q.get("view") || q.get("tab") || q.get("layer") || q.get("lens") || "all";
       });
       const expected = ["all", "attention", "hits", "L0", "L1", "L2", "L3", "L4",
-        "activity", "sessions", "quotas", "skills", "clients", "sync_hub", "index", "l0_review"];
+        "activity", "quotas", "skills", "clients", "sync_hub", "index", "l0_review"];
       const allFit = expected.length === routes.length && expected.every(route => routes.includes(route)) && links.every(e => {
         e.scrollIntoView({block:"nearest"});
         const r = e.getBoundingClientRect();
@@ -729,7 +729,7 @@ class Scenario {
       await this.capture("skills");
       tests.skill_search = await page.locator('input#filter-q[aria-label="搜索技能"]').isVisible();
     });
-    for (const view of ["activity", "sessions", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
+    for (const view of ["activity", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
       await this.step(view, async () => {
         await this.go({ view });
         await page.mouse.move(1, 1);

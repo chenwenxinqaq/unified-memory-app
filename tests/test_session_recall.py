@@ -49,11 +49,18 @@ class TranscriptTests(unittest.TestCase):
 
     def test_default_does_not_discover_logs_or_create_files(self):
         with patch.object(sources.Scan, "files", side_effect=AssertionError):
+            self.assertTrue(access.mcp_enabled(self.project, self.home))
+            st = access.status(self.home)
+            self.assertTrue(st["enabled"])
+            self.assertEqual(st["mode"], "all")
+            self.assertTrue(st["default"])
+        self.assertFalse(access.config_path(self.home).exists())
+        access.configure("off", home=self.home)
+        with patch.object(sources.Scan, "files", side_effect=AssertionError):
             self.assertFalse(access.mcp_enabled(self.project, self.home))
             self.assertFalse(access.status(self.home)["enabled"])
             with self.assertRaises(access.SessionError):
                 self.search()
-        self.assertFalse(access.config_path(self.home).exists())
 
     def test_unknown_launch_directory_cannot_resolve_to_a_grant(self):
         self.enable(allow_mcp=True)

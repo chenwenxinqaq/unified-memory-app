@@ -66,6 +66,11 @@ class InterfaceTests(unittest.TestCase):
         return [t["name"] for t in request("tools/list")["tools"] if t["name"].startswith("session_")]
 
     def test_cli_uses_exact_project_and_limited_context(self):
+        st = self.cli("status")
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["mode"], "all")
+        self.assertTrue(self.cli("search", "薄暮")["hits"])
+        self.cli("mode", "off")
         self.assertFalse(self.cli("status")["enabled"])
         self.cli("search", "薄暮", ok=False)
         self.cli("enable", "--project", self.work, "--source", "codex", "--source", "claude")
@@ -84,8 +89,15 @@ class InterfaceTests(unittest.TestCase):
 
     def test_stdio_no_schema_or_implicit_access_and_immediate_revocation(self):
         with self.mcp() as request:
+            self.assertEqual(self.names(request), ["session_search", "session_read"])
+            ok = request("tools/call", "session_search", query="薄暮")
+            ref = json.loads(ok["content"][0]["text"])["hits"][0]["ref"]
+            self.assertIn("五张", str(request("tools/call", "session_read", ref=ref)))
+            self.cli("mode", "off")
             self.assertEqual(self.names(request), [])
             self.assertTrue(request("tools/call", "session_search", query="薄暮")["isError"])
+            self.cli("mode", "project")
+            self.assertEqual(self.names(request), ["session_search", "session_read"])
             self.cli("enable", "--project", self.work, "--source", "codex")
             self.assertEqual(self.names(request), [])
             self.cli("enable", "--project", self.work, "--source", "codex", "--allow-mcp")

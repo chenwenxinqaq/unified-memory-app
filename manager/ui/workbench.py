@@ -119,8 +119,6 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
     workspace = [("activity", "读写动态", {"view": "activity"}),
                  ("quotas", "Agent 用量", {"view": "quotas"}),
                  ("skills", "技能", {"tab": "skills"})]
-    if key == "primary" and library.role == "personal":
-        workspace.insert(1, ("sessions", "会话查证", {"view": "sessions"}))
     management = [("clients", "客户端接入", {"view": "clients"}),
                   ("sync_hub", "共享与同步", {"view": "sync_hub"}),
                   ("index", "记忆规则与索引", {"view": "index"})]
