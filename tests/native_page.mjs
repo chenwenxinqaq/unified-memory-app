@@ -27,6 +27,9 @@ globalThis.document = {
   createTextNode: data => ({data}),
 };
 
+globalThis.window = {__umemUi:{}};
+await import('../manager/js/panels.js');
+
 const {page, data, csrf, lang, part} = JSON.parse(readFileSync(0, 'utf8'));
 if (!/^[a-z_]+$/.test(page)) throw new Error('Unknown page');
 const view = await import('../manager/js/' + page + '/view.js');

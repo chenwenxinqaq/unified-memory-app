@@ -10,6 +10,15 @@
     return result;
   };
   const paths = {
+    return:'M20 12H4m6-7-7 7 7 7',
+    collection:'m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5',
+    review:'M5 4h14v16H5zM9 9h6M9 13l2 2 4-4',
+    calendar:'M3 5h18v16H3zM7 3v4m10-4v4M3 10h18',
+    cloud:'M7 18h10a5 5 0 1 0-1-10A6 6 0 0 0 4.5 10 4.3 4.3 0 0 0 7 18Z',
+    clients:'M12 16v5M7 8h10v3a5 5 0 0 1-10 0zM9 3v5m6-5v5',
+    skills:'M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z',
+    tag:'M3 4h9l9 9-8 8-10-10zM7 8h.2',
+    send:'M3 11 21 3l-7 18-3-7zM11 14 21 3',
     auto:'M3 4h18v13H3zM8 21h8m-4 0v-4',
     book:'M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1Zm0 0v14',
     split:'M3 4h18v16H3ZM12 4v16',

@@ -56,7 +56,6 @@
     emptyLibrary();
   }
   decorateEmpty(one('.empty-state-card'),'check');
-  decorateEmpty(one('.skills-collection>.empty'),'search');
   decorateEmpty(one('.activity-empty'),'pulse');
   const screen=one('.app-bar')?.dataset.screen;
   if(screen==='upkeep' && !one('.review-card'))decorateEmpty(one('.l0-review-panel'),'check');

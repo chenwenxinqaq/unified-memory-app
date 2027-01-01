@@ -45,7 +45,6 @@ from ui.editor import (
     render_scope_radios,
     render_topic_links_html,
     render_topic_versions_html,
-    skill_entry_link,
     topic_read_error,
 )
 from ui.sync_views import (
@@ -58,11 +57,11 @@ from ui.sync_views import (
 from ui.review_actions import render_l0_review, render_upkeep_panel
 from unimem.app.import_service import inbox_state
 from ui.activity import activity_state, _ref_link
-from ui.pages import Page
+from ui.pages import Page, legacy_header
 from unimem.app.client_service import clients_page
 from ui.quotas import render_quotas_panel
 
-from ui.skills import filter_skills, render_skills_overview, render_skills_tab
+from ui.skills import render_skills_tab
 from ui.navigation import (
     _collect_library_health,
     _desktop_sidebar_badges,
@@ -149,8 +148,8 @@ def render(
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
-    if data_only:
-        if tab != "memory" or entry.name or review:
+    if data_only and tab != "skills":
+        if entry.name or review:
             return None
         if view == "memory_import" and key == "primary":
             return Page("inbox", inbox_state(library, import_client, topic_path, q)).snapshot()
@@ -168,7 +167,7 @@ def render(
     except (ValueError, OSError):
         entries, unreadable = [], ["user-managed/"]
     try:
-        markdown, topics = library.read_index(enrich=show_list or (tab == "skills" and not DESKTOP), unreadable=unreadable)
+        markdown, topics = library.read_index(enrich=show_list, unreadable=unreadable)
     except (ValueError, OSError):
         markdown, topics = "", {}
         unreadable.append("MEMORY.md")
@@ -187,9 +186,7 @@ def render(
             pass
 
     if tab == "skills":
-        links = VisibleTopicLinks(library, topics, filters, current) if DESKTOP else {
-            p: t for p, t in topics.items() if filters.accepts(t, library, current)
-        }
+        links = VisibleTopicLinks(library, topics, filters, current)
         return render_skills_tab(
             libraries,
             key,
@@ -200,6 +197,7 @@ def render(
             sk_state=sk_state,
             skill_slug=skill_slug,
             sub_doc=sub_doc,
+            data_only=data_only,
             raw_mode=raw_mode,
             notice=notice,
             error=error,
@@ -787,6 +785,7 @@ def render(
         web_dialog=workbench.WEB_DIALOG.substitute(),
         active_library=escape(key),
         page_class=page_class,
+        detail_header=legacy_header(DESKTOP, heading, detail_badges, detail_submeta, topbar_cta, detail_toolbar),
         library=escape(library.label),
         home_link=escape(home_link),
         mode_tabs=mode_tabs,

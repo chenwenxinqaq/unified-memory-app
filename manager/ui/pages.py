@@ -21,3 +21,11 @@ class Page:
                 '<noscript>请启用 JavaScript。 / Please enable JavaScript.</noscript></div>'
                 f'<template id="page-state">{escape(payload, quote=False)}</template>'
                 f'<script type="module" src="/js/{escape(self.name)}/main.js"></script>')
+
+
+def legacy_header(desktop, heading, badges, meta, cta, toolbar):
+    """Fallback for pages that have not yet moved their header to native modules."""
+    prefix, actions = ("sheet-head ", "sheet-actions ") if desktop else ("", "")
+    return (f'<div class="{prefix}detail-header"><div class="detail-heading-wrap">{badges}'
+            f'<h1 class="detail-title" id="detail-title" tabindex="-1">{escape(heading)}</h1>{meta}</div>'
+            f'<div class="{actions}detail-actions">{cta} {toolbar}</div></div>')

@@ -49,7 +49,8 @@ export function createView(language = document.documentElement.lang) {
     h('form', {class:cls || null, action, method:'post'}, fields(data), body);
   const link = (href, label, cls, attrs) => h('a', {class:cls || null, href, ...attrs}, label);
   const button = (label, cls, attrs) => h('button', {class:cls, type:'submit', ...attrs}, label);
-  return {h, fields, post, button, link, localize, text: value => valueOf(value, language)};
+  const glyph = (...args) => window.__umemUi.controls.glyph(...args);
+  return {h, fields, post, button, link, glyph, localize, text: value => valueOf(value, language)};
 }
 
 export function query(fields, hash = '') {

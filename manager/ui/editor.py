@@ -13,7 +13,6 @@ from ui.constants import (
     MAX_BODY_CHARS,
     MAX_DESC_CHARS,
     MAX_TITLE_CHARS,
-    SKILL_CATS,
 )
 import environment_scope
 import unimem_engine as engine
@@ -576,41 +575,6 @@ def entry_link(item, href, is_user, selected, sort_by="updated", now_dt=None, hi
           {time_html}
         </div>
         {summary}
-      </a></li>"""
-
-
-def skill_entry_link(sk, href, selected, highlight_terms=()):
-    current = CUR_ATTR if selected else ""
-    cat_label, badge_layer, _ = SKILL_CATS.get(sk["category"], ("通用", "L2", ""))
-    from ui.chrome import glyph
-    enabled = sk["enabled"]
-    status = "已启用" if enabled else "已停用"
-    mode = "on" if enabled else "off"
-    title_html = _highlight_raw(sk["name"], highlight_terms)
-    snippet = format_card_snippet(sk["description"], highlight_terms) if sk["description"] else "暂无说明"
-    # A stable visual identity, independent of search order or how many rows are displayed.
-    icon_names = ("branch", "skills", "folder", "tag", "file", "target", "bolt", "calendar", "review", "cloud")
-    code = sum((i+1) * ord(ch) for i, ch in enumerate(sk["folder"]))
-    icon = "collection" if sk["category"] == "infra" else icon_names[code % len(icon_names)]
-    for word, symbol in (("calendar", "calendar"), ("code", "branch"), ("design", "skills"),
-                         ("diagram", "grid"), ("review", "review"), ("writing", "file"),
-                         ("memory", "collection"), ("lark-", "send"), ("drive", "cloud")):
-        if word in sk["folder"]:
-            icon = symbol
-            break
-    agents = sk.get("agents", {})
-    attached = sum(state in {"linked", "managed_copy"} for state in agents.values())
-    mounts = f'<span class="skill-mount">{glyph("clients", 14)} 挂载 {attached}/{len(agents)}</span>' if agents else ""
-    return f"""
-      <li><a class="entry-link" href="{escape(href)}#detail-title"{current}>
-        <div class="entry-card-head">
-          <span class="skill-sign color-{code % 6}">{glyph(icon,21)}</span>
-          <strong class="entry-title">{title_html}</strong>
-          <span class="skill-state {mode}">{status}</span>
-        </div>
-        <p class="entry-desc">{snippet}</p>
-        <div class="skill-foot"><span class="layer-badge layer-{badge_layer}">{escape(cat_label)}</span>
-          {mounts}{glyph("arrow",15)}</div>
       </a></li>"""
 
 

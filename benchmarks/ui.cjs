@@ -726,8 +726,25 @@ class Scenario {
     }
     await this.step("skills", async () => {
       await this.go({ tab: "skills" });
+      await page.locator(".skills-collection").waitFor();
       await this.capture("skills");
       tests.skill_search = await page.locator('input#filter-q[aria-label="搜索技能"]').isVisible();
+      const switcher = page.locator("[data-layout=grid]");
+      await switcher.focus();
+      await page.keyboard.press("ArrowRight");
+      tests.skill_layout = await page.locator(".skills-collection.as-list [data-layout=list][aria-pressed=true]").count() === 1;
+      await page.keyboard.press("ArrowLeft");
+      await page.locator(".skills-collection .entry-link[href*='skill=sample-check']").click();
+      await page.locator(".skill-guide article").waitFor();
+      tests.skill_outline = await page.locator(".skill-guide .toc-jump").isVisible() &&
+        await page.locator(".skill-guide pre code").textContent() === "完成";
+      await page.locator(".skill-guide .prose a").first().click();
+      await page.locator(".skill-guide .prose h2").waitFor();
+      tests.skill_guide = await page.locator(".skill-guide .prose h2").textContent() === "附录";
+      await page.locator('.detail-actions a[href*="raw=1"]').click();
+      tests.skill_raw = (await page.locator("pre.markdown-raw").textContent()).includes("[清单](SKILL.md)");
+      await page.locator(".skill-back").click();
+      await page.locator(".skills-collection").waitFor();
     });
     for (const view of ["activity", "quotas", "clients", "sync_hub", "index", "upkeep"]) {
       await this.step(view, async () => {
@@ -1023,6 +1040,13 @@ class Scenario {
     await page.locator("#brief-title").waitFor();
     tests.locale_reader = (await page.locator("#brief-title").textContent()).includes("Summary");
     await this.screenshot("english");
+    await this.go({tab:"skills", notice:"skill_enabled"});
+    const receipt = page.locator("#feedback");
+    tests.skill_receipt = await receipt.innerText() === "Skill enabled and synced to connected clients." &&
+      await select("zh-CN") && await receipt.innerText() === "技能已启用并同步到已连通客户端。" &&
+      await select("en") && await receipt.innerText() === "Skill enabled and synced to connected clients.";
+    await this.go({tab:"skills", notice:"skill_disabled"});
+    tests.skill_disabled = await receipt.innerText() === "Skill disabled and removed from connected clients.";
     await this.go({ view:"new" });
     const field = this.editor.locator("#body");
     const draft = "新建\n\n# 保存\n\nDraft";

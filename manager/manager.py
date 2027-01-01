@@ -112,7 +112,6 @@ from views import (  # noqa: E402
     display_remote_url,
     entry_link,
     filter_and_score,
-    filter_skills,
     library_nav_html,
     load_script,
     load_style,
@@ -130,13 +129,11 @@ from views import (  # noqa: E402
     render_memory_editor_html,
     render_scope_radios,
     render_share_dialog_html,
-    render_skills_overview,
     render_skills_tab,
     render_sync_hub_html,
     render_topic_links_html,
     render_topic_versions_html,
     render_upkeep_panel,
-    skill_entry_link,
     top_hit_citations,
     topic_read_error,
     topic_search_fields,
@@ -475,8 +472,9 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/api/page":
                 if view == "sessions":
                     return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
-                if (tab != "memory" or any(k in params for k in ("entry", "starter", "raw")) or reviews
-                        or (topic_path and view != "memory_import")):
+                if (any(k in params for k in ("entry", "starter")) or reviews
+                        or (tab == "skills" and (view or topic_path or (not skill_slug and (sub_doc or raw_mode))))
+                        or (tab == "memory" and ("raw" in params or (topic_path and view != "memory_import")))):
                     return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
                 if key != "primary" or self.libraries[key].role != "personal":
@@ -1262,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
         doc = fields.get("doc", "") if slug else ""
         raw = fields.get("raw") == "1"
         try:
-            if key != "primary":
+            if key != "primary" or self.libraries[key].role != "personal":
                 raise InvalidEntry("请在个人库管理本机技能的启用状态。")
             control.set_skill_enabled(folder, op == "enable", home=getattr(self.server, "agent_home", None))
         except (RuntimeError, ValueError, OSError, SystemExit) as exc:

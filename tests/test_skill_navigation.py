@@ -1,6 +1,7 @@
 """Exercise the skill browser across filtered lists, Markdown links and mounts."""
 
 from html import unescape
+import json
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,8 @@ sys.path.insert(0, str(CODE / "manager"))
 import manager  # noqa: E402
 from unimem.app import control  # noqa: E402
 from unimem.features.clients import skills as client_skills, state as client_state  # noqa: E402
+from tests.native_page import rendered, state
+from unimem.app import skills_service
 from ui import assets, skills  # noqa: E402
 
 
@@ -61,9 +64,9 @@ class SkillNavigationTests(unittest.TestCase):
     def render(self, *, desktop=True, key="primary", **params):
         template = CODE / "manager" / ("desktop.html" if desktop else "page.html")
         manager.configure_ui(desktop=desktop, template=Template(template.read_text(encoding="utf-8")))
-        return skills.render_skills_tab(
+        return rendered(skills.render_skills_tab(
             self.libraries, key, "test", {"methods/doc.md": None}, agent_home=self.home, **params,
-        )
+        ))
 
     def assert_link(self, html, **params):
         links = [
@@ -74,7 +77,7 @@ class SkillNavigationTests(unittest.TestCase):
 
     def test_filtered_list_uses_counts_for_the_other_active_filters(self):
         with patch("unimem.app.client_service.panel_state") as panel, patch.object(
-            skills, "filter_skills", wraps=skills.filter_skills
+            skills_service, "filter_skills", wraps=skills_service.filter_skills
         ) as score:
             page = self.render(**self.filters)
             panel.assert_not_called()
@@ -115,6 +118,37 @@ class SkillNavigationTests(unittest.TestCase):
         self.assertIn("清除筛选", empty)
         self.assert_link(empty, library="primary", tab="skills")
         self.assertNotIn("全部启用", empty)
+
+    def test_snapshot_is_scoped_and_markdown_is_text(self):
+        source = self.root / "skills" / "debug" / "SKILL.md"
+        source.write_text("# New\n\n[bad](javascript:alert) [good](https://example.org) <script>opaque</script>\n"
+                          "## More\n\n| Left | Right |\n| --- | --- |\n| A | B |\n"
+                          "## End\n\n```html\n</template>\n```\n", encoding="utf-8")
+        html = manager.render(self.libraries, "primary", "sensitive-token", tab="skills", skill_slug="debug",
+                              agent_home=self.home)
+        snapshot = manager.render(self.libraries, "primary", "sensitive-token", tab="skills", skill_slug="debug",
+                                  agent_home=self.home, data_only=True)
+        self.assertEqual(snapshot, state(html))
+        encoded = json.dumps(snapshot)
+        self.assertNotIn(str(self.home), encoded)
+        self.assertNotIn("sensitive-token", encoded)
+        self.assertNotIn("source_path", encoded)
+        doc = rendered(html, lang="en")
+        self.assertIn("Table of contents", doc)
+        self.assertIn("<td>B</td>", doc)
+        self.assertIn("&lt;script&gt;opaque", doc)
+        self.assertNotIn('href="javascript:', doc)
+        self.assertIn('rel="noopener noreferrer"', doc)
+        self.assertIn("&lt;/template&gt;", doc)
+
+    def test_skill_request_errors_follow_language_and_preserve_unknown_details(self):
+        for error, expected in (
+            ("技能操作或筛选条件无效。", "Invalid skill action or filter."),
+            ("操作未完成：请在个人库管理本机技能的启用状态。", "Action incomplete. Manage local skills from the personal library."),
+            ("操作未完成：演示 <example>", "Action incomplete. 演示 &lt;example&gt;"),
+        ):
+            html = manager.render(self.libraries, "primary", "tok", tab="skills", error=error, agent_home=self.home)
+            self.assertIn(expected, rendered(html, lang="en"))
 
     def test_local_state_notice_and_document_boundary(self):
         self.assertIn("自行用 Git", self.render())
@@ -183,7 +217,7 @@ class SkillToggleTests(unittest.TestCase):
     def test_toggle_preserves_filters_on_success_and_failure_and_rejects_other_libraries(self):
         from unittest.mock import Mock
         handler = manager.Handler.__new__(manager.Handler)
-        handler.server = Mock(libraries={"primary": object(), "team": object()})
+        handler.server = Mock(libraries={"primary": Mock(role="personal"), "team": Mock(role="shared")})
         handler.respond, handler.page = Mock(), Mock()
         fields = dict(folder="demo", op="enable", q="a & b", cat="general", sk_state="disabled",
                       doc="docs/note.md", raw="1")

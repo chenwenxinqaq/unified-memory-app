@@ -91,6 +91,12 @@ def seed(source, directory, env):
         return data
 
     cli("init")
+    demo = Path(env["UNIFIED_MEMORY_ROOT"]) / "skills" / "sample-check"
+    demo.mkdir(parents=True)
+    (demo / "SKILL.md").write_text(
+        "---\nname: sample-check\ndescription: 核对发布清单\n---\n# 核对清单\n\n[附录](guide.md)\n"
+        "## 内容\n\n**产品** 与 `构建`\n\n## 结果\n\n```txt\n完成\n```\n", encoding="utf-8")
+    (demo / "guide.md").write_text("# 附录\n\n[清单](SKILL.md)", encoding="utf-8")
     for i, (layer, title, description, scope, body) in enumerate(MEMORIES):
         if i == 8:
             # A real AI write and a staged proposal, leaving the 12 visible memories intact.

@@ -1,0 +1,26 @@
+import { labels } from '../shared/i18n.js';
+
+export const t = labels({
+  title:['技能中心','Skills'], browse:['技能浏览','Browse skills'], category:['技能类别','Skill categories'],
+  states:['技能状态','Skill status'], count:['技能 · {0}','Skills · {0}'], clear:['清除筛选','Clear filters'],
+  all:['全部','All'], enabled:['已启用','Enabled'], disabled:['已停用','Disabled'],
+  infra:['核心/基建','Infrastructure'], general:['通用辅助','General'],
+  empty:['当前记忆库还没有技能。','No skills in this library yet.'],
+  none:['没有匹配的技能，试试清空搜索或切换分类。','No skills match. Clear the search or choose a different category.'],
+  widen:['保留关键词，放宽筛选','Keep the search and clear filters'],
+  description:['暂无说明','No description'], mounted:['挂载 {0}/{1}','Attached {0}/{1}'],
+  layout:['技能布局','Skill layout'], grid:['卡片视图','Grid view'], list:['列表视图','List view'],
+  enableAll:['全部启用','Enable all'], disable:['停用此技能','Disable skill'], enable:['启用此技能','Enable skill'],
+  local:['启用状态仅保存在本机。自定义技能不自动提交，请自行用 Git 管理源码和资源。',
+    'Skills are enabled locally. Manage custom skill files and assets in Git yourself.'],
+  shared:['此处仅浏览当前库的技能。请在个人库管理本机启用状态。','Browse this library’s skills here. Manage local settings in your personal library.'],
+  issue:['无法读取技能文档','Could not read the skill document'],
+  unreadable:['找不到请求的技能 Markdown 文件。','The requested Markdown file is unavailable.'],
+  missing:['当前记忆库中找不到此技能。','This skill was not found in the current library.'],
+  back:['技能列表','All skills'], main:['返回 SKILL.md','Back to SKILL.md'],
+  read:['阅读视图','Reading view'], raw:['查看源码','View source'],
+  clients:['客户端挂载','Client attachments'], manage:['管理客户端','Manage clients'],
+  linked:['✓ {0} 已挂载','✓ {0} linked'], managed_copy:['✓ {0} 托管副本','✓ {0} managed copy'],
+  linked_other:['! {0} 已链接其他来源','! {0} linked elsewhere'], broken_link:['! {0} 链接失效','! {0} broken link'],
+  standalone:['! {0} 独立副本','! {0} independent copy'], absent:['○ {0} 未挂载','○ {0} not linked'],
+});
