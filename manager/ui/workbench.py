@@ -6,7 +6,7 @@ from string import Template
 
 from ui.constants import CUR_ATTR, LAYER_SHORT, NAV_ICONS
 import agent_quota
-import vault_view
+from unimem.app import vault_service
 import environment_scope
 import upkeep
 from ui import attention, chrome
@@ -123,7 +123,7 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
     management = [("clients", "客户端接入", {"view": "clients"}),
                   ("sync_hub", "共享与同步", {"view": "sync_hub"}),
                   ("index", "记忆规则与索引", {"view": "index"})]
-    if key == 'primary' and library.role == 'personal' and vault_view.enabled():
+    if key == 'primary' and library.role == 'personal' and vault_service.enabled():
         management.insert(1, ('vault', '密钥箱', {'view': 'vault'}))
     for name, text, fields in workspace + management:
         glyph = "sync" if name == "sync_hub" else name

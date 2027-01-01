@@ -39,7 +39,7 @@ MODULE_NAMES = {
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
     "upkeep": ('i18n', 'main', 'view'),
-    "vault": ('settings',),
+    "vault": ('i18n', 'main', 'settings', 'view'),
 }
 MODULES = {
     f"/js/{group}/{name}.js": SCRIPTS_DIR / group / f"{name}.js"

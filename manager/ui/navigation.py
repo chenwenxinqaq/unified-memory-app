@@ -5,7 +5,7 @@ from html import escape
 from ui.constants import CUR_ATTR, NAV_ICONS
 from unimem.app import sync_status
 import agent_quota
-import vault_view
+from unimem.app import vault_service
 import l0_guard
 from markdown_render import query
 
@@ -40,7 +40,7 @@ def desktop_navigation(key, selected, *, back_href="", back_label="", current_la
         ("管理", "clients", "客户端接入", {"view": "clients"}),
         ("", "sync", "共享与同步", {"view": "sync_hub"}),
     ])
-    if key == 'primary' and vault_view.enabled():
+    if key == 'primary' and vault_service.enabled():
         routes.append(('', 'vault', '密钥箱', {'view': 'vault'}))
     links = []
     section = "记忆库"
@@ -98,7 +98,7 @@ def web_navigation(key, active=""):
     ]
     if key == "primary":
         links.append(("待确认的约束", "l0_review"))
-    if key == 'primary' and vault_view.enabled():
+    if key == 'primary' and vault_service.enabled():
         links.append(('密钥箱', 'vault'))
     return "".join(
         f'<a href="{escape(query(library=key, view=view))}#detail-title"{CUR_ATTR if view == active else ""}>{title}</a>'

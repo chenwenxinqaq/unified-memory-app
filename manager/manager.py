@@ -53,7 +53,7 @@ import secret_guard  # noqa: E402
 from unimem.app import session_service  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
-import vault_view  # noqa: E402
+from unimem.app import vault_service  # noqa: E402
 import upkeep  # noqa: E402
 from async_sync import AsyncSyncScheduler, record_external_result  # noqa: E402
 from markdown_render import (  # noqa: E402
@@ -290,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
 
     def wants_editor_reply(self):
-        return (getattr(self, "path", "") in {"/save", "/save_index", "/memory_import", "/l0_review",
+        return (getattr(self, "path", "") in {"/vault", "/save", "/save_index", "/memory_import", "/l0_review",
                                               "/resolve_conflict", "/upkeep", "/verify_topic", "/verify_note"}
                 and getattr(self, "command", "") == "POST"
                 and self.headers.get("Accept") == "application/json")
@@ -674,10 +674,15 @@ class Handler(BaseHTTPRequestHandler):
             if key != 'primary' or getattr(self.libraries.get(key), 'role', '') != 'personal':
                 self.respond(HTTPStatus.FORBIDDEN, '密钥箱仅在个人统一记忆中使用。', 'text/plain; charset=utf-8')
                 return
-            target = 'sync_hub' if fields.get('op') in ('configure', 'disable') else 'vault'
+            settings = fields.get('op') in ('configure', 'disable') or (
+                fields.get('op') == 'auto_sync' and fields.get('return_view') == 'sync_hub')
+            target = 'sync_hub' if settings else 'vault'
             try:
-                result = vault_view.action(fields)
-                self.page(key=key, view=target, vault_result=result, notice='密钥箱操作完成，密码未缓存。')
+                result = vault_service.action(fields)
+                if self.wants_editor_reply():
+                    return self.respond_json(HTTPStatus.OK, {"result": result, "state": vault_service.panel_state()})
+                self.page(key=key, view=target, vault_result=None if settings else result,
+                          notice='密钥箱操作完成，密码未缓存。')
             except (ValueError, OSError, subprocess.SubprocessError):
                 self.page(HTTPStatus.BAD_REQUEST, key=key, view=target, error='密钥箱操作未完成。请检查密码、条目 ID、JSON 内容及同步状态；远端若有更新，先保留本地修改再处理冲突。')
             return

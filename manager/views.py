@@ -13,6 +13,7 @@ Domain-specific renderers live under ``manager/ui/``:
 
 from datetime import datetime
 from itertools import chain
+import json
 from html import escape
 from pathlib import Path
 
@@ -87,7 +88,7 @@ PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
 
 
 from ui import chrome
-import vault_view
+from unimem.app import vault_service
 
 
 def configure_ui(*, desktop=False, template=None):
@@ -99,6 +100,8 @@ def configure_ui(*, desktop=False, template=None):
 
 
 def _panel(view, libraries, key, filters, agent_home):
+    if view == "vault" and key == "primary" and libraries[key].role == "personal":
+        return Page("vault", {**vault_service.panel_state(), "desktop": DESKTOP}, native_header=True)
     if view == "upkeep":
         return Page("upkeep", {**daily_state(key, libraries[key], agent_home), "desktop": DESKTOP}, native_header=True)
     if view == "l0_review":
@@ -497,7 +500,10 @@ def render(
         reader = render_quotas_panel(key, token)
     elif view == 'vault':
         heading = '密钥箱'
-        reader = vault_view.render_panel(token, key, result=vault_result)
+        reader = _panel(view, libraries, key, filters, agent_home)
+        if reader is None:
+            vault_result = None
+            reader = Page("vault", {"denied": True, "desktop": DESKTOP}, native_header=True)
     elif view == "clients":
         heading = "客户端接入"
         reader = _panel(view, libraries, key, filters, agent_home)
@@ -660,6 +666,10 @@ def render(
     native_header = isinstance(reader, Page) and reader.native_header
     if isinstance(reader, Page):
         reader = reader.mount(token)
+        if view == "vault" and vault_result is not None:
+            # Legacy form POST only. Keep its one-time result outside reusable page data.
+            result = json.dumps(vault_result, ensure_ascii=False, indent=2, allow_nan=False)
+            reader += f'<template id="vault-response">{escape(result, quote=False)}</template>'
     elif editor_html:
         reader += '<script type="module" src="/js/shared/legacy-forms.js"></script>'
 

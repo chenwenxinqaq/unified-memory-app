@@ -32,7 +32,12 @@ export function mount(render, setup) {
     warning = notice = null;
     slot.replaceChildren(...[tree].flat(Infinity).filter(v => v != null && typeof v !== 'boolean'));
     document.addEventListener('umem:languagechange', () => ui.localize(document.documentElement.lang), {signal});
-    setup?.(slot, snapshot.data, {signal, ui, refresh});
+    const replace = data => {
+      if (signal.aborted) return;
+      request?.abort();
+      show({page, data});
+    };
+    setup?.(slot, snapshot.data, {signal, ui, refresh, replace});
     const target = document.getElementById(location.hash.slice(1));
     if (target && slot.contains(target)) target.scrollIntoView({block:'start'});
   }

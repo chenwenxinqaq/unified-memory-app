@@ -16,7 +16,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'mcp'), str(ROOT / 'manager')]
 import vault
-from unimem.app.vault_service import settings
+from unimem.app import vault_service
+from unimem.app.vault_service import settings, panel_state
 from tests.native_page import rendered, view
 
 PASSWORD = 'synthetic-test-password'
@@ -230,13 +231,13 @@ class VaultTests(unittest.TestCase):
             vault.mcp_call('vault_read', {'id': 'qq-mail'})
 
     def test_ui_does_not_echo_master_password_and_escapes_secret(self):
-        import vault_view
         self.initialized()
         with patch('vault.Vault', return_value=self.v):
-            html = vault_view.render('csrf-test', result={'secret': '<script>test</script>'})
+            html = view('vault', panel_state(), 'csrf-test')
         self.assertNotIn(PASSWORD, html)
-        self.assertNotIn('<script>test</script>', html)
-        self.assertIn('&lt;script&gt;', html)
+        self.assertNotIn(SECRET, html)
+        self.assertIn('autocomplete="new-password"', html)
+        self.assertIn('id="vault-receipt" hidden', html)
         self.assertIn('type="password"', html)
 
     def test_cli_status_and_help_do_not_load_crypto(self):
@@ -247,6 +248,26 @@ class VaultTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/memoryctl.py'), 'vault', 'get', 'x'], env=env, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(PASSWORD, result.stderr)
+
+    def test_direct_render_outside_personal_vault_cannot_show_controls_or_receipts(self):
+        import manager
+        from tests.native_page import state
+        root = self.root / "team"
+        root.mkdir()
+        (root / "MEMORY.md").write_text("# Test memory\n", encoding="utf-8")
+        team = manager.Library(root, "Test team", role="shared", library_id="team")
+        with patch.object(vault_service, "panel_state", side_effect=AssertionError("private state")):
+            for key in ("team", "primary"):
+                kwargs = dict(view="vault", agent_home=self.root, vault_result={"secret": SECRET})
+                html = manager.render({key: team}, key, "csrf-test", **kwargs)
+                self.assertIsNone(manager.render({key: team}, key, "csrf-test", **kwargs, data_only=True))
+                self.assertNotIn(SECRET, html)
+                self.assertNotIn('id="vault-response"', html)
+                snapshot = state(html)
+                self.assertTrue(snapshot["data"]["denied"])
+                panel = view("vault", snapshot["data"], lang="en")
+                self.assertIn("personal library", panel)
+                self.assertNotIn("<form", panel)
 
     def test_http_vault_requires_csrf_and_same_origin(self):
         import manager
@@ -290,23 +311,62 @@ class VaultTests(unittest.TestCase):
                     self.assertIn('qq-mail', html)
                     self.assertNotIn(PASSWORD, html)
                     self.assertNotIn(SECRET, html)
+                from tests.native_page import state
+                with urlopen(base + '/api/page?view=vault') as response:
+                    page = json.load(response)
+                    self.assertEqual(page["page"], "vault")
+                    self.assertEqual(set(page["data"]), {"desktop", "enabled", "auto_sync", "dirty", "initialized"})
+                    self.assertTrue(page["data"]["initialized"])
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(state(html), page)
+                self.assertNotIn("qq-mail", json.dumps(page))
+                self.v.put(PASSWORD, 'special', {'secret': '</template><script>test</script>'})
+                fields.update(action="read", id="special")
+                with urlopen(Request(base + '/vault', data=urlencode(fields).encode())) as response:
+                    html = response.read().decode()
+                    self.assertNotIn('<script>test</script>', html)
+                    self.assertIn('&lt;/template&gt;&lt;script&gt;', html)
+                    self.assertNotIn('test</script>', json.dumps(state(html)))
+                headers = {"Accept": "application/json", "Origin": base}
+                fields.update(id="qq-mail")
+                with urlopen(Request(base + '/vault', data=urlencode(fields).encode(), headers=headers)) as response:
+                    receipt = json.load(response)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    self.assertNotIn(PASSWORD, json.dumps(receipt))
+                    self.assertIn(SECRET, json.dumps(receipt["result"]))
+                    self.assertNotIn(SECRET, json.dumps(receipt["state"]))
+                    self.assertNotIn("discovery", receipt["state"])
+                for route in ("/?view=vault", "/api/page?view=vault", "/api/page?view=sync_hub"):
+                    with urlopen(base + route) as response:
+                        fresh = response.read().decode()
+                        for marker in (SECRET, PASSWORD, "qq-mail", "vault-response"):
+                            self.assertNotIn(marker, fresh)
+                for bad, status in ((dict(master_password="wrong"), 400), (dict(csrf="invalid"), 403),
+                                    (dict(library="missing"), 409)):
+                    request = Request(base + "/vault", data=urlencode({**fields, **bad}).encode(), headers=headers)
+                    with self.assertRaises(HTTPError) as caught:
+                        urlopen(request)
+                    self.assertEqual(caught.exception.code, status)
+                    error = caught.exception.read().decode()
+                    self.assertNotIn(SECRET, error)
+                    self.assertNotIn(PASSWORD, error)
+                    self.assertNotIn("wrong", error)
         finally:
             server.shutdown()
             server.server_close()
             thread.join()
 
     def test_vault_is_a_fragment_and_disabled_config_is_in_sync_settings(self):
-        import vault_view
         self.initialized()
         with patch('vault.Vault', return_value=self.v):
-            panel = vault_view.render_panel('csrf-test')
+            panel = view('vault', panel_state(), 'csrf-test')
             self.assertNotIn('<html', panel)
             self.assertNotIn('<head', panel)
             self.assertNotIn('<style', panel)
             self.assertIn('hub-section', panel)
             self.v.disable()
-            self.assertFalse(vault_view.enabled())
-            self.assertIn('配置', vault_view.render_panel('csrf-test'))
+            self.assertFalse(vault_service.enabled())
+            self.assertIn('配置', view('vault', panel_state(), 'csrf-test'))
             setup = view("sync", settings(), "csrf-test", part="settings")
             self.assertIn('连接仓库并启用密钥箱', setup)
             self.assertNotIn('master_password', setup)
@@ -567,15 +627,14 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(res_on['vault']['dirty'])
 
     def test_ui_toggle_auto_sync(self):
-        import vault_view
         self.initialized()
         with patch('vault.Vault', return_value=self.v):
             self.assertIn('自动同步：已关闭（默认）', view("sync", settings(), "csrf-test", part="settings"))
-            self.assertIn('自动同步：已关闭（默认）', vault_view.render_panel('csrf-test'))
-            res = vault_view.action({'op': 'auto_sync', 'auto_sync': 'true'})
+            self.assertIn('自动同步：已关闭（默认）', view('vault', panel_state(), 'csrf-test'))
+            res = vault_service.action({'op': 'auto_sync', 'auto_sync': 'true'})
             self.assertTrue(res['auto_sync'])
             self.assertIn('自动同步：已开启', view("sync", settings(), "csrf-test", part="settings"))
-            self.assertIn('自动同步：已开启', vault_view.render_panel('csrf-test'))
+            self.assertIn('自动同步：已开启', view('vault', panel_state(), 'csrf-test'))
 
 
 if __name__ == '__main__':
