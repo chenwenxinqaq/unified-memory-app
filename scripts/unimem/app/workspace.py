@@ -174,4 +174,4 @@ def library_state(key, library, filters, agent_home=None):
     data = column_state(key, library, filters, results, overview.signals, current, now,
                         tasks=overview.tasks(key, filters), incomplete=overview.unreadable)
     data.update(overview=_summary(key, overview), unreadable=unreadable)
-    return data, overview
+    return data

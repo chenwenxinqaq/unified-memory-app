@@ -18,6 +18,7 @@
   "scripts/unimem/app/rules.py",
   "scripts/unimem/app/session_service.py",
   "scripts/unimem/app/sharing.py",
+  "scripts/unimem/app/shell.py",
   "scripts/unimem/app/signals.py",
   "scripts/unimem/app/skills_service.py",
   "scripts/unimem/app/sync_service.py",

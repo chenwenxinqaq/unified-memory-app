@@ -1,4 +1,3 @@
-import { serverMessage } from '../shared/messages.js';
 import { mount } from '../shared/page.js';
 import { guardDrafts } from '../shared/drafts.js';
 import { render } from './view.js';
@@ -63,12 +62,6 @@ function filePicker(input, {ui, signal}) {
 }
 
 mount(render, (root, data, context) => {
-  const feedback = document.getElementById('feedback');
-  if (feedback) {
-    const source = window.__umemUi.sourceLabel(feedback);
-    feedback.setAttribute('translate', 'no');
-    feedback.replaceChildren(context.ui.h('span', null, serverMessage(source)));
-  }
   if (data.error) return;
   window.__umemUi.decorateEmpty(root.querySelector('.import-queue > .empty'), 'folder');
   filePicker(root.querySelector('[data-import-file]'), context);

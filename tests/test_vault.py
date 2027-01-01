@@ -290,12 +290,12 @@ class VaultTests(unittest.TestCase):
                     self.assertEqual(response.headers['Cache-Control'], 'no-store')
                     self.assertNotIn(SECRET, html)
                     self.assertIn('Unified Memory', html)
+                    html = rendered(html)
                     self.assertIn('view=sync_hub', html)
                     self.assertNotIn('/vault.css', html)
                     self.assertIn('view=vault', response.url)
-                    if (ROOT / 'manager/ui/workbench.py').exists():
-                        self.assertIn('id="wb-rail"', html)
-                        self.assertIn('data-screen="vault"', html)
+                    self.assertIn('id="wb-rail"', html)
+                    self.assertIn('data-screen="vault"', html)
                 with urlopen(base + '/?library=primary&view=sync_hub') as response:
                     html = rendered(response.read().decode())
                     self.assertIn('id="vault-settings"', html)

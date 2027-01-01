@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 import manager
-from tests.native_page import selected, rendered
+from tests.native_page import framed, selected, rendered, state
 import unimem_engine as engine
 import memory_query
 from ui import assets
@@ -140,6 +140,16 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 self.fetch(path)
             self.assertEqual(fault.exception.code, 400)
 
+    def test_unknown_view_rejected_before_mount_with_library_shell(self):
+        from tests.native_page import shell_state
+        self.start()
+        with self.assertRaises(HTTPError) as error:
+            self.fetch("/?view=old_screen")
+        self.assertEqual(error.exception.code, 400)
+        self.assertEqual(shell_state(error.exception.read().decode())["screen"], "library")
+        self.assertIn('class="trail-current">记忆库</span>', self.render(view="old_screen"))
+        self.assertIsNone(manager.render(self.libs, "primary", "tok", view="old_screen", data_only=True))
+
     def test_blocked_editor_title_and_chrome_follow_access(self):
         for desktop in (True, False):
             self.configure(desktop)
@@ -230,14 +240,14 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 with self.subTest(desktop=desktop, key=key), patch("audit_log.read_events", return_value=events):
                     with patch.object(library, "list", side_effect=AssertionError("scanned notes")), \
                          patch.object(library, "read_index", wraps=library.read_index) as index:
-                        editor = manager.render(self.libs, key, "tok", view="new", agent_home=self.home)
+                        editor = framed(manager.render(self.libs, key, "tok", view="new", agent_home=self.home))
                         index.assert_not_called()
                     self.assertIn('class="wb-device" aria-busy="true"', editor)
                     self.assertIn("desk-a</span> · 7 天活跃 …", editor)
                     self.assertIn(f'data-summary-url="/?view=overview&amp;library={key}"', editor)
                     summary = manager.render(self.libs, key, "tok", agent_home=self.home)
-                    self.assertNotIn('class="wb-device" aria-busy="true"', summary)
-                    self.assertIn(f"desk-a</span> · 7 天活跃 {expected} 端", summary)
+                    self.assertEqual(state(summary)["data"]["overview"]["clients"], expected)
+                    self.assertNotIn('data-summary-url=', framed(summary))
 
     def test_missing_topic_is_not_global(self):
         (self.lib.root / "methods/other.md").unlink()
@@ -350,7 +360,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
             lint.assert_not_called()
         html = self.render()
         self.assertIn('aria-label="待处理事项"', html)
-        self.assertEqual(html.count("1 条已过期"), 1)
+        self.assertEqual(state(manager.render(self.libs, "primary", "tok"))["data"]["overview"]["expired"], 1)
         self.assertIn(dict(library="primary", window="expired"), self.links(html))
 
     def test_web_reader_renders_only_the_open_item_and_restores_filtered_results(self):
@@ -433,7 +443,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
                  patch("views.clients_page", side_effect=AssertionError("eager clients")):
                 home = self.render()
                 self.assertIn('view=activity', home)
-                self.assertEqual(home.count("1 条已过期"), 1)
+                self.assertEqual(home.count('data-count="attention"'), 1)
                 empty = rendered(manager.render(self.libs, "team", "tok", agent_home=self.home))
                 self.assertIn("新建第一条记忆", empty)
                 with patch.object(self.team, "mode", "ro"):

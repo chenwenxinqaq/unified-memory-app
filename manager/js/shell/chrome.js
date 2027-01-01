@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 // Workbench controls. The desktop bridge mirrors the enumerated display choices.
 (() => {
   const {documentElement: html, body} = document;
@@ -28,7 +29,7 @@
     html.dataset.rail = narrow ? 'small' : 'full';
     const toneSwitch = one('.theme-switch');
     if (!toneSwitch) return;
-    toneSwitch.title = dark ? '切换浅色外观' : '切换深色外观';
+    toneSwitch.title = t(dark ? 'lightMode' : 'darkMode')(html.lang);
     toneSwitch.setAttribute('aria-label', toneSwitch.title);
     for (const b of all('[data-theme-choice]')) b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme));
     for (const b of all('[data-tone-choice]')) b.setAttribute('aria-pressed', String(b.dataset.toneChoice === tone));
@@ -37,17 +38,20 @@
     if (motion) {motion.checked=reduce || calm.matches;motion.disabled=calm.matches;}
     const toggle = one('.nav-trigger');
     toggle.setAttribute('aria-expanded', String(wide.matches ? !narrow : body.classList.contains('wb-open')));
-    toggle.title = wide.matches && !narrow ? '收起导航栏' : '展开导航栏';
+    toggle.title = t(wide.matches && !narrow ? 'hideRail' : 'openRail')(html.lang);
     toggle.setAttribute('aria-label',toggle.title);
   }
   render();
   if (!rail) return;
   requestAnimationFrame(()=>requestAnimationFrame(()=>html.classList.add('ui-live')));
   const dialog = one('#display-dialog');
-  if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
-    one('.omnibox')?.setAttribute('aria-label','搜索与跳转 Ctrl K');
-    for (const key of all('.shortcut-list kbd,.omnibox kbd')) key.textContent=key.textContent.replace('⌘','Ctrl');
-  }
+  document.addEventListener('umem:languagechange', () => {
+    render();
+    // Let the active document finish applying its own localized defaults.
+    queueMicrotask(() => {
+      if (body.classList.contains('reader-wide')) focusReader(true);
+    });
+  });
   one('.view-options').addEventListener('click', () => dialog.showModal());
   dialog.addEventListener('click', e => {
     if (e.target===dialog) {
@@ -141,11 +145,6 @@
       focusReader(false);
     }
   });
-  // A collapsed rail still exposes all links and accessible, keyboard-visible labels.
-  for(const link of all('.wb-rail-scroll a',rail)) {
-    const label=one('span',link)?.textContent;
-    if(label)link.setAttribute('data-label',label);
-  }
   const railActive=one('.wb-rail-scroll a[aria-current]',rail);
   if (railActive) {
     // Compact mode changes both section headings and the footer height. Keep
@@ -169,13 +168,29 @@
   }
   // Keep an orientation cue when the page title scrolls under the sticky bar.
   const crumbs = one('.app-bar .trail');
-  const heading = one('.detail-header h1, .wb-list-head h1');
-  if (crumbs && heading) {
+  if (crumbs) {
+    let heading;
     const marker = new IntersectionObserver(([entry]) => {
+      if (entry.target !== heading) return;
       const above = entry.boundingClientRect.bottom < (entry.rootBounds?.top || 54);
       crumbs.classList.toggle('past-heading', above && !crumbs.contains(document.activeElement));
     }, { rootMargin: '-54px 0px 0px' });
-    marker.observe(heading);
+    function trackHeading() {
+      const next = body.classList.contains('wb-reading')
+        ? one('.wb-reader #detail-title') : one('.detail-header h1, .wb-list-head h1');
+      if (next === heading) return;
+      heading = next;
+      marker.disconnect();
+      marker.takeRecords();
+      crumbs.classList.remove('past-heading');
+      if (heading) marker.observe(heading);
+    }
+    // List and reader replace their children independently. Back can switch panes without a render.
+    const changes = new MutationObserver(trackHeading);
+    const panes = all('.wb-list, .wb-reader');
+    for (const root of panes.length ? panes : all('#page-root')) changes.observe(root, {childList:true});
+    if (panes.length) changes.observe(body, {attributes:true, attributeFilter:['class']});
+    trackHeading();
   }
   const reader=one('.wb-reader');
   function focusReader(enabled) {
@@ -183,15 +198,11 @@
     const button=one('.reader-zoom');
     if(!button)return;
     button.setAttribute('aria-pressed', String(enabled));
-    button.title=window.__umemUi.translate(enabled?'退出专注阅读 (Esc)':'专注阅读');
+    button.title=t(enabled ? 'unzoom' : 'zoom')(html.lang);
     button.setAttribute('aria-label',button.title);
     one('path',button).setAttribute('d',enabled?'M4 9h5V4m6 0v5h5m-5 11v-5h5M4 15h5v5':'M9 4H4v5m11-5h5v5m0 6v5h-5M4 15v5h5');
   }
   if (reader) {
-    // The language bindings restore the default label first.
-    document.addEventListener('umem:languagechange', () => queueMicrotask(() => {
-      if (body.classList.contains('reader-wide')) focusReader(true);
-    }));
     reader.addEventListener('click', e=>{
       if(e.target.closest('.reader-zoom'))focusReader(!body.classList.contains('reader-wide'));
     });
@@ -211,7 +222,7 @@
     function reading() {
       size.disconnect();
       const doc=one('.wb-document',reader);
-      if(!doc?.dataset.selected) focusReader(false);
+      if (!doc?.dataset.selected) focusReader(false);
       else if (body.classList.contains('reader-wide')) focusReader(true);
       if(doc)size.observe(doc);
       update();

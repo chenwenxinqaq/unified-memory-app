@@ -103,13 +103,8 @@ from views import (  # noqa: E402
     LAYER_SHORT,
     SKILL_CATS,
     configure_ui,
-    desktop_navigation,
-    desktop_results,
-    desktop_status_strip,
     filter_and_score,
-    load_script,
     load_style,
-    load_template,
     query_plan,
     render,
     render_skills_tab,
@@ -417,9 +412,6 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.OK, (APP / "js" / "appearance.js").read_bytes(),
                          "application/javascript; charset=utf-8")
             return
-        if url.path == "/app.js":
-            self.respond(HTTPStatus.OK, load_script(), "application/javascript; charset=utf-8")
-            return
         if url.path not in {"/", "/api/page"}:
             self.respond(HTTPStatus.NOT_FOUND, "", "text/plain; charset=utf-8")
             return
@@ -478,8 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             if (
                 (cat and cat not in SKILL_CATS)
                 or sk_state not in {"all", "enabled", "disabled"}
-                or view not in {"", "new", "edit", "edit_topic", "index", "edit_index", "sync_hub", "conflicts",
-                                "clients", "memory_import", "l0_review", "upkeep", "activity", "quotas", "vault"}
+                or (view and view not in manager_views.MEMORY_HEADINGS)
                 or (view == 'vault' and (key != 'primary' or self.libraries[key].role != 'personal' or tab != 'memory' or topic_path or 'entry' in params))
                 or (view == "memory_import" and (key != "primary" or tab != "memory" or "entry" in params
                     or self.libraries[key].role != "personal" or import_client not in memory_import.CLIENTS))

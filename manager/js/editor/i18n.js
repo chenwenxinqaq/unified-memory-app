@@ -3,9 +3,8 @@ import { labels } from '../shared/i18n.js';
 export const t = labels({
   new:['新建记忆','New memory'], edit:['编辑手记','Edit note'], edit_topic:['编辑记忆','Edit memory'],
   edit_index:['编辑 MEMORY.md · 全库原始索引（含所有环境）','Edit MEMORY.md · Full index for all environments'],
-  partial:['当前挂载仅开放部分层级，无法编辑全库索引。','This mount exposes only some layers. Editing the full index is unavailable.'],
   readonly:['当前库「{0}」为只读挂载，不支持在页面中新建或编辑。','“{0}” is read-only. You cannot create or edit entries here.'],
-  invalid:['无法编辑条目','Unable to edit entry'], index:['无法读取 MEMORY.md。','Unable to read MEMORY.md.'],
+  index:['无法读取 MEMORY.md。','Unable to read MEMORY.md.'],
   back:['返回记忆库','Back to library'], badge:['只读共享库','Read-only shared library'],
   cancel:['取消','Cancel'], target:['保存到 ','Save to '], personal:['个人记忆库','Personal library'],
   user:['个人手记','Personal note'], library:['知识库','Knowledge base'], unsaved:['未保存','Unsaved'],

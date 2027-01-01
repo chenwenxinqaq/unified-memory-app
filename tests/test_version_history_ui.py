@@ -342,19 +342,16 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertIn("增量追加", panel)
         self.assertLess(panel.index("记忆库体检"), panel.index("近 7 天读写趋势"))
 
-    def test_desktop_results_surfaces_layer_pills_directly(self):
-        import manager as manager_mod
-
-        html_out = manager_mod.desktop_results(
-            "<span>L0</span>",
-            "<span>全部</span>",
-            "<ul><li>item</li></ul>",
-            2,
-            "知识库记忆",
-        )
-        self.assertIn('class="desk-pills"', html_out)
-        self.assertIn('class="desk-sources"', html_out)
-        self.assertNotIn("<details", html_out)
+    def test_desktop_results_surface_active_layers_directly(self):
+        from unimem.app.shell import shell_state
+        data = shell_state({"primary": self.library}, "primary", "library", desktop=True, agent_home=self.base)
+        data.update(filters={"layer": "L1"}, skip="filter-q")
+        html = view("shell", data)
+        layers = html.split('class="wb-layers"')[1].split("</nav>")[0]
+        self.assertIn("layer=L1", layers)
+        self.assertIn('aria-current="page"', layers)
+        self.assertIn('layer-badge layer-L2', layers)
+        self.assertNotIn("<details", layers)
 
     def test_markdown_toc_code_copy_expired_badge_and_live_preview(self):
         import types
@@ -576,14 +573,15 @@ class VersionHistoryUITests(unittest.TestCase):
             "测试正文。",
             valid_until="2020-01-01",
         )
-        nav = manager_mod.desktop_navigation("primary", "library")
-        self.assertIn("记忆库", nav["desktop_nav"])
-        self.assertIn("读写动态", nav["desktop_nav"])
-        self.assertIn("技能", nav["desktop_nav"])
-        self.assertIn("客户端接入", nav["desktop_nav"])
-        self.assertIn("共享与同步", nav["desktop_nav"])
-        self.assertNotIn("会话交接", nav["desktop_nav"])
-        self.assertNotIn("整理日报", nav["desktop_nav"])
+        from tests.native_page import framed
+        nav = framed(manager_mod.render({"primary": self.library}, "primary", "tok", agent_home=self.base))
+        self.assertIn("记忆库", nav)
+        self.assertIn("读写动态", nav)
+        self.assertIn("技能", nav)
+        self.assertIn("客户端接入", nav)
+        self.assertIn("共享与同步", nav)
+        self.assertNotIn("会话交接", nav)
+        self.assertNotIn("整理日报", nav)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), manager_mod.Handler)
         server.libraries = {"primary": self.library}

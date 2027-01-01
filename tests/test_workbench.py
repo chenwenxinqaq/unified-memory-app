@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
-from ui import workbench
+sys.path.insert(0, str(CODE / "scripts"))
+from tests.native_page import view
+from unimem.app.shell import shell_state
 from unimem.app import workspace
 from unimem.app.signals import ItemSignals
 from unimem.app.browse import MemoryFilters
@@ -60,9 +62,34 @@ class WorkbenchTests(unittest.TestCase):
             self.assertFalse(notes)
         self.assertEqual(len(topics), 2)
 
+    def test_shell_localizes_builtin_labels_without_translating_mount_names(self):
+        self.library.label = "统一本地记忆"
+        with patch("unimem.app.shell.agent_quota.sidebar_alert_badge", return_value=None), \
+                patch("unimem.app.shell.vault_service.enabled", return_value=False), \
+                patch("unimem.app.shell.environment_scope.current_environment_id", return_value="my-lab"):
+            state = shell_state({"primary": self.library}, "primary", "library", desktop=True)
+        state.update(skip="filter-q", filters={})
+        self.assertIn("全部可用", view("shell", state))
+        local = view("shell", state, lang="en")
+        self.assertRegex(local, r'class="trail-library"[^>]*>Local library</a>')
+        self.assertIn('class="wb-only-library" title="Local library">Local library', local)
+        self.assertIn('data-label="Available"', local)
+        state["libraries"].append(dict(key="team", label=self.library.label, access="readonly"))
+        team = view("shell", dict(state, library="team"), lang="en")
+        self.assertRegex(team, r'class="trail-library"[^>]*>统一本地记忆</a>')
+        self.assertIn('title="统一本地记忆">统一本地记忆</span>', team)
+        self.assertIn('title="Local library">Local library</span>', team)
+        custom = view("shell", dict(state, label="自选库"), lang="en")
+        self.assertRegex(custom, r'class="trail-library"[^>]*>自选库</a>')
+
     def test_no_empty_alert_badge_or_inaccessible_layers(self):
         self.signals.for_item = lambda item: ItemSignals()
-        rail = workbench.rail({"primary": self.library}, "primary", "My-Lab", overview=self.overview())
+        self.assertEqual(self.overview().attention, 0)
+        with patch("unimem.app.shell.agent_quota.sidebar_alert_badge", return_value=None), \
+                patch("unimem.app.shell.vault_service.enabled", return_value=False), \
+                patch("unimem.app.shell.environment_scope.current_environment_id", return_value="my-lab"):
+            state = shell_state({"primary": self.library}, "primary", "library", desktop=True)
+        rail = view("shell", dict(state, skip="filter-q", filters={})).split("</aside>")[0]
         self.assertIn('data-count="attention"></small>', rail)
         self.assertNotIn('data-count="L2"', rail)
         self.assertEqual(rail.count('aria-current="page"'), 1)

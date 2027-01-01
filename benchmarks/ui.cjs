@@ -433,7 +433,14 @@ class Scenario {
         await page.unroute(match);
       }
       tests.newest_reader = (await page.locator("#detail-title").innerText()) === "青禾发布进度";
+      await page.locator(".wb-reader").evaluate(pane => {
+        pane.querySelector(".prose").append("Long article ".repeat(600));
+        pane.scrollTop = pane.scrollHeight;
+      });
+      await page.locator(".trail.past-heading").waitFor({state:"attached"});
+      tests.reader_trail = await page.locator(".wb-list-head h1").isVisible();
       await page.locator(".entry-link[href*='case-9.md']").click();
+      await page.locator(".trail.past-heading").waitFor({state:"detached"});
       await page.locator("#versions-title").click();
       const compare = page.locator("[data-version-diff]").first();
       await compare.click();
@@ -1243,6 +1250,12 @@ class Scenario {
     }
     tests.locale_switch = await select("en") && await page.locator("html").getAttribute("lang") === "en" &&
       await page.locator(".view-options").getAttribute("aria-label") === "Display & shortcuts";
+    tests.locale_library = await page.locator('.trail-library').textContent() === 'Local library' &&
+      await page.locator('.library-switch summary span').textContent() === 'Local library' &&
+      await page.locator('.wb-views .wb-library').getAttribute('data-label') === 'Available';
+    tests.locale_navigation = await page.locator('.wb-rail-scroll a').evaluateAll(links =>
+      links.length > 0 && links.every(el => el.dataset.label === el.querySelector('span').textContent) &&
+      links.some(el => el.dataset.label === 'Activity'));
     if (this.size.type === 'desktop') {
       const zoom = page.locator('.reader-zoom');
       await zoom.click();

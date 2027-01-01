@@ -3,7 +3,7 @@ import { select } from '../shared/forms.js';
 import { detailHeader, feedback } from '../shared/detail.js';
 import { layerTitle } from '../shared/layers.js';
 import { serverMessage } from '../shared/messages.js';
-import { readMessage } from '../shared/read-errors.js';
+import { blockedEditorTitle, readMessage } from '../shared/read-errors.js';
 import { t } from './i18n.js';
 import { toolbar } from './toolbar.js';
 export { preview } from './preview.js';
@@ -96,7 +96,7 @@ function blocked(data, ui) {
   const {h, link} = ui;
   const {library, filters, owner, target, label, reason, path, blocked} = data;
   const other = blocked === 'foreign';
-  const title = other ? readMessage('restricted') : blocked === 'partial' ? t('partial') : t('invalid');
+  const title = blockedEditorTitle(blocked);
   const badges = blocked === 'readonly' && h('div','detail-badges',h('span','meta-chip',t('badge')));
   const error = data.error ? serverMessage(data.error) : other ? !owner && readMessage('damaged') :
     blocked === 'topic' ? readMessage(reason, label, path) : ['index','readonly'].includes(blocked) && t(blocked,label);

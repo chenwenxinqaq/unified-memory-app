@@ -1,3 +1,4 @@
+import * as controls from '../shared/icons.js';
 // Shared platform helpers, live relative timestamps, and global keyboard shortcuts.
 (() => {
   const isElectronMac = Boolean(
@@ -78,56 +79,7 @@
   };
   // At tablet widths the navigation, list and reader share the window.
   const docked = matchMedia('(min-width: 600px)');
-  window.__umemUi = { docked, currentLibraryKey, copyText, isElectronMac, newMemory, focusSearch, agentSymbols };
-
-  // 3. Live elapsed-time refresh via Temporal.ZonedDateTime + Intl.DurationFormat when natively available.
-  if (typeof Temporal !== "undefined") {
-    const UNITS = ["years", "months", "weeks", "days", "hours", "minutes"];
-    const suffixFor = (mode) => {
-      if (mode === "new") return "写入";
-      if (mode === "upd") return "更新";
-      return "";
-    };
-
-    const refreshRelativeTimes = () => {
-      const tz = Temporal.Now.timeZoneId();
-      const now = Temporal.Now.zonedDateTimeISO(tz);
-      for (const el of document.querySelectorAll("time[data-ts]")) {
-        const rawTs = el.getAttribute("data-ts") || "";
-        if (!rawTs.includes("T")) continue;
-        try {
-          const eventZdt = Temporal.Instant.from(rawTs).toZonedDateTimeISO(tz);
-          const elapsed = now.since(eventZdt, { largestUnit: "year", smallestUnit: "minute" });
-          if (elapsed.sign < 0) continue;
-          const mode = el.getAttribute("data-mode") || "bare";
-          const suffix = suffixFor(mode);
-          let leadUnit = null;
-          for (const unit of UNITS) {
-            if (elapsed[unit] > 0) {
-              leadUnit = unit;
-              break;
-            }
-          }
-          if (!leadUnit) {
-            el.textContent = `刚刚${suffix}`;
-            continue;
-          }
-          const singleUnitDuration = Temporal.Duration.from({ [leadUnit]: elapsed[leadUnit] });
-          const humanSpan = singleUnitDuration.toLocaleString("zh-CN", { style: "short" }).replace(/\s+/g, "");
-          el.textContent = `${humanSpan}前${suffix}`;
-        } catch {
-          // Keep server-rendered text if timestamp format cannot be parsed as an Instant.
-        }
-      }
-    };
-
-    refreshRelativeTimes();
-    setInterval(() => {
-      if (document.visibilityState === "visible") {
-        refreshRelativeTimes();
-      }
-    }, 60_000);
-  }
+  window.__umemUi = { controls, docked, currentLibraryKey, copyText, isElectronMac, newMemory, focusSearch, agentSymbols };
 
   document.addEventListener("keydown", (event) => {
     if (event.isComposing || event.defaultPrevented || document.body.classList.contains("wb-open")) return;

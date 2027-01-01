@@ -23,6 +23,7 @@ sys.path[:0] = [str(ROOT / "manager"), str(ROOT / "scripts")]
 import agent_quota  # noqa: E402
 import manager  # noqa: E402
 import memoryctl  # noqa: E402
+from tests.native_page import framed
 from ui import assets, quotas  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 from package_release import CLI_FILES, PUBLIC_FILES  # noqa: E402
@@ -196,10 +197,10 @@ class WorkspaceTemplates(IsolatedWorkspace):
                                              "index", "edit_index", "l0_review", "upkeep", "new")]
             for args in cases:
                 with self.subTest(desktop=desktop, args=args):
-                    page = self.show(**args)
+                    page = framed(self.show(**args))
                     for marker in ('id="wb-rail"', 'class="app-bar"', 'class="portable-nav"',
                                    'data-theme-choice="classic"', 'data-theme-choice="bento"',
-                                   'id="display-dialog"', 'src="/app.js"', 'src="/appearance.js"'):
+                                   'id="display-dialog"', 'src="/js/shell/main.js"', 'src="/appearance.js"'):
                         self.assertEqual(page.count(marker), 1, marker)
                     self.assertLess(page.index('src="/appearance.js"'), page.index('href="/style.css"'))
                     self.assertNotIn('<script src="http', page)
@@ -343,7 +344,7 @@ class WorkspaceTemplates(IsolatedWorkspace):
         self.assertEqual(client_service._session_view(failure), {"error": "invalid settings"})
 
     def test_preview_does_not_repoint_client_launchers(self):
-        self.assertNotIn('class="preview-label"', self.show())
+        self.assertNotIn('class="preview-label"', framed(self.show()))
         target = memoryctl.stable_bin_dir(self.home)
         target.mkdir(parents=True, exist_ok=True)
         sentinel = target / "umem"
@@ -358,7 +359,7 @@ class WorkspaceTemplates(IsolatedWorkspace):
                     self.fail(proc.stderr.read())
                 self.assertTrue(address.startswith("http://127.0.0.1:"), address)
                 with build_opener(ProxyHandler({})).open(address, timeout=5) as response:
-                    self.assertIn('class="preview-label"', response.read().decode("utf-8"))
+                    self.assertIn('class="preview-label"', framed(response.read().decode("utf-8")))
             finally:
                 try:
                     proc.communicate("", timeout=5)
@@ -384,18 +385,17 @@ class WorkspaceTemplates(IsolatedWorkspace):
     def test_assets_ship_in_source_and_cli(self):
         files = {str(p.relative_to(ROOT)) for kind in ("styles", "js")
                  for p in (ROOT / "manager" / kind).rglob("*") if p.suffix in {".css", ".js"}}
-        files.add("manager/ui/chrome.py")
+        files.update(str(p.relative_to(ROOT)) for p in (ROOT / "manager/ui").glob("*.py"))
         self.assertFalse(files.difference(PUBLIC_FILES))
         self.assertFalse(files.difference(CLI_FILES))
-        script = assets.load_script()
+        script = assets.MODULES["/js/shell/main.js"].read_bytes()
         self.assertNotIn(b"/api/quotas", script)
         self.assertNotIn(b"window.drawQuotaCharts", script)
         modules = {p.resolve() for p in (ROOT / "manager/js").glob("*/*.js")}
         self.assertEqual(modules, set(assets.MODULES.values()))
         for url, module in assets.MODULES.items():
             self.assertEqual(url, "/" + module.relative_to(ROOT / "manager").as_posix())
-            self.assertNotIn(module.read_bytes(), script)
-            for name in re.findall(r"""from ['"](\.\.?/[^'"]+)['"]""", module.read_text()):
+            for name in re.findall(r"""(?:from|import) ['"](\.\.?/[^'"]+)['"]""", module.read_text()):
                 self.assertIn(urljoin(url, name), assets.MODULES)
         for desktop in (False, True):
             css = assets.load_style(desktop=desktop)

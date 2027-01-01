@@ -662,7 +662,10 @@ class AgentQuotaLocalTests(unittest.TestCase):
                 html = res.read().decode("utf-8")
                 self.assertEqual(res.status, 200)
                 self.assertNotIn("Pro Lite", html)
-                self.assertIn("data-quota-nav", html)
+                from tests.native_page import framed, shell_state
+                self.assertIsNone(shell_state(html)["quota"])
+                with self.subTest(native="usage navigation"):
+                    self.assertIn("data-quota-nav", framed(html))
                 self.assertNotIn("quota-inline-bar", html)
                 scan.assert_not_called()
                 headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}

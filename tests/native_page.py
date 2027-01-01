@@ -36,7 +36,25 @@ def state(html):
     return json.loads(unescape(re.search(r'<template id="page-state">(.*?)</template>', html, re.S)[1]))
 
 
+def shell_state(html):
+    return json.loads(unescape(re.search(r'<template id="shell-state">(.*?)</template>', html, re.S)[1]))
+
+
+def framed(html, *, lang="zh-CN"):
+    if '<template id="shell-state">' not in html:
+        return html
+    csrf = re.search(r'data-csrf="([^"]*)"', html)
+    data = shell_state(html)
+    chrome = view("shell", data, unescape(csrf[1]) if csrf else "", lang=lang)
+    html = re.sub(r'<template id="shell-state">.*?</template>', lambda _: chrome, html, count=1, flags=re.S)
+    slot = '<template id="sheet-start"></template>'
+    if slot in html:
+        html = html.replace(slot, view("shell", data, part="sheet", lang=lang))
+    return html
+
+
 def rendered(html, *, lang="zh-CN"):
+    html = framed(html, lang=lang)
     if '<template id="page-state">' not in html:
         return html
     data = state(html)

@@ -1,0 +1,13 @@
+// Load the shell once, before feature modules look up their anchors.
+import './platform.js';
+import './mount.js';
+import './chrome.js';
+import './library.js';
+import './dialogs.js';
+import './palette.js';
+import './sync.js';
+import './updater.js';
+import './illustrations.js';
+import './reading-position.js';
+import './en.js';
+import './language.js';

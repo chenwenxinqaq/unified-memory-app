@@ -1,6 +1,8 @@
 import { labels } from './i18n.js';
 
 export const readMessage = labels({
+  partial:['当前挂载仅开放部分层级，无法编辑全库索引。','This mount exposes only some layers. Editing the full index is unavailable.'],
+  cannotEdit:['无法编辑条目','Unable to edit entry'],
   restricted:['这条记忆属于其他环境','This memory belongs to another environment'],
   switch:['只读查看环境 {0} 的记忆','Read the memory from {0} in read-only mode'],
   damaged:['环境字段损坏，请在原始文件中核对适用范围。','Invalid environment ID. Check the scope in the original file.'],
@@ -10,3 +12,7 @@ export const readMessage = labels({
   unreadable:['无法读取当前记忆库「{0}」中的「{1}」对应文件，请检查索引与记忆目录是否一致。','Cannot read “{1}” in “{0}”. Check that the index matches the folder.'],
   format:['无法读取当前记忆库「{0}」中的「{1}」，请检查条目格式。','Cannot read “{1}” in “{0}”. Check the file format.'],
 });
+
+export function blockedEditorTitle(reason) {
+  return readMessage(reason === 'foreign' ? 'restricted' : reason === 'partial' ? 'partial' : 'cannotEdit');
+}

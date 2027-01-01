@@ -37,7 +37,8 @@ MODULE_NAMES = {
     "review": ('actions', 'controller', 'i18n', 'main', 'proposal', 'view'),
     "rules": ('main', 'view'),
     "share": ('i18n', 'setup', 'view'),
-    "shared": ('clipboard', 'detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'markdown', 'messages', 'page', 'read-errors', 'reference', 'search', 'signals', 'sync', 'time'),
+    "shared": ('clipboard', 'detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'icons', 'import', 'layers', 'markdown', 'messages', 'page', 'read-errors', 'reference', 'search', 'signals', 'sync', 'time'),
+    "shell": ('chrome', 'dialogs', 'display', 'en', 'i18n', 'illustrations', 'language', 'library', 'main', 'mount', 'palette', 'platform', 'rail', 'reading-position', 'sync', 'updater', 'view'),
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
     "upkeep": ('i18n', 'main', 'view'),
@@ -48,22 +49,7 @@ MODULES = {
     for group, names in MODULE_NAMES.items() for name in names
 }
 
-# Ordered JS feature modules: shared platform helpers must load first.
-SCRIPT_PARTS = (
-    "platform.js",
-    "chrome.js",
-    "library.js",
-    "dialogs.js",
-    "palette.js",
-    "sync.js",
-    "updater.js",
-    "panels.js",
-    "illustrations.js",
-    "reading-position.js",
-    "en.js",
-    "language.js",
-)
-
+# Shell entry points load dependencies through native module imports.
 DESKTOP = False
 PAGE_TEMPLATE = Template((MANAGER_DIR / "page.html").read_text(encoding="utf-8"))
 
@@ -96,7 +82,3 @@ def load_style(desktop=None):
     # Navigation opts in at the document level. Only the animation styles cascade.
     return (b"@layer app, theme;\n@view-transition {navigation:auto}\n"
             b"@layer app {\n" + app + b"\n}\n" + themes)
-
-
-def load_script():
-    return b"\n".join((SCRIPTS_DIR / name).read_bytes() for name in SCRIPT_PARTS)
