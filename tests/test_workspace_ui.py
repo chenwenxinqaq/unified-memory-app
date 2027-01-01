@@ -119,6 +119,33 @@ class QuotaWindowTests(IsolatedWorkspace):
                 self.assertIn(f'data-percent="{value}"', html)
                 self.assertEqual(html.count("data-percent="), 2)
 
+    def test_quota_first_paint_matches_javascript_to_fixed(self):
+        state = self.status(7)
+        state["config"]["display_metric"] = "used"
+        window = dict(display_name="Codex", group="Pro", window="5h", label="5h",
+                      severity="ok", passed_reset=False, used_percent=70.25)
+        state["summary"].update(tightest_quota=window, period_cache_hit_rate=0.7025)
+        item = next(p for p in state["providers"] if p["provider"] == "codex")
+        item.update(status="ok", quota_status="", quota_hint="", quota=dict(
+            source="local_log", tightest=window, groups=[dict(name="Pro", windows=[window])]))
+        with patch.object(self.service, "status_payload", return_value=state):
+            html = quotas.render_quotas_panel("", "", service=self.service)
+        self.assertEqual(html.count('data-percent="70.3"'), 2)
+        self.assertIn('已用 70.3%', html)
+        self.assertIn('value="70.3"', html)
+        self.assertIn('用 70.3%', html)
+        self.assertEqual(quotas._format_pct(0.05), "0.1%")
+        self.assertEqual(quotas._format_pct(70.15), "70.2%")
+        self.assertEqual(quotas._format_pct(99.99), "100%")
+        self.assertEqual(quotas.format_tokens(10_250), "10.3K")
+
+    def test_quota_range_uses_visible_label_with_separate_description(self):
+        state = self.status(7)
+        with patch.object(self.service, "status_payload", return_value=state):
+            html = quotas.render_quotas_panel("", "", service=self.service)
+        for text, description in (("近 7 天", "统计近 7 天"), ("近 30 天", "统计近 30 天"), ("全部", "全部时间")):
+            self.assertIn(f'aria-description="{description}">{text}</button>', html)
+
     def test_missing_quota_percentage_does_not_become_a_zero_meter(self):
         state = self.status(7)
         state["summary"]["period_cache_hit_rate"] = None

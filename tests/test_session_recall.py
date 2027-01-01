@@ -49,9 +49,11 @@ class TranscriptTests(unittest.TestCase):
 
     def test_default_does_not_discover_logs_or_create_files(self):
         with patch.object(sources.Scan, "files", side_effect=AssertionError):
-            self.assertTrue(access.mcp_enabled(self.project, self.home))
+            self.assertFalse(access.mcp_enabled(self.project, self.home))
             st = access.status(self.home)
-            self.assertTrue(st["enabled"])
+            self.assertFalse(st["enabled"])
+            self.assertEqual(st["sources"], [])
+            self.assertTrue(st["follow_connected"])
             self.assertEqual(st["mode"], "all")
             self.assertTrue(st["default"])
         self.assertFalse(access.config_path(self.home).exists())

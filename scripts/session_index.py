@@ -78,9 +78,11 @@ def summary(grant, home=None):
         db.execute("PRAGMA trusted_schema=OFF")
         if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
             return {}
-        keys = [r[0] for r in db.execute("SELECT project FROM logs WHERE project IS NOT NULL")]
+        filt = "source IN (" + ",".join("?" for _ in grant.sources) + ")"
+        keys = [r[0] for r in db.execute("SELECT project FROM logs WHERE project IS NOT NULL AND " + filt, grant.sources)]
         projects, files = len({part for key in keys for part in _project_ids(key)}), len(keys)
-        return dict(projects=projects, files=files, messages=db.execute("SELECT count(*) FROM turns").fetchone()[0])
+        messages = db.execute("SELECT count(*) FROM turns JOIN logs USING(fid) WHERE " + filt, grant.sources).fetchone()[0]
+        return dict(projects=projects, files=files, messages=messages)
     except (OSError, sqlite3.Error, SessionError):
         return {}
     finally:
@@ -253,10 +255,17 @@ def _refresh(db, scan, sources, *, explicit=False):
     else:
         scan.deadline = min(scan.deadline, time.monotonic() + _MAX_BATCH_SECONDS)
     files = {_identity(grant, f): f for f in scan.files(sources)}
-    cached = {fid: (stamp, project, warning, checkpoint, seal)
-              for fid, source, stamp, project, warning, seal, checkpoint
-              in db.execute("SELECT fid,source,stamp,project,warnings,seal,checkpoint FROM logs")
-              if source in sources}
+    # Client enrollment can narrow without a policy write. Retire those rows,
+    # but never evict an authorized source merely filtered out by this query.
+    cached, retired = {}, []
+    for fid, source, stamp, project, warning, seal, checkpoint in db.execute(
+            "SELECT fid,source,stamp,project,warnings,seal,checkpoint FROM logs"):
+        if source not in grant.sources:
+            retired.append(fid)
+        elif source in sources:
+            cached[fid] = (stamp, project, warning, checkpoint, seal)
+    for fid in retired:
+        _delete(db, fid)
     # An incomplete directory walk is not evidence of deletion.
     if not scan.warnings:
         for fid in cached.keys() - files.keys():

@@ -13,7 +13,6 @@ import activation_policy
 import audit_log
 import entry_fields
 import environment_scope
-import isolated_reader
 import l0_guard
 import memory_lint
 import skills_hub
@@ -498,79 +497,9 @@ def _handle_tool_call(store, name, args):
         if args.get("compact") is True:
             data = [compact_list_entry(item) for item in data]
     elif name == "memory_read":
-        kwargs = dict(
-            section=args.get("section", ""),
-            outline=args.get("outline", False),
-            full=args.get("full", False),
-            start_line=args.get("start_line"),
-            end_line=args.get("end_line"),
+        data = engine.read_for_client(
+            store, args, client_name=getattr(store, "_connection_client", CLIENT_NAME), home=AUDIT_HOME,
         )
-        if isinstance(store, WorkspaceStore):
-            kwargs["library"] = args.get("library", "")
-        read_query = str(args.get("query", "") or "")
-        read_mode = str(args.get("mode", "auto") or "auto")
-        session_client = getattr(store, "_connection_client", CLIENT_NAME)
-        has_lines = kwargs["start_line"] is not None or kwargs["end_line"] is not None
-        wants_raw = read_mode == "raw" or (kwargs["full"] is True and not read_query and read_mode == "auto")
-        wants_distill = bool(read_query) or read_mode in ("extract", "summary")
-        if (read_mode == "raw" or wants_distill) and not kwargs["section"] and not kwargs["outline"] and not has_lines:
-            kwargs["full"] = True
-
-        def _entry_file_path(item):
-            if not isinstance(item, dict) or not item.get("path"):
-                return ""
-            try:
-                target_store = store
-                if isinstance(store, WorkspaceStore):
-                    lib = item.get("library") or "personal"
-                    target_store = store._stores.get(lib) or store._resolve_single_store(lib)
-                return str(target_store.resolve_safe(item["path"]))
-            except Exception:
-                return ""
-
-        def _apply_reader(item, req_path):
-            if has_lines or kwargs["outline"] is True or wants_raw:
-                return item
-            target = item
-            if (isinstance(item, dict) and item.get("partial") and not kwargs["section"]
-                    and not kwargs["full"] and read_mode == "auto" and not read_query):
-                cfg = isolated_reader.load_config(home=AUDIT_HOME)
-                if cfg.get("enabled", True) and cfg.get("mode") != "off":
-                    fpath = _entry_file_path(item)
-                    try:
-                        raw_size = len(Path(fpath).read_text(encoding="utf-8")) if fpath else 0
-                    except OSError:
-                        raw_size = 0
-                    if raw_size > int(cfg["threshold_chars"]):
-                        full_kw = dict(kwargs, full=True)
-                        target = store.read_entry(req_path, **full_kw)
-            return isolated_reader.process_read_result(
-                target,
-                query=read_query,
-                mode=read_mode,
-                outline=bool(kwargs["outline"]),
-                client_name=session_client,
-                file_path=_entry_file_path(target),
-                home=AUDIT_HOME,
-            )
-
-        has_path = bool(str(args.get("path") or "").strip())
-        has_paths = args.get("paths") is not None
-        if has_path and has_paths:
-            raise ValueError("Pass either 'path' or 'paths' to memory_read, not both.")
-        if has_paths:
-            raw_batch = store.read_entries(args["paths"], **kwargs)
-            req_paths = list(args["paths"]) if isinstance(args["paths"], list) else []
-            processed_entries = [
-                _apply_reader(item, req_paths[i] if i < len(req_paths) else item.get("ref", ""))
-                for i, item in enumerate(raw_batch.get("entries", []))
-            ]
-            data = {**raw_batch, "entries": processed_entries}
-        elif has_path:
-            raw_entry = store.read_entry(args["path"], **kwargs)
-            data = _apply_reader(raw_entry, args["path"])
-        else:
-            raise ValueError("memory_read requires 'path' or a non-empty 'paths' list.")
     elif name == "memory_upsert":
         kwargs = dict(
             layer=args["layer"],

@@ -13,7 +13,7 @@ and pollutes the conversation. This module provides a hybrid defense:
      ephemeral, read-only, hook-disabled session to distill ONLY the requested
      facts or compressed summary. Mega-entries (>100k chars) are automatically
      processed via section-aligned map-reduce chunks, and results are cached by
-     ``sha256(content) + query``.
+     source, content, query and output settings.
   3. Client-side delegation fallback (hybrid mode): when no server-side runner
      is enabled, available, or a runner times out/fails, return a bounded
      delegation envelope (``needs_isolated_read=True`` + ``delegation_prompt``)
@@ -53,6 +53,7 @@ DEFAULT_SINGLE_PASS_CHARS = 100000
 DEFAULT_CHUNK_CHARS = 75000
 MAX_CACHE_ENTRIES = 200
 MAX_CHUNKS = 12
+AGY_PROMPT_BYTES = 95_000
 
 READ_MODES = ("auto", "extract", "summary", "raw")
 
@@ -100,6 +101,10 @@ PRESERVED_KEYS = (
     "aliases",
     "keywords",
 )
+
+
+class ReaderError(RuntimeError):
+    """A required backend could not process this entry."""
 
 
 def is_isolated_env() -> bool:
@@ -294,6 +299,10 @@ def update_config(
     return save_config(cfg, home=home)
 
 
+def enabled(cfg: dict) -> bool:
+    return cfg["enabled"] and cfg["mode"] != "off"
+
+
 def effective_threshold(home=None, config=None) -> int:
     cfg = config if isinstance(config, dict) else load_config(home=home)
     return int(cfg.get("threshold_chars") or DEFAULT_THRESHOLD_CHARS)
@@ -324,77 +333,27 @@ def _bounded_sections_from_content(content: str, *, existing_sections=None, max_
     return outline
 
 
-def _split_into_chunks(content: str, max_chunk_chars: int) -> list[dict]:
-    """Split a mega-entry along '## ' section boundaries so each chunk fits comfortably."""
-    import unimem_engine as engine
-
-    meta, body = engine.parse_frontmatter(content)
-    preamble, sections = engine.split_sections(body)
-    header_parts = []
-    if meta.get("title"):
-        header_parts.append(f"# {meta['title']}")
-    if meta.get("updated_at"):
-        header_parts.append(f"updated_at: {meta['updated_at']}")
-    if meta.get("verified_at"):
-        header_parts.append(f"verified_at: {meta['verified_at']}")
-    header = "\n".join(header_parts).strip()
-
-    if not sections:
-        # Plain long text: hard slice with tiny overlap.
-        chunks = []
-        step = max(2000, max_chunk_chars - 400)
-        for start in range(0, len(content), step):
-            piece = content[start : start + max_chunk_chars]
-            chunks.append({"index": len(chunks) + 1, "sections": [], "text": piece})
-            if len(chunks) >= MAX_CHUNKS:
-                break
-        return chunks
-
+def _split_into_chunks(content: str, max_chunk_chars: int, *, max_bytes=None) -> list[dict]:
+    """Cover a contiguous prefix of the original text, retaining exact continuation offsets."""
     chunks = []
-    cur_texts = [header] if header else []
-    cur_sections = []
-    cur_len = len(header)
-
-    def flush():
-        nonlocal cur_texts, cur_sections, cur_len
-        if cur_sections or (cur_texts and not chunks):
-            chunks.append({
-                "index": len(chunks) + 1,
-                "sections": list(cur_sections),
-                "text": "\n\n".join(p for p in cur_texts if p),
-            })
-        cur_texts = [header] if header else []
-        cur_sections = []
-        cur_len = len(header)
-
-    for sec in sections:
-        sec_text = sec["text"]
-        sec_title = sec["title"]
-        if len(sec_text) > max_chunk_chars:
-            if cur_sections:
-                flush()
-            # Slice a single oversized section into sub-chunks.
-            step = max(2000, max_chunk_chars - 400)
-            for start in range(0, len(sec_text), step):
-                part = sec_text[start : start + max_chunk_chars]
-                chunks.append({
-                    "index": len(chunks) + 1,
-                    "sections": [sec_title],
-                    "text": (f"{header}\n\n{part}" if header else part),
-                })
-                if len(chunks) >= MAX_CHUNKS:
-                    return chunks
-            continue
-        if cur_sections and cur_len + len(sec_text) + 2 > max_chunk_chars:
-            flush()
-            if len(chunks) >= MAX_CHUNKS:
-                return chunks
-        cur_texts.append(sec_text)
-        cur_sections.append(sec_title)
-        cur_len += len(sec_text) + 2
-    if cur_sections or (cur_texts and not chunks):
-        flush()
-    return chunks[:MAX_CHUNKS]
+    start = 0
+    while start < len(content) and len(chunks) < MAX_CHUNKS:
+        piece = content[start:start + max_chunk_chars]
+        if max_bytes is not None:
+            piece = piece.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
+        if not piece:
+            raise ValueError("Insufficient space for the document after the reader prompt.")
+        # Prefer a nearby section boundary. Only hard splits need overlap.
+        cut = piece.rfind("\n## ", len(piece) // 2) if start + len(piece) < len(content) else -1
+        if cut >= 0:
+            piece = piece[:cut + 1]
+        end = start + len(piece)
+        titles = [m.group(1)[:100] for m in re.finditer(r"^##[ \t]+([^\n]+)", piece, re.MULTILINE)]
+        chunks.append({"index": len(chunks) + 1, "sections": titles[:6], "text": piece, "end": end})
+        if end == len(content):
+            break
+        start = end if cut >= 0 else end - min(400, len(piece) // 4)
+    return chunks
 
 
 def _build_distill_prompt(entry: dict, content: str, *, query: str, focus_mode: str, max_output_chars: int,
@@ -456,12 +415,14 @@ def _build_reduce_prompt(entry: dict, chunk_outputs: list[tuple[int, list[str], 
     )
 
 
-def _build_delegation_prompt(entry: dict, *, query: str, focus_mode: str, max_output_chars: int,
-                             file_path: str = "") -> str:
+def _build_delegation_prompt(entry: dict, *, query: str, focus_mode: str, max_output_chars: int) -> str:
     ref = entry.get("ref") or entry.get("path") or ""
-    read_hint = f'memory_read(path="{ref}", mode="raw")'
-    if file_path:
-        read_hint += f" (or read-only file `{file_path}`)"
+    params = {"path": ref}
+    if entry.get("section"):
+        params["section"] = entry["section"]
+    params["mode"] = "raw"
+    args = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in params.items())
+    read_hint = f"memory_read({args})"
     target_goal = (
         f"全量压缩摘要（保留核心结论、关键日期/版本/路径/数字、当前状态与阻塞，忽略流水账）；附加要求：{query}"
         if focus_mode == "summary" and query
@@ -726,7 +687,7 @@ def _run_gemini(prompt: str, cfg: dict) -> tuple[str, str]:
 def _run_agy(prompt: str, cfg: dict) -> tuple[str, str]:
     if os.environ.get("BOTMUX"):
         raise RuntimeError("agy headless print mode is skipped inside BotMux (nested MCP startup blocks); use client subagent or another backend.")
-    if len(prompt.encode("utf-8")) > 95_000:
+    if len(prompt.encode("utf-8")) > AGY_PROMPT_BYTES:
         raise RuntimeError("prompt exceeds safe argv size for agy -p.")
     binary = _find_binary("agy")
     if not binary:
@@ -771,11 +732,22 @@ RUNNERS = {
 }
 
 
-def _cache_key(content: str, *, focus_mode: str, query: str, backend_tag: str, model: str) -> str:
-    content_hash = sha256(content.encode("utf-8")).hexdigest()
-    norm_query = " ".join((query or "").split())
-    raw = "\0".join([content_hash, focus_mode, norm_query, backend_tag, model])
-    return sha256(raw.encode("utf-8")).hexdigest()[:32]
+def _cache_key(entry, content, *, focus_mode, query, backend_tag, model, cfg):
+    # Version the prompt contract and isolate entries with identical bodies but different citations.
+    source = [entry.get(k) for k in ("library", "ref", "path", "section", "environment_id",
+                                     "updated_at", "verified_at")]
+    settings = [cfg[k] for k in ("max_output_chars", "max_single_pass_chars", "chunk_chars")]
+    if backend_tag in ("command", "http"):
+        settings.append(cfg[backend_tag])
+    identity = [2, source, settings, focus_mode, query, backend_tag, model, sha256(content.encode()).hexdigest()]
+    return sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _limit_output(text, limit):
+    if len(text) <= limit:
+        return text
+    suffix = "\n\n…（输出已按 max_output_chars 截断）"
+    return text[:limit - len(suffix)].rstrip() + suffix
 
 
 def _read_cache(key: str, home=None) -> dict | None:
@@ -832,18 +804,33 @@ def _run_with_backend(backend: str, entry: dict, content: str, *, query: str, fo
     runner = RUNNERS[backend]
     max_out = int(cfg["max_output_chars"])
     single_limit = int(cfg["max_single_pass_chars"])
-    if backend == "agy":
-        # Keep well below Linux MAX_ARG_STRLEN (128 KiB) for argv-based CLI.
-        single_limit = min(single_limit, 70_000)
-    chunk_limit = min(int(cfg["chunk_chars"]), single_limit)
-
     if len(content) <= single_limit:
         prompt = _build_distill_prompt(entry, content, query=query, focus_mode=focus_mode, max_output_chars=max_out)
-        text, model_used = runner(prompt, cfg)
-        return {"text": text, "model": model_used, "chunks": 1}
+        if backend != "agy" or len(prompt.encode()) <= AGY_PROMPT_BYTES:
+            text, model_used = runner(prompt, cfg)
+            return {"text": text, "model": model_used, "chunks": 1}
 
-    chunks = _split_into_chunks(content, chunk_limit)
+    # agy receives the entire UTF-8 prompt in one argument. Reserve the largest
+    # possible chunk label and budget before slicing, including the caller's query.
+    max_bytes = None
+    if backend == "agy":
+        header = _build_distill_prompt(entry, "", query=query, focus_mode=focus_mode, max_output_chars=1800,
+                                       chunk_info=f"chunk {MAX_CHUNKS}/{MAX_CHUNKS}")
+        max_bytes = AGY_PROMPT_BYTES - len(header.encode())
+        if max_bytes < 4:
+            raise ValueError("The agy request is too long. Shorten the query.")
+    chunks = _split_into_chunks(content, min(cfg["chunk_chars"], single_limit), max_bytes=max_bytes)
     per_chunk_budget = max(600, min(1800, max_out // max(1, min(len(chunks), 3)) + 400))
+    covered = chunks[-1]["end"]
+    coverage = {}
+    if covered < len(content):
+        notice = (f"仅处理前 {covered} 个字符，未覆盖第 {covered + 1} 至 {len(content)} 个字符。"
+                  "请按章节或行范围继续读取，不能据此判断全文。")
+        coverage = {"truncated": True, "covered_chars": covered, "next_char": covered + 1,
+                    "notice": notice}
+        if not entry.get("section"):
+            coverage["next_line"] = content.count("\n", 0, covered) + 1
+
 
     def process_chunk(chunk: dict):
         label = f"chunk {chunk['index']}/{len(chunks)}"
@@ -867,27 +854,38 @@ def _run_with_backend(backend: str, entry: dict, content: str, *, query: str, fo
             idx, sec_titles, out_text, m = fut.result()
             if m:
                 model_used = m
-            if out_text and "NO_RELEVANT_INFO" not in out_text.strip().upper():
+            if out_text and out_text.strip().upper() != "NO_RELEVANT_INFO":
                 results.append((idx, sec_titles, out_text))
 
     results.sort(key=lambda item: item[0])
+    output = {"model": model_used, "chunks": len(chunks), "coverage": coverage}
     if not results:
-        return {
-            "text": f"未在 `{entry.get('ref') or entry.get('path')}` 的 {len(chunks)} 个分段中找到与查询「{query}」直接相关的内容。",
-            "model": model_used,
-            "chunks": len(chunks),
-        }
-    if len(results) == 1 and len(results[0][2]) <= max_out:
-        return {"text": results[0][2], "model": model_used, "chunks": len(chunks)}
+        output["text"] = (coverage.get("notice") or
+                          f"未在 `{entry.get('ref') or entry.get('path')}` 的 {len(chunks)} 个分段中找到与查询「{query}」直接相关的内容。")
+    elif len(results) == 1 and len(results[0][2]) <= max_out:
+        output["text"] = results[0][2]
+    else:
+        def reduce_prompt(rows):
+            return _build_reduce_prompt(entry, rows, query=query, focus_mode=focus_mode, max_output_chars=max_out)
 
-    reduce_prompt = _build_reduce_prompt(entry, results, query=query, focus_mode=focus_mode, max_output_chars=max_out)
-    final_text, final_model = runner(reduce_prompt, cfg)
-    return {"text": final_text, "model": final_model or model_used, "chunks": len(chunks)}
+        prompt = reduce_prompt(results)
+        if backend == "agy" and len(prompt.encode()) > AGY_PROMPT_BYTES:
+            # Drop optional, potentially unbounded titles first. Bound each extract
+            # separately so a verbose early chunk cannot crowd out the last one.
+            overhead = len(reduce_prompt([(idx, [], "") for idx, _, _ in results]).encode())
+            budget = (AGY_PROMPT_BYTES - overhead) // len(results)
+            if budget < 4:
+                raise ValueError("The agy merge request is too long. Shorten the query.")
+            prompt = reduce_prompt([(idx, [], text.encode()[:budget].decode(errors="ignore"))
+                                    for idx, _, text in results])
+        output["text"], final_model = runner(prompt, cfg)
+        output["model"] = final_model or model_used
+    return output
 
 
 def _build_gate_envelope(entry: dict, content: str, *, threshold_chars: int, query: str = "",
                          focus_mode: str = "extract", max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
-                         file_path: str = "", fallback_reason: str = "") -> dict:
+                         fallback_reason: str = "") -> dict:
     base = _preserved_meta(entry)
     outline = _bounded_sections_from_content(content)
     raw_tokens = audit_log.estimate_tokens(content)
@@ -908,14 +906,11 @@ def _build_gate_envelope(entry: dict, content: str, *, threshold_chars: int, que
         res["needs_isolated_read"] = True
         res["query"] = query
         res["focus_mode"] = focus_mode
-        if file_path:
-            res["file_path"] = file_path
         res["delegation_prompt"] = _build_delegation_prompt(
             entry,
             query=query,
             focus_mode=focus_mode,
             max_output_chars=max_output_chars,
-            file_path=file_path,
         )
         if fallback_reason:
             res["fallback_reason"] = fallback_reason
@@ -946,7 +941,6 @@ def process_read_result(
     mode: str = "auto",
     outline: bool = False,
     client_name: str = "",
-    file_path: str = "",
     home=None,
     config: dict | None = None,
 ) -> dict:
@@ -967,13 +961,16 @@ def process_read_result(
     threshold = int(cfg["threshold_chars"])
     reader_mode = cfg["mode"]
 
-    if not cfg.get("enabled", True) or reader_mode == "off":
-        if clean_mode == "auto":
+    if not enabled(cfg):
+        if clean_mode == "auto" and not clean_query:
             return entry
-
-    # Entries within the threshold pass through verbatim unless caller explicitly asked to distill.
-    if len(content) <= threshold and clean_mode == "auto" and not clean_query:
-        return entry
+        # Disabled readers must not resolve a runner, delegate, or serve a cached extraction.
+        # A section is marked partial relative to its document, but can itself
+        # contain the entire long body. Only keep bounded overview previews.
+        preview = clean_mode == "auto" and entry.get("partial") and not entry.get("section")
+        result = entry if preview else _preserved_meta(entry)
+        return {**result, "reader_disabled": True, "partial": True,
+                "notice": "Isolated reader is disabled. Enable it to distill, or explicitly request raw text."}
 
     # If the caller is short and passed a query only in auto mode, still return raw directly (cheap & exact).
     if len(content) <= threshold and clean_mode == "auto":
@@ -988,7 +985,6 @@ def process_read_result(
             query=clean_query,
             focus_mode=_infer_focus_mode(clean_mode, clean_query),
             max_output_chars=int(cfg["max_output_chars"]),
-            file_path=file_path,
             fallback_reason="Nested isolated reader invocation blocked by recursion guard.",
         )
 
@@ -1003,7 +999,6 @@ def process_read_result(
             query="",
             focus_mode=focus_mode,
             max_output_chars=int(cfg["max_output_chars"]),
-            file_path=file_path,
         )
 
     effective_query = clean_query or "全量知识压缩摘要：保留所有核心结论、关键日期、版本号、路径、约束与未决问题。"
@@ -1017,14 +1012,13 @@ def process_read_result(
             query=effective_query,
             focus_mode=focus_mode,
             max_output_chars=int(cfg["max_output_chars"]),
-            file_path=file_path,
             fallback_reason="Reader mode is set to 'client' (subagent delegation).",
         )
 
     candidates = _candidate_backends(cfg, client_name)
     if not candidates:
         if reader_mode == "server":
-            raise RuntimeError("No isolated-reader backend is available for mode='server'.")
+            raise ReaderError("No isolated-reader backend is available for mode='server'.")
         return _build_gate_envelope(
             entry,
             content,
@@ -1032,7 +1026,6 @@ def process_read_result(
             query=effective_query,
             focus_mode=focus_mode,
             max_output_chars=int(cfg["max_output_chars"]),
-            file_path=file_path,
             fallback_reason="No matching server-side backend configured for this client.",
         )
 
@@ -1042,11 +1035,12 @@ def process_read_result(
         if backend not in RUNNERS:
             continue
         model_hint = cfg.get("model") or (cfg.get("http", {}).get("model") if backend == "http" else "current")
-        key = _cache_key(content, focus_mode=focus_mode, query=effective_query, backend_tag=backend, model=model_hint)
+        key = _cache_key(entry, content, focus_mode=focus_mode, query=effective_query,
+                         backend_tag=backend, model=model_hint, cfg=cfg)
         if cfg.get("cache_enabled", True):
             cached = _read_cache(key, home=home)
             if cached:
-                distilled_text = cached["content"]
+                distilled_text = _limit_output(cached["content"], cfg["max_output_chars"])
                 distilled_tokens = audit_log.estimate_tokens(distilled_text)
                 return {
                     **_preserved_meta(entry),
@@ -1076,12 +1070,10 @@ def process_read_result(
                 focus_mode=focus_mode,
                 cfg=cfg,
             )
-            distilled_text = out["text"].strip()
-            max_out = int(cfg["max_output_chars"])
-            if len(distilled_text) > max_out + 200:
-                distilled_text = distilled_text[:max_out].rstrip() + "\n\n…（输出已按 max_output_chars 截断）"
+            distilled_text = _limit_output(out["text"].strip(), cfg["max_output_chars"])
+            coverage = out.get("coverage", {})
             elapsed_ms = int((time.monotonic() - started) * 1000)
-            if cfg.get("cache_enabled", True):
+            if cfg.get("cache_enabled", True) and not coverage:
                 _write_cache(
                     key,
                     {
@@ -1106,6 +1098,7 @@ def process_read_result(
                 "reader_backend": backend,
                 "reader_model": out.get("model", model_hint),
                 "chunks": int(out.get("chunks", 1)),
+                **coverage,
                 "reader_ms": elapsed_ms,
                 "cache_hit": False,
                 "distilled_chars": len(distilled_text),
@@ -1118,7 +1111,7 @@ def process_read_result(
 
     reason = "; ".join(errors) if errors else "No runner succeeded."
     if reader_mode == "server":
-        raise RuntimeError(f"Isolated memory reader failed ({reason}).")
+        raise ReaderError(f"Isolated memory reader failed ({reason}).")
     return _build_gate_envelope(
         entry,
         content,
@@ -1126,7 +1119,6 @@ def process_read_result(
         query=effective_query,
         focus_mode=focus_mode,
         max_output_chars=int(cfg["max_output_chars"]),
-        file_path=file_path,
         fallback_reason=reason,
     )
 

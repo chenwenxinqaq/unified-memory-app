@@ -37,7 +37,7 @@
   function formatPct(val) {
     const num = Number(val);
     if (!Number.isFinite(num)) return "—";
-    return Math.abs(num - Math.round(num)) < 0.05 ? `${Math.round(num)}%` : `${num.toFixed(1)}%`;
+    return num.toFixed(1).replace(/\.0$/, "") + "%";
   }
 
   function quotaLabel(value, metric) {

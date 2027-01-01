@@ -1602,12 +1602,13 @@ class Handler(BaseHTTPRequestHandler):
                     if key != "primary" or self.libraries["primary"].role != "personal":
                         raise InvalidEntry("历史会话回查仅在个人工作台可用。")
                     mode = fields.get("session_mode", "").strip()
-                    rev = fields.get("session_revision") or None
+                    rev = fields.get("session_revision", "")
                     if fields.get("session_advanced") == "1":
                         sources = [s for s in session_access.SOURCES if fields.get(f"source_{s}") == "1"]
                         excluded = fields.get("session_excluded", "").splitlines()
                         session_access.configure(mode, sources=sources, excluded=excluded,
-                                                 allow_mcp=(mode != "off"), revision=rev, home=agent_home)
+                                                 follow_connected=fields.get("session_sources") == "connected",
+                                                 filters_only=True, revision=rev, home=agent_home)
                     else:
                         session_access.configure(mode, allow_mcp=(mode != "off"), revision=rev, home=agent_home)
                     notice = "session_saved"

@@ -1033,9 +1033,14 @@ class Scenario {
     const extra = page.locator("#test-many-themes");
     tests.theme_many_options = await extra.evaluate(selectedIsVisible);
     await extra.evaluate(group => group.remove());
+    const outlinedOptions = group => [...group.querySelectorAll("button,a")].every(item => {
+      const style = getComputedStyle(item);
+      return parseFloat(style.borderWidth) >= 1 && style.borderStyle === "solid";
+    });
     await page.emulateMedia({forcedColors: "active"});
     try {
       tests.theme_forced_colors = await choices.evaluate(selectedIsVisible);
+      tests.theme_forced_borders = await choices.evaluate(outlinedOptions);
     } finally {
       await page.emulateMedia({forcedColors: "none"});
     }
@@ -1045,6 +1050,37 @@ class Scenario {
     await this.go({ topic: "projects/case-11.md" });
     tests.theme_restored = (await appearance()).color === bento.color;
     await this.capture("bento");
+    // A narrow reader replaces the list. Navigate back to the actual scope links.
+    await this.go();
+    await page.emulateMedia({forcedColors: "active"});
+    try {
+      tests.theme_forced_links = await page.locator(".memory-scopes").first().evaluate(group => {
+        const on = getComputedStyle(group.querySelector("a[aria-current]"));
+        const off = getComputedStyle(group.querySelector("a:not([aria-current])"));
+        return on.backgroundColor !== off.backgroundColor && on.backgroundColor !== on.color &&
+          on.outlineStyle === "none" && parseFloat(off.borderWidth) >= 1 && off.borderStyle === "solid";
+      });
+      const scope = page.locator(".memory-scopes a").first();
+      await scope.focus();
+      await page.keyboard.press("Tab");
+      tests.theme_forced_focus = await page.locator(".memory-scopes").first().evaluate(group => {
+        const focused = group.querySelector(":focus-visible");
+        const selected = group.querySelector("[aria-current]");
+        if (!focused || focused === selected) return false;
+        const ring = getComputedStyle(focused);
+        return ring.outlineStyle === "solid" && parseFloat(ring.outlineWidth) >= 2 &&
+          parseFloat(ring.outlineOffset) > 0 && getComputedStyle(selected).outlineStyle === "none";
+      });
+      await this.go({ view: "clients" });
+      await page.locator("[data-edit-defaults]").click();
+      const presets = page.locator(".setup-presets").first();
+      await presets.locator("button").first().click();
+      tests.theme_forced_presets = await presets.evaluate(selectedIsVisible) &&
+        await presets.evaluate(outlinedOptions);
+      await page.locator(".setup-close").click();
+    } finally {
+      await page.emulateMedia({forcedColors: "none"});
+    }
     await page.locator(".view-options").click();
     await page.locator('[data-theme-choice="classic"]').click();
     tests.theme_classic = JSON.stringify(await appearance()) === JSON.stringify(original);

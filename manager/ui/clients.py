@@ -63,24 +63,54 @@ def _render_session_search_card(token, key, tab, agent_home):
     mode = st["mode"]
     rev = st["revision"]
     selected_sources = set(st["sources"])
+    rules = [g for g in st["projects"] if g["project"] != session_access.ALL]
+    exact = bool(rules) and mode == "project"
+    follow = st["follow_connected"]
+    current = st["current_environment"]
+    status_note = ""
+    if not current:
+        status_note = "设置来自其他环境。请明确选择本机范围。"
+    elif mode != "off" and not exact and not st["allow_mcp"]:
+        status_note = "全局检索仅 CLI 可用。切换到任一检索范围将启用 MCP。"
+    elif mode != "off" and follow and not selected_sources:
+        status_note = "暂无已接入的来源。接入客户端或手动选择来源后才能检索。"
+    notice = f'<p class="act-meta">{status_note}</p>' if status_note else ""
+    if rules:
+        notice += '<p class="act-meta">切换全局范围会替换指定目录的独立授权。</p>'
+    rule_rows = []
+    for rule in rules:
+        names = " · ".join(session_access.SOURCES[k] for k in rule["sources"])
+        permission = "MCP + CLI" if rule["allow_mcp"] else "仅 CLI"
+        state = "" if rule["active"] else "<span data-ui-label>未生效</span>"
+        rule_rows.append(f'<li><code>{escape(rule["project"])}</code> {names} '
+                         f'<span data-ui-label>{permission}</span> {state}</li>')
+    directory_list = ""
+    if rule_rows:
+        directory_list = ('<div class="session-directories"><strong>指定目录</strong>'
+                          f'<ul>{"".join(rule_rows)}</ul></div>')
     exclusions = "\n".join(st.get("exclusions", ()))
     index_info = st.get("index") or {}
     mode_specs = (
-        ("all", "跨所有项目", "默认生效。Agent 可跨项目检索已选客户端的历史对话，无需手动添加目录。"),
+        ("all", "跨所有项目", "Agent 可跨项目检索已选客户端的历史对话，无需手动添加目录。"),
         ("project", "仅当前项目", "只允许检索 Agent 当前工作目录内的历史对话，不跨项目。"),
-        ("off", "关闭", "停用 session_search 与 session_read，不向 Agent 暴露会话检索工具。"),
+        ("off", "关闭回查", "停用 session_search 与 session_read，不向 Agent 暴露会话检索工具。"),
     )
     cards = []
     for val, title, desc in mode_specs:
-        active = mode == val
+        active = current and mode == val and not exact
+        cli_only = active and val != "off" and not st["allow_mcp"]
         cls = "mode-card is-active" if active else "mode-card"
         badge = ("默认生效" if st.get("default") and val == "all" else "当前生效") if active else "点击切换"
+        if cli_only:
+            badge = "启用 MCP"
+        elif active and val != "off" and not st["enabled"]:
+            badge = "等待接入"
         cards.append(f"""
               <form method="post" action="/agent#session-search-settings">
                 {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
                 {hidden("target", "all")}{hidden("op", "session-search")}
                 {hidden("session_mode", val)}{hidden("session_revision", rev)}
-                <button class="{cls}" type="submit" aria-pressed="{"true" if active else "false"}"{" disabled" if active else ""}>
+                <button class="{cls}" type="submit" aria-pressed="{"true" if active else "false"}"{" disabled" if active and not cli_only else ""}>
                   <div class="mode-card-top">
                     <strong>{title}</strong>
                     <span class="mode-card-badge">{badge}</span>
@@ -94,7 +124,7 @@ def _render_session_search_card(token, key, tab, agent_home):
         for k, label in session_access.SOURCES.items()
     )
     idx_meta = ""
-    if mode == "all":
+    if mode == "all" and st["enabled"] and selected_sources and current:
         if index_info.get("files"):
             idx_text = f'已索引 {index_info["projects"]} 个项目 · {index_info["files"]} 份会话'
         else:
@@ -106,29 +136,51 @@ def _render_session_search_card(token, key, tab, agent_home):
                 <span class="act-meta">{escape(idx_text)}</span>
                 <button class="btn btn-ghost btn-compact" type="submit">更新索引</button>
               </form>"""
+    source_mode = ""
+    excluded_field = ""
+    if not exact:
+        enrolled = selected_sources if follow else session_access.connected_sources(agent_home)
+        connected = " · ".join(label for k, label in session_access.SOURCES.items() if k in enrolled)
+        source_mode = f"""
+                <div class="session-source-mode" role="group" aria-label="来源设置">
+                  <label><input type="radio" name="session_sources" value="connected"{" checked" if follow else ""}>
+                    <span data-ui-label>跟随已接入客户端</span></label>
+                  <label><input type="radio" name="session_sources" value="manual"{" checked" if not follow else ""}>
+                    <span data-ui-label>手动选择</span></label>
+                </div>
+                <span class="act-meta session-connected">{escape(connected) or "暂无已接入的来源"}</span>"""
+        excluded_field = f"""
+                <label class="session-excl-field">
+                  <span>排除目录 <small>可选，每行一个绝对路径（含子目录）</small></span>
+                  <textarea name="session_excluded" rows="2" maxlength="262144" spellcheck="false" placeholder="/Users/name/private-project">{escape(exclusions)}</textarea>
+                </label>"""
+    form = ""
+    if current and (not exact or (len(rules) == 1 and rules[0]["active"])):
+        form = f"""
+              <form class="session-advanced-form" method="post" action="/agent#session-search-settings">
+                {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
+                {hidden("target", "all")}{hidden("op", "session-search")}
+                {hidden("session_mode", mode)}{hidden("session_revision", rev)}{hidden("session_advanced", "1")}
+                {source_mode}
+                <div class="session-src-grid" role="group" aria-label="允许检索的客户端来源">{source_boxes}</div>
+                {excluded_field}
+                <div class="session-advanced-actions">
+                  <button class="btn btn-secondary btn-compact" type="submit">{"保存来源" if exact else "保存来源与排除项"}</button>
+                </div>
+              </form>"""
+    elif exact:
+        form = '<p class="act-meta">请用 CLI 逐个修改指定目录的授权。</p>'
     return f"""
           <section class="ops-callout ops-callout-info" id="session-search-settings" aria-label="历史会话回查">
             <div class="activation-head">
               <strong>历史会话回查</strong>
               <span class="act-meta">供 Agent 通过 MCP（session_search / session_read）按需核对本机历史对话，不影响普通记忆检索</span>
             </div>
+            {notice}
             <div class="mode-cards mode-cards-3">{"".join(cards)}</div>
             <details class="stray-files session-advanced">
-              <summary>来源、排除目录与索引</summary>
-              <form class="session-advanced-form" method="post" action="/agent#session-search-settings">
-                {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
-                {hidden("target", "all")}{hidden("op", "session-search")}
-                {hidden("session_mode", mode)}{hidden("session_revision", rev)}{hidden("session_advanced", "1")}
-                <div class="session-src-grid" role="group" aria-label="允许检索的客户端来源">{source_boxes}</div>
-                <label class="session-excl-field">
-                  <span>排除目录 <small>可选，每行一个绝对路径（含子目录）</small></span>
-                  <textarea name="session_excluded" rows="2" maxlength="16000" spellcheck="false" placeholder="/Users/name/private-project">{escape(exclusions)}</textarea>
-                </label>
-                <div class="session-advanced-actions">
-                  <button class="btn btn-secondary btn-compact" type="submit">保存来源与排除项</button>
-                </div>
-              </form>
-              {idx_meta}
+              <summary>{"指定目录与来源" if exact else "来源、排除目录与索引"}</summary>
+              {directory_list}{form}{idx_meta}
             </details>
           </section>"""
 

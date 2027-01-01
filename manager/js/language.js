@@ -42,15 +42,13 @@
     '.chip-warn, .chip-ok, .state-choice span, .chip-off, .chip-on, .filter-empty, .status-pill, .mode-card-badge, .ops-callout :is(p,strong,h2), summary span',
     '.layer-check-chip span, .checkbox-row span, .check-chips span, .hub-section-title, .hub-card-path, .hub-form option, .hub-inline-form option, .sync-hub :is(p,h2,small), .conflict-subhead',
     '.quotas-page :is(h2,h3,p,dt,th,small,option,strong,span,a), .quota-kpi > *, .quota-inline-bar b, .quota-dim, .quota-detail-meta, .qr-status',
-    '#session-evidence :is(h2,legend,li,small), .ev-consent strong, .ev-notes p, .ev-caveat, .ev-field > span, .ev-badge, .ev-help, .ev-foot, .ev-hit-meta span, .ev-hit-time span',
-    '#ev-intro, #ev-agent-help, #ev-storage, #ev-access, #ev-scope-summary, #ev-empty-text, #ev-order, #ev-coverage',
-    '#ev-role option, #ev-source option, #ev-project option[value="*"], .ev-turn-meta strong, #ev-feedback, #ev-warnings',
+    '.session-excl-field :is(span,small)',
     '.import-review :is(h2,.empty), [data-import-file-status], .file-info > span, .index-scope, .review-pending',
     '.update-banner-title, .update-banner-highlight, .update-banner-detail, #feedback, .update-banner :is(p,strong,span), .rail-version, [data-ui-label]',
   ].join(',');
   const content = [
     '[translate=no], [data-section-heading], .prose, .markdown-raw, .diff-line, pre, code, kbd, svg, script, style, noscript',
-    '.entry-title, .entry-desc, .doc-toc-link, .link-pill-title, .ev-snippet, .ev-hit-project, .ev-project-name',
+    '.entry-title, .entry-desc, .doc-toc-link, .link-pill-title',
     '.cmdk-item[data-kind=item] .cmdk-item-sub, .review-head h2, .inspector-brief p, .editor-preview > *',
   ].join(',');
   const libraryNames = '.wb-only-library,.library-switch span,.trail-library,.editor-location strong,.hub-card[data-access=personal] .hub-card-head strong';
@@ -81,7 +79,6 @@
       const value = el.getAttribute(name);
       if (!value || (library && value !== '统一本地记忆' && !originals.get(el)?.has(name))) continue;
       if (name === 'title' && el.matches('a:not(.btn,.wb-view,.wb-rail-scroll a)')) continue;
-      if (name === 'title' && el.id === 'ev-project' && el.value !== '*') continue;
       localize(el, name, value);
     }
     if (!library && !el.matches(labels)) return;

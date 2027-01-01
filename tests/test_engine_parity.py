@@ -62,6 +62,20 @@ class EngineParityTests(unittest.TestCase):
         if not reject:
             return json.loads(result["content"][0]["text"])
 
+    def test_batch_long_reads_survive_dedup_and_missing_entries(self):
+        self.cli("write", "--layer", "L1", "--name", "manual", "--title", "Long guide",
+                 "--description", "Overview", "--body", "Long guide " * 1000)
+        shared, personal = "team-ro:methods/manual.md", "methods/manual.md"
+        missing = "methods/missing.md"
+        paths = [shared, missing, shared, personal]
+        batch = self.mcp("memory_read", paths=paths)
+        self.assertEqual(batch, self.cli("read", *paths))
+        self.assertEqual([e["ref"] for e in batch["entries"]], [shared, personal])
+        self.assertTrue(batch["entries"][1]["gated"])
+        self.assertEqual([e["path"] for e in batch["errors"]], [missing])
+        explicit = self.mcp("memory_read", paths=[missing, personal], library="personal")
+        self.assertEqual(explicit["entries"], batch["entries"][1:])
+
     def test_progressive_reads_match_across_cli_and_mcp(self):
         path = "methods/long.md"
         self.cli("write", "--layer", "L1", "--name", "long", "--title", "Long guide",

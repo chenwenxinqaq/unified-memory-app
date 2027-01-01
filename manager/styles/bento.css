@@ -96,12 +96,6 @@
         button {transition:none}
         button:is([aria-pressed=true],.is-active) {background:var(--solid)}
       }
-      @media (forced-colors:active) {
-        &::before {content:none}
-        button:is([aria-pressed=true],.is-active) {
-          forced-color-adjust:none; background:Highlight; color:HighlightText; transition:none
-        }
-      }
     }
     :is(.memory-scopes,.memory-view-switch,.activity-tabs,.skill-states) {border:0; border-radius:999px}
     :is(.memory-scopes a,.memory-view-switch a,.state-choice,.activity-tab,.seg-link) {border-radius:999px}
@@ -112,6 +106,23 @@
     .activity-tab[aria-current]::after {content:none}
     .activity-tab>span:not(.attention) {color:var(--text)}
     .activity-tab[aria-current]>span {background:var(--surface-hover)}
+
+    /* In high contrast the fill marks selection and the outer ring marks focus. */
+    @media (forced-colors:active) {
+      :is(.setting-pills,.quota-seg,.usage-modes,.layout-switch,.memory-scopes,
+          .memory-view-switch,.activity-tabs,.skill-states,.state-filters,.setup-presets) {
+        &::before {content:none}
+        :is(button,a) {
+          border:1px solid ButtonText; transition:none;
+          &:is([aria-pressed=true],[aria-current],.is-active) {
+            forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight;
+            &:not(:focus-visible) {outline:none}
+            > span {background:transparent; color:inherit}
+          }
+          &:focus-visible {position:relative; z-index:1; outline:2px solid CanvasText; outline-offset:2px}
+        }
+      }
+    }
 
     /* Sculpted floating cards with hairline edge and ambient shadow. */
     :is(.quota-kpi,.plot-panel,.share-panel,.quota-list-box,.day-total,.activity-usage:not(.lint-urgent),.activity-cols>section,.agent-item,.client-defaults) {

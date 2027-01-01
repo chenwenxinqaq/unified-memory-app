@@ -155,6 +155,8 @@ def seed_sessions(source, directory, env):
         ("user", "白桦原稿 password=sample"),
     ])
     transcript(home, other, "codex", "private", [("user", "青禾手册不应串到这个项目")])
+    subprocess.run([sys.executable, "-B", source / "bin/umem", "connect", "codex", "--preset", "standard"],
+                   cwd=directory, env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)
     return str(project)
 
 
@@ -224,7 +226,7 @@ def main():
             script = "session_ui.cjs" if args.sessions else "ui.cjs"
             command = [node, HERE / script, output, desktop, web, browser or ""]
             if args.sessions:
-                command.append(project)
+                command.extend([project, sys.executable, source / "bin/umem"])
             result = subprocess.run(command, env=node_env, timeout=240)
             raise SystemExit(result.returncode)
 

@@ -423,7 +423,7 @@ def _read_batch(read_entry, rel_paths, **options):
     for path in cleaned:
         try:
             entries.append(read_entry(path, **options))
-        except ValueError as exc:
+        except (ValueError, isolated_reader.ReaderError) as exc:
             errors.append({"path": path, "error": str(exc)})
     if not entries and errors:
         raise ValueError(errors[0]["error"])
@@ -431,6 +431,45 @@ def _read_batch(read_entry, rel_paths, **options):
     if errors:
         result["errors"] = errors
     return result
+
+
+def read_for_client(store, args, *, client_name="", home=None):
+    """Share the CLI/MCP read policy. Process each path inside the batch error boundary."""
+    path, paths = args.get("path"), args.get("paths")
+    has_path = bool(str(path or "").strip())
+    if has_path and paths is not None:
+        raise ValueError("Pass either 'path' or 'paths' to memory_read, not both.")
+    if not has_path and paths is None:
+        raise ValueError("memory_read requires 'path' or a non-empty 'paths' list.")
+    opts = dict(section=args.get("section", ""), outline=args.get("outline", False),
+                full=args.get("full", False), start_line=args.get("start_line"), end_line=args.get("end_line"))
+    _check_read_options(**opts)
+    if isinstance(store, WorkspaceStore):
+        opts["library"] = args.get("library") or ""
+    cfg = isolated_reader.load_config(home=home)
+    mode = str(args.get("mode") or "auto").strip().lower()
+    query = str(args.get("query") or "").strip()
+    enabled = isolated_reader.enabled(cfg)
+    wants_distill = bool(query) or mode in ("extract", "summary")
+    # read_entry gives a section precedence over outline for older clients.
+    # An entire section still needs the same reader policy as a document.
+    targeted = (opts["outline"] and not opts["section"].strip()) or opts["start_line"] is not None
+    raw = mode == "raw" or (opts["full"] and not wants_distill and mode == "auto")
+    if not targeted and not opts["section"].strip() and (raw or (enabled and wants_distill)):
+        opts["full"] = True
+
+    def read_one(request):
+        entry = store.read_entry(request, **opts)
+        if targeted or raw:
+            return entry
+        # Size is measured on the scope-filtered text. Never reopen a raw filesystem path.
+        if (enabled and entry.get("partial") and not opts["full"] and not opts["section"].strip()
+                and entry.get("chars", 0) > cfg["threshold_chars"]):
+            entry = store.read_entry(request, **dict(opts, full=True))
+        return isolated_reader.process_read_result(entry, query=query, mode=mode,
+                                                   client_name=client_name, home=home, config=cfg)
+
+    return _read_batch(read_one, paths) if paths is not None else read_one(path)
 
 
 def _check_read_options(section, outline, full, start_line, end_line):

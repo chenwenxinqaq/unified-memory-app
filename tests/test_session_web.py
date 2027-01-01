@@ -1,5 +1,6 @@
 """End-to-end tests of configurable session_search settings in Clients."""
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import sys
@@ -89,14 +90,20 @@ class SessionWebTests(unittest.TestCase):
             clients_html, _ = self.request("/?view=clients")
             self.assertIn('id="session-search-settings"', clients_html)
             self.assertIn("历史会话回查", clients_html)
-            self.assertIn("默认生效", clients_html)
+            self.assertIn("等待接入", clients_html)
             self.assertFalse(access.config_path(self.home).exists())
 
             shared_clients, _ = self.request("/?library=other&view=clients")
             self.assertNotIn('id="session-search-settings"', shared_clients)
 
     def test_mode_switching_sources_exclusions_and_index_refresh(self):
+        import memoryctl
         fixture.seed(self.home, self.other_project, "codex", "case", [("assistant", "查证样本在另一个项目")])
+        records = self.home / ".local/state/unified-memory/global/restore"
+        records.mkdir(parents=True)
+        (records / "codex.json").write_text('{"selection":["mcp"]}')
+        (self.home / ".codex/config.toml").write_text(memoryctl.desired_toml_block(
+            str(memoryctl.shim_path("umem-mcp", self.home)), ["--memory-root", str(self.home / "library")]))
 
         # Default mode is cross-project enabled.
         hits = session_recall.search(access.ALL, "查证样本", mcp=True, home=self.home)["hits"]
@@ -118,6 +125,8 @@ class SessionWebTests(unittest.TestCase):
         self.assertFalse(access.mcp_enabled(str(self.project), self.home))
 
         # Switch back to all, exclude proj-b via advanced form, and refresh index.
+        self.post_agent({"op": "session-search", "session_mode": "all",
+                         "session_revision": access.status(self.home)["revision"]})
         rev = access.status(self.home)["revision"]
         self.post_agent({
             "op": "session-search",
@@ -135,6 +144,105 @@ class SessionWebTests(unittest.TestCase):
 
         # Index refresh endpoint works in all mode.
         self.post_agent({"op": "session-index"})
+
+    def save_sources(self, mode, **fields):
+        return self.post_agent(dict(op="session-search", session_mode=mode, session_advanced="1",
+                                    session_revision=access.status(self.home)["revision"], **fields))
+
+    def test_legacy_launchers_belong_to_the_requested_home_even_before_template_sync(self):
+        import memoryctl
+        records = self.home / ".local/state/unified-memory/global/restore"
+        records.mkdir(parents=True)
+        for name in access.SOURCES:
+            (records / f"{name}.json").write_text('{"connected_at":"2025-01-01"}')
+        specs = memoryctl.agent_specs(self.home)
+        launcher = str(memoryctl.shim_path("umem-mcp", self.home))
+        root_args = ["--memory-root", str(self.home / "library")]
+        entry = {"command": launcher, "args": root_args}
+
+        def write(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        codex = specs["codex"]["mcp_path"]
+        conf = memoryctl.desired_toml_block(launcher, root_args, configure_env=False)
+        write(codex, conf + '\nenv_vars = ["UNIFIED_MEMORY_ROOT"]\n')
+        claude = specs["claude"]["mcp_path"]
+        write(claude, json.dumps({"mcpServers": {"unified-memory": entry}}))
+        legacy = specs["antigravity"]["plugin_dir"] / "mcp_config.json"
+        write(legacy, json.dumps({"mcpServers": {"unified-memory": entry}}))
+        with patch.object(memoryctl, "desired_mcp_args", return_value=(launcher, root_args)):
+            dsh = memoryctl.dsh_mcp_block("", "\n").replace("DeepSeek Harness", "Legacy")
+        write(specs["deepseek"]["mcp_path"], dsh)
+
+        other = self.home.parent / "other-home"
+        with patch.dict(os.environ, {"HOME": str(other)}), patch.object(
+                memoryctl, "load_restore", side_effect=AssertionError("host restore lookup")):
+            self.assertEqual(set(access.connected_sources(self.home)), set(access.SOURCES))
+            with self.subTest(home="absolute string"):
+                self.assertEqual(set(access.connected_sources(str(self.home))), set(access.SOURCES))
+            with self.subTest(home="user relative"), patch.dict(os.environ, {"HOME": str(self.home.parent)}):
+                self.assertEqual(set(access.connected_sources("~/home")), set(access.SOURCES))
+                self.assertEqual(memoryctl.stable_bin_dir("~/home"), memoryctl.stable_bin_dir(self.home))
+            write(codex, conf + "\nenabled = false\n")
+            foreign = json.dumps({"mcpServers": {"unified-memory": {"command": "other", "args": []}}})
+            write(claude, foreign)
+            write(specs["antigravity"]["mcp_path"], foreign)
+            self.assertEqual(access.connected_sources(self.home), ("deepseek",))
+            write(specs["deepseek"]["mcp_path"], dsh.replace(launcher, "/not/unimem"))
+            self.assertEqual(access.connected_sources(self.home), ())
+            direct = {"command": "python3", "args": ["-B", str(memoryctl.MCP_SERVER), *root_args]}
+            write(claude, json.dumps({"mcpServers": {"unified-memory": direct}}))
+            self.assertEqual(access.connected_sources(self.home), ("claude",))
+            direct["args"][1] += ".other"
+            write(claude, json.dumps({"mcpServers": {"unified-memory": direct}}))
+            self.assertEqual(access.connected_sources(self.home), ())
+
+    def test_removing_last_directory_leaves_an_editable_disabled_policy(self):
+        access.change(str(self.project), ["codex"], home=self.home)
+        st = access.change(str(self.project), remove=True, home=self.home)
+        self.assertEqual(st["mode"], "off")
+        self.assertTrue(st["follow_connected"])
+        self.save_sources("off", session_sources="manual", source_claude="1",
+                          session_excluded=str(self.other_project))
+        st = access.status(self.home)
+        self.assertEqual(st["sources"], ["claude"])
+        self.assertEqual(st["exclusions"], [str(self.other_project)])
+        self.assertFalse(st["allow_mcp"] or st["enabled"])
+
+    def test_legacy_saving_filters_never_changes_mcp_or_project_scope(self):
+        access.change(str(self.project), ["codex"], home=self.home)
+        before = access.config_path(self.home).read_bytes()
+        self.save_sources("project", source_codex="1")
+        self.assertEqual(access.config_path(self.home).read_bytes(), before)
+        self.save_sources("project", source_claude="1")
+        self.assertEqual(access.authorize(str(self.project), home=self.home).sources, ("claude",))
+        for directory in (self.project, self.other_project):
+            self.assertFalse(access.mcp_enabled(str(directory), self.home))
+        with self.assertRaises(access.SessionError):
+            access.authorize(str(self.other_project), home=self.home)
+        access.change(str(self.other_project), ["codex"], allow_mcp=True, home=self.home)
+        html, _ = self.request("/?view=clients")
+        self.assertIn("指定目录", html)
+        self.assertIn(str(self.project), html)
+        self.assertIn(str(self.other_project), html)
+        self.assertIn("仅 CLI", html)
+        access.change_all(["codex"], home=self.home)
+        self.save_sources("all", source_codex="1", session_excluded=str(self.project))
+        self.assertFalse(access.status(self.home)["allow_mcp"])
+        self.assertTrue(access.mcp_enabled(str(self.other_project), self.home))
+        self.assertFalse(access.mcp_enabled(str(self.project), self.home))
+        self.assertEqual(len(access.status(self.home)["projects"]), 3)
+
+    def test_global_cli_only_and_off_are_not_promoted_by_advanced_form(self):
+        access.change_all(["codex"], allow_mcp=False, home=self.home)
+        self.save_sources("all", source_claude="1", session_excluded=str(self.other_project))
+        self.assertFalse(access.mcp_enabled(str(self.project), self.home))
+        self.assertEqual(access.status(self.home)["sources"], ["claude"])
+        access.configure("off", home=self.home)
+        self.post_agent({"op": "session-search", "session_mode": "all", "session_advanced": "1",
+                         "session_revision": access.status(self.home)["revision"], "source_codex": "1"}, 409)
+        self.assertFalse(access.status(self.home)["enabled"])
 
     def test_guards_against_bad_csrf_origin_and_shared_library(self):
         rev = access.status(self.home)["revision"]

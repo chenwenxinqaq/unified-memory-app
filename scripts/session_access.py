@@ -1,7 +1,7 @@
 """Machine-only permissions for reading project transcripts. Defaults to cross-project, configurable."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 import json
 import os
@@ -13,7 +13,7 @@ import sys
 import unicodedata
 
 import environment_scope
-from library_paths import _atomic_write_json, config_base_dir, mounts_config_lock
+from library_paths import _atomic_write_json, config_base_dir, global_state_dir, mounts_config_lock
 
 SCOPE_CONTRACT_VERSION = 1
 
@@ -62,6 +62,7 @@ class AllProjects:
     environment: str
     key: str = field(repr=False)
     excluded: tuple = ()
+    follow_connected: bool = False
     project = ALL
 
     def active(self):
@@ -84,6 +85,7 @@ class Policy:
     key: str = field(repr=False)
     excluded: tuple = ()
     default: bool = False
+    follow_connected: bool = False
 
     def active(self):
         return self.default or self.environment == environment_scope.current_environment_id()
@@ -96,7 +98,7 @@ class Policy:
                        for prefix in map(_normalized, self.excluded))
 
     def as_all(self):
-        return AllProjects(self.sources, self.allow_mcp, self.environment, self.key, self.excluded)
+        return AllProjects(self.sources, self.allow_mcp, self.environment, self.key, self.excluded, self.follow_connected)
 
 
 def _normalized(path):
@@ -168,15 +170,46 @@ def _parse_legacy_row(row, *, wide=False):
     return Grant(p, tuple(identity), *common)
 
 
-def _parse_policy(data):
+def connected_sources(home=None):
+    """Use only machine-local MCP enrollments, never the existence of client logs."""
+    folder = global_state_dir(home) / "restore"
+    connected = []
+    specs = None
+    for name in SOURCES:
+        path = folder / f"{name}.json"
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            record = json.loads(path.read_bytes())
+            if not isinstance(record, dict) or not record:
+                continue
+            selected = record.get("selection")
+            if "selection" in record and (not isinstance(selected, list) or "mcp" not in selected):
+                continue
+            # Some old records predate selection, and even a recent record can
+            # outlive the actual client configuration. Check both on every use.
+            import memoryctl
+            if specs is None:
+                specs = memoryctl.agent_specs(home)
+            if memoryctl.session_mcp_connected(specs[name], home):
+                connected.append(name)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+            continue
+    return tuple(connected)
+
+
+def _parse_policy(data, home):
     expected = {"version", "mode", "sources", "allow_mcp", "environment", "key", "excluded"}
     if set(data) != expected:
         raise SessionError(INVALID)
     mode = data["mode"]
-    sources = data["sources"]
+    follow = data["version"] == 4
+    if follow and data["sources"] != "connected":
+        raise SessionError(INVALID)
+    sources = list(connected_sources(home)) if follow else data["sources"]
     if not (isinstance(mode, str) and mode in MODES
             and isinstance(sources, list) and len(sources) <= len(SOURCES)
-            and (mode == "off" or len(sources) > 0)
+            and (follow or mode == "off" or len(sources) > 0)
             and all(isinstance(s, str) and s in SOURCES for s in sources)
             and len(set(sources)) == len(sources)
             and type(data["allow_mcp"]) is bool
@@ -184,11 +217,13 @@ def _parse_policy(data):
             and isinstance(data["key"], str) and re.fullmatch(r"[a-f0-9]{64}", data["key"])):
         raise SessionError(INVALID)
     ordered = tuple(s for s in SOURCES if s in sources)
-    return Policy(mode, ordered, data["allow_mcp"], data["environment"], data["key"], _exclusions(data["excluded"]))
+    return Policy(mode, ordered, data["allow_mcp"], data["environment"], data["key"],
+                  _exclusions(data["excluded"]), follow_connected=follow)
 
 
-def _default_policy():
-    return Policy(DEFAULT_MODE, tuple(SOURCES), True, environment_scope.current_environment_id(), "", (), default=True)
+def _default_policy(home):
+    return Policy(DEFAULT_MODE, connected_sources(home), True, environment_scope.current_environment_id(),
+                  "", (), default=True, follow_connected=True)
 
 
 def _load(home=None):
@@ -206,27 +241,39 @@ def _load(home=None):
         if type(version) is not int:
             raise SessionError(INVALID)
         if version == 3:
-            return _parse_policy(data), {}, rev
-        if version not in (1, 2):
+            return _parse_policy(data, home), {}, rev
+        if version not in (1, 2, 4):
             raise SessionError(INVALID)
-        rows = data["projects"]
+        rows = data.pop("projects")
         if not isinstance(rows, list) or len(rows) > MAX_PROJECTS:
             raise SessionError(INVALID)
         grants = {grant.project: grant for grant in map(_parse_legacy_row, rows)}
         if len(grants) != len(rows):
             raise SessionError(INVALID)
-        if version == 2:
+        if version == 4:
+            policy = _parse_policy(data, home)
+            if not grants:
+                return policy, {}, rev
+            if policy.mode != "all":
+                raise SessionError(INVALID)
+            grants[ALL] = policy.as_all()
+        elif version == 2:
             grants[ALL] = _parse_legacy_row(data["all_projects"], wide=True)
         elif "all_projects" in data:
             raise SessionError(INVALID)
+        elif not grants:
+            # An empty v1 allowlist is an explicit revocation, not a missing
+            # configuration. Its filters can still be edited while disabled.
+            off = replace(_default_policy(home), mode="off", allow_mcp=False, default=False)
+            return off, {}, rev
         return None, grants, rev
     except FileNotFoundError:
-        return _default_policy(), {}, "default"
+        return _default_policy(home), {}, "default"
     except (OSError, KeyError, ValueError, TypeError, RecursionError):
         raise SessionError(INVALID) from None
 
 
-def _save_policy(policy, home):
+def _save_policy(policy, home, projects=()):
     data = {
         "version": 3,
         "mode": policy.mode,
@@ -236,6 +283,10 @@ def _save_policy(policy, home):
         "key": policy.key,
         "excluded": list(policy.excluded),
     }
+    if policy.follow_connected:
+        # Do not freeze the discovered client list on first search. Older readers
+        # reject the new version instead of inheriting a broader static selection.
+        data.update(version=4, sources="connected", projects=list(projects))
     if len(json.dumps(data, ensure_ascii=False, indent=2).encode()) >= 256 * 1024:
         raise SessionError("授权设置过长，请减少排除目录数量。")
     _atomic_write_json(config_path(home), data)
@@ -244,7 +295,12 @@ def _save_policy(policy, home):
 def _save_legacy(grants, home):
     data = {"version": 1, "projects": [vars(g) for p, g in grants.items() if p != ALL]}
     if ALL in grants:
-        data.update(version=2, all_projects=vars(grants[ALL]))
+        wide = grants[ALL]
+        if wide.follow_connected:
+            policy = Policy("all", wide.sources, wide.allow_mcp, wide.environment, wide.key,
+                            wide.excluded, follow_connected=True)
+            return _save_policy(policy, home, data["projects"])
+        data.update(version=2, all_projects={k: v for k, v in vars(wide).items() if k != "follow_connected"})
     if len(json.dumps(data, ensure_ascii=False, indent=2).encode()) >= 256 * 1024:
         raise SessionError("授权设置过长，请减少目录数量。")
     _atomic_write_json(config_path(home), data)
@@ -255,15 +311,9 @@ def _materialize_default(home):
     with mounts_config_lock(home=home):
         policy, grants, _ = _load(home)
         if policy is not None and policy.default:
-            realized = Policy(
-                policy.mode,
-                policy.sources,
-                policy.allow_mcp,
-                environment_scope.current_environment_id(),
-                secrets.token_hex(32),
-                policy.excluded,
-                default=False,
-            )
+            if not policy.sources:
+                raise SessionError(DENIED)
+            realized = replace(policy, key=secrets.token_hex(32), default=False)
             _save_policy(realized, home)
             return realized, {}
         return policy, grants
@@ -284,18 +334,18 @@ def _discard_old(old_policy, old_grants, home):
 def status(home=None):
     policy, grants, revision = _load(home)
     if policy is not None:
-        active = policy.active() and policy.mode != "off"
+        active = policy.active() and policy.mode != "off" and bool(policy.sources)
         index_info = {}
         projects = []
         if policy.mode == "all":
-            if not policy.default and policy.active():
+            if not policy.default and active:
                 from session_index import summary
                 index_info = summary(policy.as_all(), home)
             projects.append(dict(
                 project=ALL,
                 sources=list(policy.sources),
                 allow_mcp=policy.allow_mcp,
-                active=policy.active(),
+                active=active,
                 exclusions=list(policy.excluded),
                 index=index_info,
             ))
@@ -303,6 +353,8 @@ def status(home=None):
             "revision": revision,
             "mode": policy.mode,
             "default": policy.default,
+            "follow_connected": policy.follow_connected,
+            "current_environment": policy.active(),
             "sources": list(policy.sources),
             "allow_mcp": policy.allow_mcp,
             "exclusions": list(policy.excluded),
@@ -311,7 +363,7 @@ def status(home=None):
             "enabled": active,
         }
 
-    # Legacy v1/v2 config presentation.
+    # Independent directory grants may coexist with an all-project policy.
     wide = grants.pop(ALL, None)
     projects = []
     for g in grants.values():
@@ -321,18 +373,20 @@ def status(home=None):
     index_info = {}
     if wide:
         from session_index import summary
-        index_info = summary(wide, home) if wide.active() else {}
+        index_info = summary(wide, home) if wide.active() and wide.sources else {}
         projects.insert(0, dict(project=ALL, sources=list(wide.sources), allow_mcp=wide.allow_mcp,
-                                active=wide.active(), exclusions=list(wide.excluded), index=index_info))
+                                active=wide.active() and bool(wide.sources), exclusions=list(wide.excluded), index=index_info))
     enabled = any(p["active"] for p in projects)
-    mode = "all" if (wide and wide.active()) else ("project" if enabled else "off")
-    sources = list(wide.sources) if wide else (projects[0]["sources"] if projects else list(SOURCES))
+    mode = "all" if wide else "project"
+    sources = list(wide.sources) if wide else projects[0]["sources"]
     exclusions = list(wide.excluded) if wide else []
     allow_mcp = bool(wide.allow_mcp) if wide else any(p["allow_mcp"] for p in projects if p["active"])
     return {
         "revision": revision,
         "mode": mode,
         "default": False,
+        "follow_connected": bool(wide and wide.follow_connected),
+        "current_environment": (wide.environment == environment_scope.current_environment_id() if wide else True),
         "sources": sources,
         "allow_mcp": allow_mcp,
         "exclusions": exclusions,
@@ -342,48 +396,62 @@ def status(home=None):
     }
 
 
-def configure(mode, sources=None, *, excluded=None, allow_mcp=True, revision=None, home=None):
-    """Save the global machine-local session_search configuration (all / project / off)."""
+def _choose_sources(mode, sources, prior, follow_connected, home):
+    if follow_connected is None:
+        follow_connected = sources is None and (prior is None or prior.follow_connected)
+    if follow_connected:
+        return connected_sources(home), True
+    if sources is None:
+        sources = prior.sources if prior else ()
+    if (not isinstance(sources, (list, tuple))
+            or any(not isinstance(s, str) or s not in SOURCES for s in sources)):
+        raise SessionError("请选择有效的客户端来源。")
+    selected = tuple(s for s in SOURCES if s in sources)
+    if not selected and mode != "off":
+        raise SessionError("请选择至少一个客户端来源。")
+    return selected, False
+
+
+def configure(mode, sources=None, *, excluded=None, allow_mcp=True, revision=None, home=None,
+              follow_connected=None, filters_only=False):
+    """Only explicit mode changes replace directory grants or enable agent access."""
     if mode not in MODES or type(allow_mcp) is not bool:
         raise SessionError("请选择有效的会话检索范围（跨所有项目、仅当前项目或关闭）。")
     with mounts_config_lock(home=home):
-        old_policy, old_grants, current = _load(home)
-        if revision is not None and revision != current:
+        policy, grants, current = _load(home)
+        if (revision is not None or filters_only) and revision != current:
             raise SessionError(STALE)
-        if sources is None:
-            if old_policy is not None:
-                chosen_sources = old_policy.sources or tuple(SOURCES)
-            elif ALL in old_grants:
-                chosen_sources = old_grants[ALL].sources
-            else:
-                chosen_sources = tuple(SOURCES)
+        prior = policy or grants.get(ALL)
+        chosen, follow = _choose_sources(mode, sources, prior, follow_connected, home)
+        paths = _exclusions(excluded) if excluded is not None else (prior.excluded if prior else ())
+        env = environment_scope.current_environment_id()
+        if filters_only:
+            if prior is None:
+                # One exact grant can change its sources without changing its directory
+                # identity, environment or MCP permission. A global form cannot express
+                # multiple independent ACLs, so those remain editable only per directory.
+                if mode != "project" or len(grants) != 1 or follow or paths:
+                    raise SessionError("请按指定目录修改独立授权，或明确切换全局范围。")
+                grant = next(iter(grants.values()))
+                if not grant.active():
+                    raise SessionError(STALE)
+                if chosen != grant.sources:
+                    grants[grant.project] = replace(grant, sources=chosen, key=secrets.token_hex(32))
+                    _save_legacy(grants, home)
+                return status(home)
+            if mode != (policy.mode if policy else "all") or prior.environment != env:
+                raise SessionError(STALE)
+            allow_mcp = prior.allow_mcp
+            if (chosen, follow, paths) == (prior.sources, prior.follow_connected, prior.excluded):
+                return status(home)
+        updated = Policy(mode, chosen, allow_mcp if mode != "off" else False,
+                         env, secrets.token_hex(32), paths, follow_connected=follow)
+        if filters_only and ALL in grants:
+            _save_legacy({**grants, ALL: updated.as_all()}, home)
         else:
-            if (not isinstance(sources, (list, tuple))
-                    or any(not isinstance(s, str) or s not in SOURCES for s in sources)):
-                raise SessionError("请选择有效的客户端来源。")
-            chosen_sources = tuple(s for s in SOURCES if s in sources)
-            if mode != "off" and not chosen_sources:
-                raise SessionError("请选择至少一个客户端来源。")
-        if excluded is None:
-            if old_policy is not None:
-                chosen_excluded = old_policy.excluded
-            elif ALL in old_grants:
-                chosen_excluded = old_grants[ALL].excluded
-            else:
-                chosen_excluded = ()
-        else:
-            chosen_excluded = _exclusions(excluded)
-        new_policy = Policy(
-            mode,
-            chosen_sources,
-            allow_mcp if mode != "off" else False,
-            environment_scope.current_environment_id(),
-            secrets.token_hex(32),
-            chosen_excluded,
-        )
-        _save_policy(new_policy, home)
+            _save_policy(updated, home)
     state = status(home)
-    if _discard_old(old_policy, old_grants, home):
+    if _discard_old(policy, grants, home):
         state["cleanup_pending"] = True
     return state
 
@@ -410,9 +478,9 @@ def change_all(sources=(), *, excluded=(), allow_mcp=False, remove=False, revisi
                     raise SessionError(STALE)
                 if old_policy is None and ALL not in old_grants:
                     raise SessionError(STALE)
-                kept_sources = old_policy.sources if old_policy else (old_grants[ALL].sources if ALL in old_grants else tuple(SOURCES))
-                _save_policy(Policy("off", kept_sources, False, environment_scope.current_environment_id(),
-                                    secrets.token_hex(32), ()), home)
+                prior = old_policy or old_grants[ALL]
+                _save_policy(Policy("off", prior.sources, False, environment_scope.current_environment_id(),
+                                    secrets.token_hex(32), prior.excluded, follow_connected=prior.follow_connected), home)
         else:
             if per_project:
                 updated = dict(per_project)
@@ -473,8 +541,11 @@ def change(project, sources=(), *, allow_mcp=False, remove=False, revision=None,
                 raise SessionError(STALE)
             if ALL in grants and grants[ALL].active() and not grants[ALL].includes(project):
                 raise SessionError("此目录已在跨项目设置中排除。")
-            if old_policy and not old_policy.default and old_policy.mode == "all" and old_policy.active() and not old_policy.includes(project):
-                raise SessionError("此目录已在跨项目设置中排除。")
+            if old_policy and not old_policy.default and old_policy.mode == "all":
+                if old_policy.active() and not old_policy.includes(project):
+                    raise SessionError("此目录已在跨项目设置中排除。")
+                # Keep the existing key and SQLite generation until the global grant is retired.
+                grants[ALL] = old_policy.as_all()
             if project not in grants and len(grants) - int(ALL in grants) >= MAX_PROJECTS:
                 raise SessionError("项目数量已达上限，请先移除不再使用的项目。")
             grants[project] = Grant(project, _identity(path), tuple(s for s in SOURCES if s in sources),
@@ -492,7 +563,7 @@ def authorize(project, *, mcp=False, home=None):
     if policy is not None and policy.default:
         policy, grants = _materialize_default(home)
     if policy is not None:
-        if not policy.active() or policy.mode == "off" or (mcp and not policy.allow_mcp):
+        if not policy.active() or not policy.sources or policy.mode == "off" or (mcp and not policy.allow_mcp):
             raise SessionError(DENIED)
         if policy.mode == "all":
             if project == ALL:
@@ -514,7 +585,7 @@ def authorize(project, *, mcp=False, home=None):
     if project != ALL and wide and wide.active() and not wide.includes(project):
         raise SessionError(DENIED)
     grant = grants.get(project)
-    if not grant or (mcp and not grant.allow_mcp) or not grant.active():
+    if not grant or not grant.sources or (mcp and not grant.allow_mcp) or not grant.active():
         raise SessionError(DENIED)
     return grant
 
@@ -528,7 +599,7 @@ def mcp_mode(project, home=None):
     except (OSError, ValueError):
         return None
     if policy is not None:
-        if not policy.active() or not policy.allow_mcp or policy.mode == "off":
+        if not policy.active() or not policy.sources or not policy.allow_mcp or policy.mode == "off":
             return None
         if policy.mode == "all":
             return ALL
@@ -541,7 +612,7 @@ def mcp_mode(project, home=None):
                 return None
         return None
     wide = grants.get(ALL)
-    if wide and wide.active() and wide.allow_mcp:
+    if wide and wide.active() and wide.sources and wide.allow_mcp:
         return ALL
     if project and _valid_location(project):
         if wide and wide.active() and not wide.includes(project):

@@ -7,6 +7,7 @@ Strict CSP compliance: zero inline style attributes (uses native <progress> and 
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from html import escape
 import math
 import json
@@ -16,21 +17,26 @@ import agent_quota
 from markdown_render import hidden, query
 
 
+def _fixed(value: float, digits: int = 1) -> str:
+    """Match quota.js Number.toFixed, including ties on the actual binary float."""
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_UP
+        return f"{Decimal.from_float(float(value)):.{digits}f}"
+
+
 def format_tokens(count: int) -> str:
     n = max(0, int(count or 0))
     if n >= 1_000_000_000:
-        return f"{n / 1_000_000_000:.2f}B"
+        return _fixed(n / 1_000_000_000, 2) + "B"
     if n >= 1_000_000:
-        return f"{n / 1_000_000:.2f}M"
+        return _fixed(n / 1_000_000, 2) + "M"
     if n >= 10_000:
-        return f"{n / 1_000:.1f}K"
+        return _fixed(n / 1_000) + "K"
     return f"{n:,}"
 
 
 def _format_pct(val: float) -> str:
-    if abs(val - round(val)) < 0.05:
-        return f"{int(round(val))}%"
-    return f"{val:.1f}%"
+    return _fixed(val).removesuffix(".0") + "%"
 
 
 def _quota_percent(window: dict | None, metric: str) -> float | None:
@@ -106,7 +112,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
     quota = item.get("quota")
     plan_html = f'<span class="quota-plan-tag">{escape(quota["plan"])}</span>' if (quota and quota.get("plan")) else ""
 
-    cache_pct = "—" if item.get("cache_hit_rate") is None else f"{item['cache_hit_rate'] * 100:.0f}%"
+    cache_pct = "—" if item.get("cache_hit_rate") is None else _fixed(item["cache_hit_rate"] * 100, 0) + "%"
     today_txt = format_tokens(today["total_tokens"]) if today["total_tokens"] else "0"
     period_txt = format_tokens(period["total_tokens"]) if period["total_tokens"] else "0"
 
@@ -127,7 +133,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
         right_html = (
             f'<span class="quota-inline-bar quota-sev-{escape(sev)}{" is-passed" if passed else ""}" '
             f'      title="{escape(w["group"])} · {escape(w["label"])} · {escape(rst_title)}">'
-            f'  <progress class="quota-progress quota-fill-{escape(sev)}" aria-label="{escape(item["display_name"])} · {escape(pct_txt)}" max="100" value="{bar_w:.1f}"></progress>'
+            f'  <progress class="quota-progress quota-fill-{escape(sev)}" aria-label="{escape(item["display_name"])} · {escape(pct_txt)}" max="100" value="{_fixed(bar_w)}"></progress>'
             f'  <b>{escape(pct_txt)}</b>{rst_html}'
             f'</span>'
         )
@@ -173,7 +179,7 @@ def _render_agent_row(item: dict, *, days: int, metric: str, now_ts: float) -> s
             m_rows = []
             for m in models:
                 m_in = int(m.get("input_tokens", 0))
-                m_c = f"{(m.get('cached_input_tokens', 0) / m_in) * 100:.0f}%" if m_in > 0 else "—"
+                m_c = _fixed(m.get("cached_input_tokens", 0) * 100 / m_in, 0) + "%" if m_in > 0 else "—"
                 m_rows.append(
                     f'<tr><td><code>{escape(m["model"])}</code></td>'
                     f'<td>{m["turns"]}</td>'
@@ -325,7 +331,7 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
 
     tight = summary.get("tightest_quota") or {}
     percent = _quota_percent(tight, metric)
-    tight_meter = f' data-percent="{percent:.1f}"' if percent is not None else ""
+    tight_meter = f' data-percent="{_fixed(percent)}"' if percent is not None else ""
     t_val = _quota_label(percent, metric)
     parts = (tight[k] for k in ("display_name", "group", "window") if tight.get(k))
     t_sub = " · ".join(dict.fromkeys(parts)) or "暂无本地套餐记录"
@@ -334,8 +340,9 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
         t_cls += f" quota-stat-{escape(tight.get('severity') or 'ok')}"
 
     cache_rate = summary.get("period_cache_hit_rate")
-    cache_val = f"{cache_rate * 100:.1f}%" if cache_rate is not None else "—"
-    cache_meter = f' data-percent="{cache_rate * 100:.1f}"' if cache_rate is not None else ""
+    cache_percent = _fixed(cache_rate * 100) if cache_rate is not None else None
+    cache_val = f"{cache_percent}%" if cache_percent is not None else "—"
+    cache_meter = f' data-percent="{cache_percent}"' if cache_percent is not None else ""
 
     range_btns = []
     for d_val in agent_quota.ALLOWED_LOOKBACK_DAYS:
@@ -344,7 +351,8 @@ def render_quotas_panel(key: str, token: str, *, service=None, agent_home=None) 
         range_btns.append(
             f'<form class="quota-inline-form" method="post" action="/api/quotas/config" data-quota-range-form="{d_val}">'
             f'{hidden("csrf", token)}{hidden("library", key)}{hidden("enabled", "1")}{hidden("lookback_days", str(d_val))}'
-            f'<button class="quota-seg-btn{active}" type="submit" aria-label="{range_label}">{escape(_window_label(d_val))}</button>'
+            f'<button class="quota-seg-btn{active}" type="submit" aria-pressed="{str(days == d_val).lower()}" '
+            f'aria-description="{range_label}">{escape(_window_label(d_val))}</button>'
             f'</form>'
         )
 

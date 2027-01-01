@@ -65,7 +65,70 @@ class InterfaceTests(unittest.TestCase):
     def names(request):
         return [t["name"] for t in request("tools/list")["tools"] if t["name"].startswith("session_")]
 
+    def enroll(self, *names):
+        for name in names:
+            self.run_umem("connect", name, "--components", "mcp")
+
+    def run_umem(self, *args):
+        subprocess.run([sys.executable, "-B", str(ROOT / "bin/umem"), *args],
+                       env=self.env, cwd=self.work, check=True, capture_output=True, timeout=20)
+
+    def test_legacy_enrollment_requires_managed_mcp_and_honors_explicit_opt_out(self):
+        self.run_umem("init")
+        self.run_umem("connect", "codex", "--preset", "standard")
+        folder = self.home / "state/global/restore"
+        path = folder / "codex.json"
+        legacy = json.loads(path.read_text())
+        legacy.pop("selection")
+        path.write_text(json.dumps(legacy))
+        (folder / "claude.json").write_text(json.dumps({"connected_at": legacy["connected_at"]}))
+        self.assertEqual(self.cli("status")["sources"], ["codex"])
+        self.assertEqual(json.loads(path.read_text()), legacy)
+        with self.mcp() as request:
+            self.assertEqual(self.names(request), ["session_search", "session_read"])
+            path.write_text(json.dumps(dict(legacy, selection=["skill"])))
+            self.assertEqual(self.names(request), [])
+            path.write_text(json.dumps(legacy))
+            (self.home / ".codex/config.toml").unlink()
+            self.assertEqual(self.names(request), [])
+
+    def test_sources_follow_connection_changes_until_manually_selected(self):
+        self.run_umem("init")
+        fixtures.seed(self.home, self.work, "claude", "other", [("user", "薄暮客车另一条")])
+        self.assertEqual(self.cli("status")["sources"], [])
+        self.run_umem("connect", "codex", "--preset", "standard")
+        with self.mcp() as request:
+            def search(source):
+                return request("tools/call", "session_search", source=source, query="薄暮")
+            self.assertFalse(search("codex").get("isError"))
+            self.assertTrue(search("claude")["isError"])
+            self.run_umem("connect", "claude", "--preset", "standard")
+            self.assertEqual(self.cli("status")["sources"], ["codex", "claude"])
+            hit = json.loads(search("claude")["content"][0]["text"])["hits"][0]
+            # Removing the MCP entry outside UniMem leaves its restore record.
+            config = self.home / ".claude.json"
+            saved = config.read_bytes()
+            config.write_text("{}")
+            self.assertEqual(self.cli("status")["sources"], ["codex"])
+            self.assertTrue(search("claude")["isError"])
+            self.assertTrue(request("tools/call", "session_read", ref=hit["ref"])["isError"])
+            config.write_bytes(saved)
+            self.assertFalse(search("claude").get("isError"))
+            self.run_umem("disconnect", "claude")
+            self.assertTrue(search("claude")["isError"])
+            self.assertTrue(request("tools/call", "session_read", ref=hit["ref"])["isError"])
+            self.cli("mode", "all", "--source", "claude")
+            self.assertFalse(search("claude").get("isError"))
+            self.cli("mode", "all", "--follow-connected")
+            self.assertTrue(search("claude")["isError"])
+            self.run_umem("disconnect", "codex")
+            self.assertEqual(self.names(request), [])
+
     def test_cli_uses_exact_project_and_limited_context(self):
+        self.enroll("codex")
+        # A real connect initializes the library. Session commands must also
+        # work without it, and must not recreate it while querying transcripts.
+        (self.home / "library").rename(self.home / "initialized-library")
         st = self.cli("status")
         self.assertTrue(st["enabled"])
         self.assertEqual(st["mode"], "all")
@@ -88,6 +151,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertFalse((self.home / "library").exists())
 
     def test_stdio_no_schema_or_implicit_access_and_immediate_revocation(self):
+        self.enroll("codex")
         with self.mcp() as request:
             self.assertEqual(self.names(request), ["session_search", "session_read"])
             ok = request("tools/call", "session_search", query="薄暮")

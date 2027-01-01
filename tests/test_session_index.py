@@ -48,6 +48,49 @@ class CrossProjectTests(unittest.TestCase):
     def db(self):
         return index._path(access.authorize(access.ALL, home=self.home), self.home)
 
+    def test_adding_targeted_grant_preserves_global_index_exclusions_and_cleanup(self):
+        self.enable(excluded=(str(self.c),), allow_mcp=True)
+        self.seed(self.a, "log")
+        index.refresh(self.home)
+        db = self.db()
+        self.assertTrue(db.is_file())
+        access.change(str(self.b), ["claude"], home=self.home)
+        self.assertEqual(access.status(self.home)["mode"], "all")
+        self.assertEqual(access.status(self.home)["exclusions"], [str(self.c)])
+        self.assertEqual(self.db(), db)
+        self.assertEqual(access.authorize(str(self.b), home=self.home).sources, ("claude",))
+        self.assertTrue(self.search()["hits"])
+        access.configure("off", home=self.home)
+        self.assertFalse(db.exists())
+
+    def test_follow_connected_survives_adding_and_removing_an_independent_grant(self):
+        with patch.object(access, "connected_sources", return_value=("codex",)) as connected:
+            access.configure("all", excluded=[str(self.c)], home=self.home)
+            access.change(str(self.a), ["claude"], home=self.home)
+            connected.return_value = ()
+            self.assertIsNone(access.mcp_mode(str(self.b), self.home))
+            self.assertEqual(access.authorize(str(self.a), home=self.home).sources, ("claude",))
+            connected.return_value = ("antigravity",)
+            self.assertEqual(access.authorize(access.ALL, home=self.home).sources, ("antigravity",))
+            st = access.change(str(self.a), remove=True, home=self.home)
+            self.assertTrue(st["follow_connected"])
+            self.assertEqual(st["exclusions"], [str(self.c)])
+            self.assertEqual(st["sources"], ["antigravity"])
+
+    def test_follow_connected_filters_counts_and_retires_only_disconnected_logs(self):
+        self.seed(self.a, "first")
+        self.seed(self.b, "second", source="claude")
+        with patch.object(access, "connected_sources", return_value=("codex", "claude")) as connected:
+            index.refresh(self.home)
+            self.assertEqual(access.status(self.home)["index"]["files"], 2)
+            self.search(source="codex")
+            self.assertEqual(access.status(self.home)["index"]["files"], 2)
+            connected.return_value = ("codex",)
+            self.assertEqual(access.status(self.home)["index"], dict(files=1, projects=1, messages=1))
+            self.search()
+            with sqlite3.connect(self.db()) as db:
+                self.assertEqual(db.execute("SELECT source FROM logs").fetchall(), [("codex",)])
+
     def test_no_data_discovery_on_settings_and_v1_permissions_never_expand(self):
         with patch.object(sources.Scan, "files", side_effect=AssertionError):
             v1 = access.change(str(self.a), ["codex"], allow_mcp=True, home=self.home)

@@ -135,6 +135,79 @@ class VaultTests(unittest.TestCase):
             v.configure(str(self.remote), str(p))
         self.assertEqual((p / 'important.txt').read_text(), 'keep')
 
+    def test_first_configuration_failure_can_be_corrected_in_place(self):
+        for existing in (False, True):
+            dest = self.root / ('existing' if existing else 'fresh')
+            v = vault.Vault(dest.with_suffix('.json'))
+            if existing:
+                dest.mkdir()
+            with self.assertRaises(vault.VaultError):
+                v.configure(str(self.root / 'no-remote.git'), str(dest), auto_sync=True)
+            self.assertFalse(v.config(False))
+            self.assertEqual(dest.exists(), existing)
+            self.assertFalse((dest / '.git').exists())
+            self.assertTrue(v.configure(str(self.remote), str(dest))['enabled'])
+
+    def test_reenable_after_directory_was_emptied_and_preserve_populated_destination(self):
+        root = self.v.root()
+        self.v.disable()
+        root.rename(self.root / 'retired')
+        root.mkdir()
+        marker = root / 'unrelated.txt'
+        marker.write_text('keep')
+        with self.assertRaises(vault.VaultError):
+            self.v.configure(str(self.remote), str(root))
+        self.assertEqual(marker.read_text(), 'keep')
+        marker.unlink()
+        self.assertTrue(self.v.configure(str(self.remote), str(root))['enabled'])
+        self.assertTrue((root / '.git').is_dir())
+
+    def test_first_setup_does_not_replace_an_existing_directory(self):
+        dest = self.root / 'pre-created'
+        dest.mkdir()
+        v = vault.Vault(self.root / 'pre-created.json')
+        move = os.replace
+
+        def no_directory_overwrite(src, dst):
+            if Path(dst) == dest and dest.exists():
+                raise PermissionError('cannot replace an existing directory')
+            move(src, dst)
+
+        with patch.object(os, 'replace', side_effect=no_directory_overwrite):
+            self.assertTrue(v.configure(str(self.remote), str(dest))['enabled'])
+
+    def test_config_publish_error_after_pull_does_not_block_a_retry(self):
+        v = vault.Vault(self.root / 'publish.json')
+        dest = self.root / 'publish'
+        write = vault._atomic
+
+        def fail_publish(path, raw):
+            if path == v.config_path:
+                raise vault.VaultError('config rejected')
+            write(path, raw)
+
+        with patch.object(vault, '_atomic', side_effect=fail_publish):
+            with self.assertRaisesRegex(vault.VaultError, 'config rejected'):
+                v.configure(str(self.remote), str(dest))
+        self.assertFalse(v.config_path.exists())
+        self.assertFalse(dest.exists())
+        self.assertTrue(v.configure(str(self.remote), str(dest))['enabled'])
+
+    def test_failed_reenable_preserves_configuration_and_existing_data(self):
+        self.initialized()
+        self.v.push()
+        p = self.v.root()
+        self.v.disable()
+        before = self.v.config(False)
+        with patch.object(vault.Vault, '_pull', side_effect=vault.VaultError('offline')):
+            with self.assertRaises(vault.VaultError):
+                self.v.configure(str(self.remote), str(p), auto_sync=True)
+        self.assertEqual(self.v.config(False), before)
+        with self.assertRaises(vault.VaultError):
+            self.v.configure(str(self.root / 'wrong.git'), str(p))
+        self.v.configure(str(self.remote), str(p))
+        self.assertEqual(self.v.read(PASSWORD, 'qq-mail')['value']['password'], SECRET)
+
     def test_symlink_vault_is_not_overwritten(self):
         self.initialized()
         p = self.v.root() / 'vault.json'
@@ -292,6 +365,27 @@ class VaultTests(unittest.TestCase):
             self.assertEqual(private_hits, [])
             with self.assertRaises(vault.VaultError):
                 server.handle_tool_call(Store(), 'memory_read', {'path': 'vault://qq-mail', 'library': 'team'})
+
+    def test_discovery_preserves_library_and_non_latin_query_scope(self):
+        self.initialized()
+        self.v.register_reference('example', 'methods/other.md', 'Только русский')
+        path = 'methods/mail.md'
+        team = {'library': 'team', 'ref': 'team:' + path, 'path': path}
+        personal = {'library': 'personal', 'path': path}
+        with patch('vault.Vault', return_value=self.v):
+            for item in (team, {'ref': 'team:' + path, 'path': path}, {'library_role': 'shared', 'path': path}):
+                vault.augment_memory_result('memory_read', {'path': 'team:' + path}, item)
+                self.assertNotIn('credential_access', item)
+            vault.augment_memory_result('memory_read', {'paths': [path, 'team:' + path]},
+                                        {'entries': [personal, team]})
+            self.assertIn('credential_access', personal)
+            self.assertNotIn('credential_access', team)
+            for term in ('🚀', 'журнал', '!!!', 'qq журнал'):
+                hits = [{'ref': 'matches.md'}]
+                result = vault.augment_memory_result('memory_search', {'query': term, 'limit': 1}, hits)
+                self.assertEqual(result, hits)
+        self.assertEqual([r['id'] for r in self.v.lookup('РУССКИЙ')['matches']], ['example'])
+        self.assertEqual(len(self.v.lookup()['matches']), 2)
 
     def test_reference_only_migration_syncs_without_decrypting(self):
         self.initialized()

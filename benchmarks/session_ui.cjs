@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { chromium } = require("playwright-core");
-const [out, desktop, web, executable, project] = process.argv.slice(2);
+const {execFileSync} = require("node:child_process");
+const [out, desktop, web, executable, project, python, launcher] = process.argv.slice(2);
 const summary = { passed: false, scenarios: [] };
 
 async function scenario(browser, url, width, height, dark) {
@@ -30,154 +31,112 @@ async function scenario(browser, url, width, height, dark) {
     }
     return route.continue();
   });
-  if (url === desktop) await page.addInitScript(project => {
-    Object.defineProperty(navigator, "platform", {value: "MacIntel"});
+  if (url === desktop) await page.addInitScript(() => {
     window.umemDesktop = {
       onUpdateState() {}, async getUpdateState() {return {status: "idle", currentVersion: "1.2.3"};},
-      async chooseSessionProject() {return project;},
     };
-  }, project);
-  const el = id => page.locator("#ev-" + id);
-  const click = id => el(id).click();
-  const check = (key, condition) => { assert.ok(condition, name + " " + key); checks.push(key); };
+  });
+  const en = [840, 390, 320].includes(width);
+  const theme = [1360, 840, 390, 600].includes(width) ? "bento" : "classic";
+  await page.addInitScript(({theme, en}) => {
+    localStorage.setItem("umem-ui-theme", theme);
+    localStorage.setItem("umem-ui-language", en ? "en" : "zh-CN");
+  }, {theme, en});
+  const cli = (...args) => JSON.parse(execFileSync(python, ["-B", launcher, "session", ...args],
+    {cwd:project, encoding:"utf8", timeout:20000}));
+  const state = () => cli("status");
+  const card = page.locator("#session-search-settings");
+  const open = () => card.locator(".session-advanced summary").click();
+  const button = mode => card.locator('form:has(input[name="session_mode"][value="' + mode + '"]) button.mode-card');
+  const advanced = card.locator(".session-advanced-form");
+  const check = (key, value) => {assert.ok(value, name + " " + key); checks.push(key);};
+  async function submit(control) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method()==="POST" && new URL(r.url()).pathname==="/agent"),
+      control.click(),
+    ]);
+    check("form accepted", response.status() === 303);
+    await page.waitForLoadState("domcontentloaded");
+    await card.waitFor();
+  }
   async function capture(stage) {
-    const clipped = await page.evaluate(() => {
-      const nodes = [document.documentElement, ...document.querySelectorAll(
-        "#session-evidence, .ev-header, .ev-settings, .ev-sources, .ev-source, .ev-filters, .ev-filter, " +
-        ".ev-modes, .ev-index-row, .ev-turn, .ev-form-actions, .ev-directory, #ev-search, .ev-reader, .ev-board, .ev-matches, .ev-section-title"
+    const clipped = await card.evaluate(node => {
+      const nodes = [document.documentElement, node, ...node.querySelectorAll(
+        ".session-advanced, .mode-card, .mode-cards, .session-advanced-form, .session-directories, .session-src-grid, .session-index-row"
       )];
-      return nodes.filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 2)
-                  .map(n => [n.id || n.className, n.clientWidth, n.scrollWidth]);
+      return nodes.filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 2).map(n => n.className || n.id);
     });
-    await page.screenshot({path:path.join(out, name + "-" + stage + ".png")});
-    assert.deepEqual(clipped, [], name + " " + stage + " overflow " + JSON.stringify(clipped));
+    assert.deepEqual(clipped, [], name + " " + stage);
+    await card.screenshot({path:path.join(out, name + "-" + stage + ".png")});
     checks.push(stage + " layout");
+    if (en) {
+      const copy = await card.evaluate(n => {
+        const c = n.cloneNode(true);
+        c.querySelectorAll("code,textarea").forEach(e => e.remove());
+        return c.textContent;
+      });
+      check(stage + " English", !/[\u4e00-\u9fff]/.test(copy));
+    }
   }
   try {
-    await page.goto(url + "?view=sessions");
-    await el("grant").waitFor();
-    check("default denied", !await el("mcp").isChecked() && !(await page.locator(".ev-source input:checked").count()));
-    check("no opening scan", !requests.includes("search"));
-    await capture("start");
-    if (url === desktop) await click("pick");
-    else await el("path").fill(project);
-    await click("save");
-    check("consent", (await el("feedback").textContent()).includes("至少选择") && !requests.includes("change"));
-    for (const box of await page.locator(".ev-source input").all()) await box.check();
-    await click("save");
-    await el("find").waitFor();
-    check("local only", await el("access").textContent() === "仅本机" && !requests.includes("search"));
-    await el("query").fill("青禾手册");
-    await click("submit");
-    await el("hits").locator("button").first().waitFor();
-    check("four sources, one project", await el("hits").locator("button").count() === 4);
-    check("no implicit read", !requests.includes("read"));
-    await el("hits").locator("button").first().click();
-    await el("thread").locator('[data-relation="match"]').waitFor();
-    const context = await el("thread").textContent();
-    check("later correction", context.includes("周四") && context.includes("更正一下") && context.includes("周五"));
-    if (await el("back").isVisible()) {
-      const rect = await el("thread").locator('[data-relation="match"]').boundingBox();
-      check("selected message in view", rect.y > 0 && rect.y + rect.height < height);
-    }
-    await capture("read");
-    await click("more");
-    await el("thread").getByText(/试用组/).waitFor();
-    check("expanded context", (await el("thread").locator(".ev-turn").count()) === 7);
-    if (await el("back").isVisible()) {
-      await click("back");
-      check("return to selected result", await el("hits").locator("button").first().evaluate(n=>document.activeElement === n));
-    }
-    if (await el("filter-toggle").isVisible()) await click("filter-toggle");
-    await el("source").selectOption("claude");
-    check("filter forgets", await el("board").isHidden() && !(await el("thread").textContent()));
-    await click("submit");
-    await el("hits").locator("button").first().waitFor();
-    check("source", await el("hits").locator("button").count() === 1 && (await el("hits").textContent()).includes("Claude Code"));
-    await el("since").fill("2026-06-14");
-    await click("submit");
-    await el("empty-title").getByText(/未找到|没有命中/).waitFor();
-    checks.push("date");
-    await click("clear");
-    await el("query").fill("白桦原稿");
-    await click("submit");
-    await el("hits").locator("button").first().click();
-    await el("thread").locator('[data-relation="match"]').waitFor();
-    check("literal only", (await el("thread").textContent()).includes("<img") &&
-          !await page.evaluate(() => window.bad || !!document.querySelector("#session-evidence img")));
-    check("credential omitted", !(await el("thread").textContent()).includes("password="));
-    await click("clear");
-    check("clear evidence", !(await el("query").inputValue()) && !(await el("thread").textContent()) &&
-      !(await el("hits").textContent()));
-    check("no retained data", !await page.evaluate(project => [localStorage,sessionStorage].some(store =>
-      ["青禾手册", "白桦原稿", "s1_", project].some(value => JSON.stringify(store).includes(value))), project));
-    await click("manage");
-    await click("revoke");
-    check("second confirmation", await el("revoke").textContent() === "确认撤销");
-    await click("revoke");
-    await el("off").waitFor();
-    check("revoked", await el("header").isHidden() && await el("find").isHidden());
-    check("no stale grant UI", !await el("mcp").isChecked() && !(await page.locator(".ev-source input:checked").count())
-          && await el("revoke").isHidden() && await el("save").isEnabled() && !(await el("path").inputValue()));
-    const indexCalls = requests.filter(x=>x==="index").length;
-    await el("path").fill(project);
-    await page.locator('.ev-source input[value="codex"]').check();
-    await click("save");
-    await el("widen").waitFor();
-    await click("widen");
-    check("no widening prefill", !await el("mcp").isChecked() &&
-      !await page.locator(".ev-source input:checked").count() && await el("path").isDisabled());
-    await page.locator('.ev-source input[value="codex"]').check();
-    await el("mcp").check();
-    check("range summary", (await el("scope-summary").textContent()).includes("对 Agent 开放"));
-    await capture("all-settings");
-    await click("save");
-    await el("index").waitFor();
-    check("agent scope", (await el("access").textContent())==="Agent 已授权" &&
-      await el("project").inputValue()==="*" && await el("role").inputValue()==="all");
-    check("not indexing on grant", requests.filter(x=>x==="index").length===indexCalls);
-    await click("index");
-    await el("coverage").getByText(/2 个项目/).waitFor();
-    await el("query").fill("青禾手册");
-    await click("submit");
-    await el("hits").locator("button").first().waitFor();
-    const both = await el("hits").textContent();
-    check("two named projects", both.includes("流光工作室") && both.includes("另一个项目"));
-    await el("hits").locator("button").filter({hasText:"流光工作室"}).click();
-    await el("only").waitFor();
-    check("match first", await el("thread").locator(".ev-turn").first().getAttribute("data-relation")==="match");
-    await capture("all-read");
-    await click("only");
-    await el("narrow").waitFor();
-    await el("hits").locator("button").first().waitFor();
-    check("narrow to hit", (await el("hits").locator("button").count())===1 &&
-      !(await el("hits").textContent()).includes("另一个项目"));
-    await click("narrow");
-    await el("hits").locator("button").nth(1).waitFor();
-    await click("manage");
-    await el("excluded").fill(project);
-    await click("save");
-    await el("query").waitFor();
-    await el("query").fill("青禾手册");
-    await click("submit");
-    await el("hits").locator("button").first().waitFor();
-    check("exclusion applied", !((await el("hits").textContent()).includes("流光工作室")));
-    await click("manage");
-    await click("revoke");await click("revoke");
-    await el("widen").waitFor();
-    check("revocation restores exact consent", await el("project").inputValue()===project &&
-      await el("role").inputValue()==="user" && await el("index").isHidden() && !await el("mcp").isChecked());
-    await click("manage");
-    await click("revoke");await click("revoke");
-    await el("off").waitFor();
-    check("cross-project ephemeral", !await page.evaluate(() => [localStorage,sessionStorage].some(store =>
-      ["青禾手册", "另一个项目", "s2_"].some(value => JSON.stringify(store).includes(value)))));
+    if (summary.scenarios.length) cli("mode", "all", "--follow-connected", "--exclude", "");
+    await page.goto(url + "?library=primary&view=sessions");
+    await card.waitFor();
+    check("redirected", page.url().includes("view=clients#session-search-settings"));
+    check("three modes", await card.locator("button.mode-card").count() === 3);
+    check("cross-project", await button("all").isDisabled());
+    check("no eager index", !state().index.files);
+    await open();
+    check("follow connected", await advanced.locator('[value="connected"]').isChecked());
+    check("only connected source", JSON.stringify(state().sources) === '["codex"]');
+    if (en) check("off label", await button("off").locator("strong").innerText() === "Off");
+    await capture("connected");
+    await advanced.locator('[value="manual"]').check();
+    await advanced.locator('input[name="source_claude"]').check();
+    await advanced.locator("textarea").fill(project);
+    await submit(advanced.locator("button"));
+    const manual = state();
+    check("manual sources", !manual.follow_connected && manual.sources.join(",") === "codex,claude");
+    check("exclusion saved", manual.exclusions[0] === project);
+    await open();
+    await submit(card.locator(".session-index-row button"));
+    check("one project indexed", state().index.projects === 1);
+    await open();
+    await capture("manual");
+    await submit(button("project"));
+    check("current project", state().mode === "project");
+    check("preserve exclusions", state().exclusions[0] === project);
+    await submit(button("off"));
+    check("disabled", !state().enabled && !state().allow_mcp);
+    cli("enable", "--project", project, "--source", "codex");
+    await page.reload();
+    await open();
+    check("folder visible", (await card.locator(".session-directories").innerText()).includes(project));
+    check("no global mode selected", !await card.locator('button[aria-pressed="true"]').count());
+    const before = state();
+    await capture("exact");
+    await submit(advanced.locator("button"));
+    check("save retains ACL", state().revision === before.revision && !state().allow_mcp);
+    await submit(button("off"));
+    cli("enable", "--all-projects", "--source", "codex");
+    await page.reload();
+    await open();
+    check("CLI-only status", (await card.innerText()).includes("CLI"));
+    await advanced.locator("textarea").fill(project);
+    await submit(advanced.locator("button"));
+    check("no implicit MCP", !state().allow_mcp && state().exclusions[0] === project);
+    await submit(button("all"));
+    check("explicit MCP", state().allow_mcp);
+    await submit(button("off"));
+    check("no retired API", requests.length === 0);
+    check("no evidence in storage", !await page.evaluate(project => [localStorage,sessionStorage].some(store =>
+      ["青禾手册", "另一个项目", project, "s2_"].some(value => JSON.stringify(store).includes(value))), project));
     assert.deepEqual(errors, []);
     checks.push("no remote requests or page errors");
     console.log(name, checks.length, "passed");
   } catch (err) {
     await page.screenshot({path:path.join(out, name + "-failure.png")}).catch(() => {});
-    console.error(name, errors, await el("feedback").textContent({timeout:400}).catch(() => "page not loaded"));
+    console.error(name, errors, await page.locator("#feedback").textContent({timeout:400}).catch(() => "page not loaded"));
     throw err;
   } finally {
     summary.scenarios.push({name, checks, requests, errors});

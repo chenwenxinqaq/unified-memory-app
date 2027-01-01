@@ -75,7 +75,7 @@ SHIM_TARGETS = {
 
 def stable_bin_dir(home=None):
     """Stable launcher directory that client configs point at (survives app moves/updates)."""
-    home = Path(home) if home else Path.home()
+    home = Path(home).expanduser() if home else Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / "Unified Memory" / "bin"
     return home / ".local" / "share" / "unified-memory" / "bin"
@@ -774,7 +774,7 @@ def agent_specs(home=None):
     use_env = home is None
     skill_dirs = {cid: skills_hub.client_skill_dirs(cid, home=home)[0]
                   for cid in ("codex", "claude", "gemini", "cursor", "antigravity", "deepseek")}
-    home = home or Path.home()
+    home = Path(home).expanduser() if home else Path.home()
     dsh_home = skill_dirs["deepseek"].parent
     gemini_settings = home / ".gemini" / "settings.json"
     try:
@@ -1032,6 +1032,56 @@ def inspect_dsh_patch(path):
 def is_our_mcp_entry(command, args):
     """True for current launcher entries and legacy direct python+server.py entries."""
     return command == str(shim_path("umem-mcp")) or str(MCP_SERVER) in " ".join(args or [])
+
+
+def session_mcp_connected(spec, home=None):
+    """Check just the local MCP launch target, independent of hook or skill template drift."""
+    path = spec["mcp_path"]
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return False
+    if spec["mode"] == "dsh_patch":
+        _, _, block, _ = read_dsh_patch(path)
+        if not block or not re.search(r"(?m)^[ \t]+serverName:[ \t]+unified_memory[ \t]*\r?$", block[0]):
+            return False
+        if re.search(r"(?m)^[ \t]+(?:enabled:[ \t]*false|disabled:[ \t]*true)\b", block[0]):
+            return False
+        # The managed block emits command and args as JSON scalars/arrays.
+        fields = re.findall(r"(?m)^[ \t]+(command|args):[ \t]*(.+)$", block[0])
+        if [k for k, _ in fields] != ["command", "args"]:
+            return False
+        command, args = (json.loads(value) for _, value in fields)
+    elif spec.get("mcp_type") == "toml":
+        if not path.is_file():
+            return False
+        loc = locate_toml_mcp(without_toml_markers(path.read_text(encoding="utf-8")), path)
+        if not loc or not loc["main"]:
+            return False
+        table = toml_range_text(loc, loc["main"])
+        if re.search(r"""(?m)^[ \t]*["']?enabled["']?[ \t]*=[ \t]*false\b""", table):
+            return False
+        command, args = parse_toml_mcp_section(table)
+    else:
+        key = spec.get("mcp_key", AGY_MCP_KEY)
+        servers = read_json_mcp(path).get("mcpServers") or {}
+        if spec["mode"] == "agy_plugin" and key not in servers:
+            legacy = spec["plugin_dir"] / "mcp_config.json"
+            if legacy.is_symlink() or not legacy.is_file():
+                return False
+            servers = read_json_mcp(legacy).get("mcpServers") or {}
+        entry = servers.get(key)
+        if not isinstance(entry, dict) or entry.get("disabled") or entry.get("enabled") is False:
+            return False
+        command, args = entry.get("command"), entry.get("args", [])
+    if not isinstance(command, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return False
+    if command == str(shim_path("umem-mcp", home)):
+        return True
+    # Legacy direct invocation. Never match a foreign command just because
+    # an argument contains the server path as a substring.
+    if not re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", Path(command).name):
+        return False
+    script = args[1:] if args[:1] == ["-B"] else args
+    return script[:1] == [str(MCP_SERVER)]
 
 
 def read_json_mcp(path):
@@ -3866,14 +3916,17 @@ def approve_skill_plan(plan):
 
 def _session_parser(sub):
     from session_access import SOURCES
-    parser = sub.add_parser("session", help="Manage project and opt-in cross-project access to local conversation history.")
+    parser = sub.add_parser("session", help="Manage local history search. Defaults to all projects from connected MCP clients.")
     actions = parser.add_subparsers(dest="session_cmd", required=True)
     actions.add_parser("status", help="Show current session search configuration, without scanning logs.")
-    mode_cmd = actions.add_parser("mode", help="Set global session search scope (all, project, or off).")
+    mode_cmd = actions.add_parser("mode", help="Replace per-directory grants with a global scope. All and project enable MCP.")
     mode_cmd.add_argument("scope", choices=["all", "project", "off"],
                           help="all: cross-project (default); project: current workspace only; off: disabled.")
-    mode_cmd.add_argument("--source", choices=list(SOURCES), action="append",
-                          help="Repeat to limit sources. Defaults to keeping current sources (or all).")
+    selection = mode_cmd.add_mutually_exclusive_group()
+    selection.add_argument("--source", choices=list(SOURCES), action="append",
+                           help="Manually select sources. Repeatable. Omit to keep the current policy.")
+    selection.add_argument("--follow-connected", action="store_true",
+                           help="Follow locally connected MCP clients as they connect or disconnect.")
     mode_cmd.add_argument("--exclude", action="append", metavar="PATH",
                           help="Exclude an absolute project directory and descendants. Repeatable.")
     enable = actions.add_parser("enable", help="Replace a directory or cross-project grant. Prior result references are invalidated.")
@@ -3918,6 +3971,7 @@ def _session_action(args):
             args.scope,
             sources=args.source,
             excluded=args.exclude,
+            follow_connected=True if args.follow_connected else None,
             allow_mcp=(args.scope != "off"),
         )
     if action == "index":
@@ -4269,7 +4323,7 @@ def main():
             if store is not None:
                 store.shutdown()
     elif args.command in {"list", "search", "read", "write", "lint"}:
-        from unimem_engine import WorkspaceStore, compact_list_entry, compact_search_hit
+        from unimem_engine import WorkspaceStore, compact_list_entry, compact_search_hit, read_for_client
         started = time.monotonic()
         scheduler = async_sync.DetachedSyncScheduler() if args.command == "write" else None
         store = None
@@ -4296,67 +4350,13 @@ def main():
             elif args.command == "lint":
                 result = store.lint(stale_days=args.stale_days, library=args.library or "personal")
             elif args.command == "read":
-                cli_client = _detect_cli_client()
-                has_lines = args.start_line is not None or args.end_line is not None
-                wants_raw = args.mode == "raw" or (args.full and not args.query and args.mode == "auto")
-                wants_distill = bool(args.query) or args.mode in ("extract", "summary")
-                options = dict(
-                    library=args.library or "",
-                    section=args.section,
-                    outline=args.outline,
-                    full=True if ((args.mode == "raw" or wants_distill) and not args.section and not args.outline and not has_lines) else args.full,
-                    start_line=args.start_line,
-                    end_line=args.end_line,
-                )
-
-                def _cli_file_path(item):
-                    if not isinstance(item, dict) or not item.get("path"):
-                        return ""
-                    try:
-                        lib = item.get("library") or "personal"
-                        target_store = store._stores.get(lib) or store._resolve_single_store(lib)
-                        return str(target_store.resolve_safe(item["path"]))
-                    except Exception:
-                        return ""
-
-                def _cli_apply_reader(item, req_path):
-                    if has_lines or args.outline or wants_raw:
-                        return item
-                    target = item
-                    if (isinstance(item, dict) and item.get("partial") and not args.section
-                            and not options["full"] and args.mode == "auto" and not args.query):
-                        cfg = isolated_reader.load_config()
-                        if cfg.get("enabled", True) and cfg.get("mode") != "off":
-                            fpath = _cli_file_path(item)
-                            try:
-                                raw_size = len(Path(fpath).read_text(encoding="utf-8")) if fpath else 0
-                            except OSError:
-                                raw_size = 0
-                            if raw_size > int(cfg["threshold_chars"]):
-                                target = store.read_entry(req_path, **dict(options, full=True))
-                    return isolated_reader.process_read_result(
-                        target,
-                        query=args.query,
-                        mode=args.mode,
-                        outline=args.outline,
-                        client_name=cli_client,
-                        file_path=_cli_file_path(target),
-                    )
-
+                request = dict(vars(args), library=args.library or "")
+                result = None
                 if len(args.paths) == 1:
-                    result = vault.reference_read({'path': args.paths[0], 'library': args.library or ''})
-                    if result is None:
-                        raw_entry = store.read_entry(args.paths[0], **options)
-                        result = _cli_apply_reader(raw_entry, args.paths[0])
-                else:
-                    raw_batch = store.read_entries(args.paths, **options)
-                    result = {
-                        **raw_batch,
-                        "entries": [
-                            _cli_apply_reader(item, args.paths[i] if i < len(args.paths) else item.get("ref", ""))
-                            for i, item in enumerate(raw_batch.get("entries", []))
-                        ],
-                    }
+                    request["path"] = request.pop("paths")[0]
+                    result = vault.reference_read(request)
+                if result is None:
+                    result = read_for_client(store, request, client_name=_detect_cli_client())
             else:
                 if args.body is not None and args.body_file is not None:
                     raise ValueError("Pass either --body or --body-file, not both.")

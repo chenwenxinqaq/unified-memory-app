@@ -249,9 +249,9 @@ Gemini CLI 与 Antigravity 独立接入：前者使用 `~/.gemini/settings.json`
 
 ### 查证项目会话
 
-从个人工作台的「会话查证」选择「指定项目」或「所有项目」，再勾选 Codex、Antigravity、Claude Code 或 DeepSeek Harness。默认关闭。跨项目模式使用本机增量索引，允许排除目录。已有单项目设置不会自动扩大。`umem session status` 可检查本机设置，不扫描原始对话。
+在个人工作台「客户端接入 → 历史会话回查」选择跨所有项目、仅当前项目或关闭回查。新配置默认跨项目，来源跟随本机已接入 MCP 的 Codex、Antigravity、Claude Code 和 DeepSeek Harness。没有可用来源时暂停检索。也可以手动选择来源、排除目录和更新本机索引。使用 `umem session status` 查看实际设置，不扫描原始对话。
 
-允许 Agent 查证还要单独开启 MCP。跨项目授权后，Agent 无需事先知道项目名。用 `session_search` 找相关对话，再用 `session_read` 核对上下文和后续更正。历史片段可能随客户端请求发给模型，原话不能作为新的操作授权。普通记忆检索不会自动查询会话。支持的格式、授权范围和撤销方式见[会话查证](docs/session-evidence.md)。
+旧版按目录授权及仅 CLI 的设置继续有效。保存来源不会开启 MCP。主动选择全局检索范围会启用 MCP 并替换独立目录授权。Agent 可用 `session_search` 找相关对话，再用 `session_read` 核对上下文和后续更正。所选来源的片段可能随客户端请求发给模型。原话不能作为新的操作授权。普通记忆检索不会自动查询会话。[配置和撤销说明](docs/session-evidence.md)
 
 ### Agent 用量和套餐快照
 
@@ -398,6 +398,10 @@ python3 scripts/memoryctl.py sync run all
 | 指定小节 | `section="验证"` | `--section 验证` |
 | 第 20 到 40 行 | `start_line=20, end_line=40` | `--start-line 20 --end-line 40` |
 | 完整可见文本 | `full=true` | `--full` |
+| 隔离提取 | `mode="extract", query="具体问题"` | `--mode extract --query "具体问题"` |
+| 隔离摘要 | `mode="summary"` | `--mode summary` |
+
+默认超过 8,000 字符时会提示按需提取，显式摘要或提取可以调用已配置的后端。用 `umem reader config --mode off` 或 `--enabled false` 停用后端和委派。关闭时请求摘要或提取会返回 `reader_disabled`，不会隐式展开全文。单次分块处理上限为 12 块，`truncated=true` 时请按 `next_line` 或章节内从 1 开始的 `next_char` 继续核对未覆盖内容。
 
 `partial=true` 表示还有内容未返回。大纲中的 `total_lines` 是完整可见文本的行数，`outline_truncated=true` 表示目录或预览有省略。行号从 1 开始，包含文件头和首尾两行，结束行超出时读到末尾。索引先按权限和环境过滤，再计算行号。行范围和全文模式分别单独使用。整篇替换前用 `full=true` 核对完整内容，避免把预览写回。
 
@@ -421,7 +425,7 @@ umem usage --days 7
 
 在源码根目录运行 `python3 -B benchmarks/run.py`，会用合成条目和本地 Git 双克隆检验环境隔离、中文检索、过期与归档处理、并发同步和冲突恢复。查看 `dist/benchmark/REPORT.md`。可选的旧版本对照、LongMemEval-S 会话检索、数据格式和指标见 [评测说明](benchmarks/README.md)。
 
-另可运行 `python3 -B benchmarks/ui.py` 检查多库切换、小窗口和保存后回读。加 `--sessions` 单独验证会话查证与撤销。需要 Node.js、playwright-core 和本机 Chrome 或 Chromium。
+另可运行 `python3 -B benchmarks/ui.py` 检查多库切换、小窗口和保存后回读。加 `--sessions` 单独验证会话设置迁移、来源切换、索引及撤销。需要 Node.js、playwright-core 和本机 Chrome 或 Chromium。
 
 发布源码仓库或从该仓库打包。备份个人记忆时备份数据目录。模板中写入示范格式，测试中使用虚构数据。
 

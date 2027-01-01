@@ -211,12 +211,12 @@ class Vault:
         self.config_path = Path(config_path) if config_path else config_base_dir() / 'vault.json'
 
     def config(self, required=True):
+        if self.config_path.is_symlink():
+            raise VaultError('Symlink config paths are not allowed.')
         if not self.config_path.exists():
             if required:
                 raise VaultError('Vault is disabled. Configure a dedicated Git repository first.')
             return {}
-        if self.config_path.is_symlink():
-            raise VaultError('Symlink config paths are not allowed.')
         cfg = _json(self.config_path.read_bytes())
         if cfg.get('schema') != SCHEMA:
             raise VaultError('Unsupported vault configuration.')
@@ -422,14 +422,18 @@ class Vault:
             return info
         refs = self.references()
         matches = []
+        # An omitted query lists the directory. A non-empty query with no words
+        # must never turn into a list-all request or displace real memory hits.
+        text = str(query).casefold().strip()
+        spaced = re.sub(r'([\u4e00-\u9fff]+)', r' \1 ', text)
+        terms = [word for word in re.findall(r'[\w.-]+', spaced) if any(c.isalnum() for c in word)]
         for ident, row in refs.items():
             hay = ' '.join([ident, row['title'], row['entry_ref'], *row['aliases']]).casefold()
-            terms = re.findall(r'[a-z0-9._-]+|[\u4e00-\u9fff]+', str(query).casefold())
             if entry_id and ident != entry_id:
                 continue
             if entry_ref and row['entry_ref'] != entry_ref:
                 continue
-            if terms and not all(term in hay for term in terms):
+            if text and (not terms or not all(term in hay for term in terms)):
                 continue
             matches.append({'id': ident, 'ref': 'vault://' + ident, **row, 'kind': 'credential_reference',
                             'credential_source': 'vault', 'locked': True, 'plaintext_fallback': False})
@@ -478,21 +482,49 @@ class Vault:
             old = self.config(False)
             if old and (old['path'] != str(p) or old['remote_url'] != remote_url or old['branch'] != branch):
                 raise VaultError('An existing vault is configured. Keep its path and remote; migrate explicitly instead.')
-            if not old and p.exists() and any(p.iterdir()):
+            existed = p.exists()
+            if existed and not p.is_dir():
+                raise VaultError('Choose a directory for the dedicated vault repository.')
+            fresh = not existed or not any(p.iterdir())
+            if not old and not fresh:
                 raise VaultError('Choose a new empty directory for the dedicated vault repository.')
-            p.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not fresh and ((p / '.git').is_symlink() or not (p / '.git').is_dir()):
+                raise VaultError('The vault directory is not a dedicated Git repository.')
             resolved_auto = bool(old.get('auto_sync', False)) if auto_sync is None else bool(auto_sync)
             cfg = {'schema': SCHEMA, 'enabled': True, 'path': str(p), 'remote_url': remote_url,
                    'branch': branch, 'auto_sync': resolved_auto}
-            _atomic(self.config_path, _encode(cfg))
-            if not (p / '.git').exists():
-                self._git('init')
-                self._git('symbolic-ref', 'HEAD', 'refs/heads/' + branch)
-                self._git('config', 'core.logAllRefUpdates', 'false')
-                self._git('remote', 'add', 'origin', remote_url)
-            if self._git('remote', 'get-url', 'origin') != remote_url:
-                raise VaultError('Vault remote does not match configuration.')
-            self._pull()
+            # Validate a candidate without ever publishing provisional settings.
+            # A failed first pull must also leave the destination empty for retry.
+            p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.TemporaryDirectory(prefix='.umem-setup-', dir=p.parent) as temp:
+                candidate = Vault(Path(temp) / 'config.json')
+                root = Path(temp) / 'repo' if fresh else p
+                _atomic(candidate.config_path, _encode(dict(cfg, path=str(root))))
+                if fresh:
+                    root.mkdir(mode=0o700)
+                    candidate._git('init')
+                    candidate._git('symbolic-ref', 'HEAD', 'refs/heads/' + branch)
+                    candidate._git('config', 'core.logAllRefUpdates', 'false')
+                    candidate._git('remote', 'add', 'origin', remote_url)
+                if candidate._git('remote', 'get-url', 'origin') != remote_url:
+                    raise VaultError('Vault remote does not match configuration.')
+                candidate._pull()
+                # A directory rename needs an absent target on Windows. rmdir
+                # also refuses to remove a directory populated during the pull.
+                installed = False
+                if fresh and existed:
+                    p.rmdir()
+                try:
+                    if fresh:
+                        os.replace(root, p)
+                        installed = True
+                    _atomic(self.config_path, _encode(cfg))
+                except Exception:
+                    if installed:
+                        os.replace(p, root)
+                    if fresh and existed and not p.exists():
+                        p.mkdir(mode=0o700)
+                    raise
         return self.status()
 
     def disable(self):
@@ -862,6 +894,15 @@ def augment_memory_result(name, args, data):
         notes = data.get('entries') if isinstance(data.get('entries'), list) else [data]
         for note in notes:
             if not isinstance(note, dict):
+                continue
+            # Qualified refs and mixed batches resolve their library per entry.
+            # A shared entry can have the very same relative path as a personal one.
+            if (note.get('library_role', 'personal') != 'personal'
+                    or any(note.get(k) not in (None, '', 'personal', 'primary')
+                           for k in ('library', 'source_library'))):
+                continue
+            ref = str(note.get('ref') or '')
+            if ':' in ref and not ref.startswith(('personal:', 'primary:')):
                 continue
             path = note.get('path') or note.get('ref', '')
             if isinstance(path, str) and path.startswith('personal:'):
