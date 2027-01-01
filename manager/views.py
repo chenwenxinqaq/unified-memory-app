@@ -12,7 +12,6 @@ Domain-specific renderers live under ``manager/ui/``:
 """
 
 from datetime import datetime
-from itertools import chain
 import json
 from html import escape
 from pathlib import Path
@@ -62,17 +61,16 @@ from ui.quotas import render_quotas_panel
 
 from ui.skills import render_skills_tab
 from ui.navigation import (
-    _collect_library_health,
     _desktop_sidebar_badges,
     desktop_navigation,
     desktop_results,
     desktop_status_strip,
     web_navigation,
 )
-from browse import (
-    MemoryFilters, MemoryResults, VisibleTopicLinks, filter_and_score, query_plan, top_hit_citations, topic_search_fields,
+from unimem.app.browse import (
+    MemoryFilters, VisibleTopicLinks, filter_and_score, query_plan, top_hit_citations, topic_search_fields,
 )
-from ui.listing import Listing
+from unimem.app.workspace import library_state
 from ui import workbench
 from unimem.app.signals import WorkspaceSignals
 from ui.inspector import render_content, render_inspector
@@ -88,7 +86,7 @@ PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
 
 
 from ui import chrome
-from unimem.app import vault_service
+from unimem.app import sync_status, vault_service
 
 
 def configure_ui(*, desktop=False, template=None):
@@ -158,6 +156,23 @@ def render(
         entry = _EMPTY_ENTRY
     library = libraries[key]
     filters = MemoryFilters(q, layer, status, source, window, sort_by, env, layout, lens)
+    home = tab == "memory" and not (view or topic_path or entry.name or review)
+    if home:
+        data, overview = library_state(key, library, filters, agent_home)
+        page = Page("library", {**data, "notice": notice, "error": error})
+        if data_only:
+            return page.snapshot()
+        return workbench.TEMPLATE.substitute(
+            app_bar=chrome.header(key, library, filters=filters), mobile_nav=chrome.extras(key),
+            platform="desk" if DESKTOP else "web", mode="wb-browse", key=escape(key),
+            heading="搜索结果" if q else "记忆库", list_url=escape(query(library=key, **filters.params())),
+            skip_target="filter-q", back_label="记忆库",
+            rail=workbench.rail(libraries, key, data["current"], filters=filters, overview=overview,
+                                desktop=DESKTOP, token=token, agent_home=agent_home),
+            column=page.mount(token, embedded=True), placeholder="", list_feedback="", feedback="",
+            badges="", toolbar="", attributes="", reader="", metadata="", selected="", dialogs="",
+            web_dialog="" if DESKTOP else workbench.WEB_DIALOG.substitute(),
+        )
     if data_only and tab != "skills" and view != "index":
         if entry.name or review:
             return None
@@ -168,16 +183,9 @@ def render(
         panel = _panel(view, libraries, key, filters, agent_home)
         return panel.snapshot() if panel else None
     current = environment_scope.current_environment_id()
-    home = tab == "memory" and not (view or topic_path or entry.name or review)
-    # The Web reader replaces the list just as the desktop reader does.
-    # Resolve its actual links lazily instead of rescoring an invisible sidebar.
-    show_list = home
+    unreadable = []
     try:
-        entries, unreadable = library.list() if show_list else ([], [])
-    except (ValueError, OSError):
-        entries, unreadable = [], ["user-managed/"]
-    try:
-        markdown, topics = library.read_index(enrich=show_list, unreadable=unreadable)
+        markdown, topics = library.read_index(enrich=False, unreadable=unreadable)
     except (ValueError, OSError):
         markdown, topics = "", {}
         unreadable.append("MEMORY.md")
@@ -219,20 +227,7 @@ def render(
     link_params = dict(library=key, **filters.params())
     return_fields = "".join(hidden("return_" + k, v) for k, v in filters.params().items())
     return_fields += hidden("mount_revision", mount_revision(library))
-    listing = overview = None
-    if show_list:
-        available = MemoryFilters()
-        items = [item for item in chain(topics.values(), entries) if available.accepts(item, library, current)]
-        signals = WorkspaceSignals(library, key, current, now_dt, home=agent_home, items=items)
-        overview = workbench.Overview(key, library, items, signals, unreadable, now=now_dt, agent_home=agent_home)
-        entries = [note for note in entries if filters.accepts(note, library, current)]
-        visible = {p: t for p, t in topics.items() if filters.accepts(t, library, current)}
-        candidates, entries = workbench.through_lens(filters, signals, visible, entries)
-        results = MemoryResults(library, candidates, entries, filters, now_dt, signals=signals)
-        listing = Listing(key, filters, results, current, now_dt, topic_path, entry.name, signals=signals)
-    else:
-        visible = {}
-    link_topics = visible if show_list else VisibleTopicLinks(library, topics, filters, current)
+    link_topics = VisibleTopicLinks(library, topics, filters, current)
 
     home_link = query(library=key)
     activity_link = query(library=key, view="activity")
@@ -283,7 +278,7 @@ def render(
                 card = suggestion_state(key, library, item_id, filters=filters.params(), agent_home=agent_home)
                 reader = Page("upkeep", {"card": card}).mount(token, embedded=True)
             else:
-                health = _collect_library_health(key, library)
+                health = sync_status.library_health(key, library)
                 route = "conflicts" if health["conflicts"] else "sync_hub"
                 text = (f'{health["conflicts"]} 个文件有冲突' if health["conflicts"]
                         else health["sync_issue"] or "同步状态已更新")
@@ -693,7 +688,7 @@ def render(
     # compose the two panes without rescoring the corpus on every arrow press.
     if home or (reading and not view):
         selected_id = ("entry:" + entry.name if entry.name else "topic:" + topic_path) if not home else ""
-        column, placeholder = workbench.result_panel(listing, library, overview, new_btn_html, DESKTOP) if home else ("", "")
+        column, placeholder = "", ""
         if review:
             selected_id = ":".join(review)
         return workbench.TEMPLATE.substitute(
@@ -701,7 +696,7 @@ def render(
             platform="desk" if DESKTOP else "web", mode="wb-browse" if home else "wb-reading",
             key=escape(key), heading=escape(heading), list_url=escape(query(**link_params)),
             skip_target="filter-q" if home else "detail-title", back_label="搜索结果" if q else ("待我关注" if lens == "attention" else "记忆库"),
-            rail=workbench.rail(libraries, key, current, filters=filters, overview=overview, desktop=DESKTOP, token=token, agent_home=agent_home),
+            rail=workbench.rail(libraries, key, current, filters=filters, desktop=DESKTOP, token=token, agent_home=agent_home),
             column=column, placeholder=placeholder,
             list_feedback=(feedback + unreadable_note) if home else "", feedback="" if home else feedback,
             badges=detail_badges, toolbar=detail_toolbar, attributes=attributes, reader=reader,
@@ -752,7 +747,7 @@ def render(
         page_class += " reading-memory"
     if editor_html:
         page_class += " editing-memory"
-    count = len(listing.results.rows) if listing else 0
+    count = 0
     return load_template().substitute(
         **(
             desktop_navigation(
@@ -802,7 +797,7 @@ def render(
         feedback="" if home and not DESKTOP else feedback,
         list_feedback=feedback if home and not DESKTOP else "",
         unreadable=unreadable_note,
-        listing=listing.html if listing else "",
-        count=len(listing.results.rows) if listing else 0,
+        listing="",
+        count=0,
         q=escape(q),
     )

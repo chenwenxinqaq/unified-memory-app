@@ -11,7 +11,7 @@ CODE = Path(__file__).resolve().parents[1]
 for part in ("manager", "mcp", "scripts", "tests"):
     sys.path.insert(0, str(CODE / part))
 
-from browse import MemoryFilters, MemoryResults
+from unimem.app.browse import MemoryFilters, MemoryResults
 import entry_fields
 from memory_library import Library
 from test_search_resilience import _store

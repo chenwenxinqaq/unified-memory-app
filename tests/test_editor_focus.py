@@ -10,8 +10,8 @@ from unittest.mock import patch
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 from ui.editor import render_index_editor_html, render_memory_editor_html  # noqa: E402
-from ui.listing import Listing  # noqa: E402
-from browse import MemoryFilters, MemoryResults  # noqa: E402
+from unimem.app.workspace import column_state  # noqa: E402
+from unimem.app.browse import MemoryFilters, MemoryResults  # noqa: E402
 
 
 class FocusedEditorTests(unittest.TestCase):
@@ -30,14 +30,19 @@ class FocusedEditorTests(unittest.TestCase):
             with self.subTest(library=key):
                 library = SimpleNamespace(role=role, is_readonly=False)
                 results = MemoryResults(library, {}, [], filters)
-                listing = Listing(key, filters, results, None, None)
-                html = listing.empty(library)
+                from tests.native_page import view
+
+                def empty():
+                    data = column_state(key, library, filters, results, None, "", None)
+                    return view("library", data, part="column")
+
+                html = empty()
                 self.assertEqual(html.count("data-new-memory"), 1)
                 self.assertNotIn("btn-primary", html)
                 self.assertIn(f'class="btn wb-compose" href="/?library={key}&amp;view=new"', html)
                 self.assertEqual("view=clients" in html, role == "personal")
                 library.is_readonly = True
-                self.assertNotIn("view=new", listing.empty(library))
+                self.assertNotIn("view=new", empty())
 
     def test_order_and_destination(self):
         html = self.editor()

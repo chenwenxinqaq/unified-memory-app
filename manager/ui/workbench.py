@@ -1,5 +1,4 @@
 """The shared desktop and browser memory workspace. All counts respect the live mount."""
-from collections import Counter
 from html import escape
 import os
 from string import Template
@@ -7,14 +6,11 @@ from string import Template
 from ui.constants import CUR_ATTR, LAYER_SHORT, NAV_ICONS
 import agent_quota
 from unimem.app import vault_service
-import environment_scope
 import upkeep
-from ui import attention, chrome
-from datetime import datetime
+from ui import chrome
 from markdown_render import query
 from ui.assets import MANAGER_DIR
 from ui.editor import library_nav_html
-from ui.navigation import _collect_library_health
 from unimem.app.signals import environment_label
 
 TEMPLATE = Template((MANAGER_DIR / "workbench.html").read_text(encoding="utf-8"))
@@ -42,44 +38,6 @@ LENSES = (("", "全部可用", "library"), ("attention", "待我关注", "attent
 def icon(name):
     return ('<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
             f'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</svg>')
-
-
-class Overview:
-    def __init__(self, key, library, items, signals, unreadable, *, now=None, agent_home=None):
-        self.signals = signals
-        self.layers = Counter()
-        self.hits = self.attention = self.expired = 0
-        self.unreadable = bool(unreadable)
-        for item in items:
-            if getattr(item, "status", "") == "archived":
-                continue
-            self.layers[item.layer] += 1
-            signal = signals.for_item(item)
-            self.hits += bool(signal.hits)
-            self.attention += signal.attention
-            self.expired += signal.expiration == "已过期"
-        self.health = _collect_library_health(key, library)
-        self.current = environment_scope.current_environment_id()
-        self.now = (now or datetime.now().astimezone()).timestamp()
-        self.extra, self.archives, incomplete = attention.collect(
-            key, library, self.health, items, signals, agent_home=agent_home)
-        self.unreadable |= incomplete
-        self.attention += len(self.extra)
-
-    def tasks(self, key, filters):
-        return [task for task in self.extra
-                if task.library == key and task.visible(filters, self.current, self.now)]
-
-
-def through_lens(filters, signals, topics, entries):
-    if not filters.lens:
-        return topics, entries
-
-    def keep(item):
-        signal = signals.for_item(item)
-        return signal.attention if filters.lens == "attention" else bool(signal.hits)
-
-    return ({path: item for path, item in topics.items() if keep(item)}, [item for item in entries if keep(item)])
 
 
 def rail(libraries, key, current, *, filters=None, overview=None, section="library", desktop=True, token="", agent_home=None):
@@ -181,34 +139,6 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         </div>
       </details>
     </div>"""
-
-
-def result_panel(listing, library, overview, cta, desktop):
-    filters = listing.filters
-    title = dict((v, t) for v, t, _ in LENSES).get(filters.lens) if filters.lens else "记忆库"
-    if filters.layer:
-        title = filters.layer + " " + LAYER_SHORT[filters.layer]
-    if filters.q:
-        title = "搜索结果"
-    tasks = overview.tasks(listing.key, filters)
-    leading = "".join(t.link(filters) for t in tasks if t.kind != "upkeep")
-    trailing = "".join(t.link(filters) for t in tasks if t.kind == "upkeep")
-    if overview.unreadable and filters.lens == "attention" and (tasks or listing.results.rows):
-        retry = escape(query(library=listing.key, **filters.params()))
-        leading = f'<p class="message error" role="alert">检查未完成，<a href="{retry}">重新检查</a></p>' + leading
-    count = len(listing.results.rows) + len(tasks)
-    if filters.lens == "hits":
-        title = "近 7 天命中"
-    state = None if count else listing.empty_state(library, overview.unreadable)
-    if state and (state.first_run or overview.unreadable):
-        cta = ""
-    placeholder = "选择一条记忆，查看正文和使用情况"
-    if state:
-        placeholder = state.detail
-    elif not listing.first_item:
-        placeholder = "打开左侧待办，核对详情后再处理。"
-    header = f'<header class="wb-list-head"><h1>{title}</h1><span aria-live="polite">{count} 条</span>{cta}</header>'
-    return header + listing.column(library, desktop=desktop, leading=leading, trailing=trailing, empty_state=state), placeholder
 
 
 def review_prompt(signal, entry, library, params, edit_href, verify, agent_home):

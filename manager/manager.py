@@ -90,14 +90,14 @@ from memory_entries import (  # noqa: E402
     validate_common_fields,
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
-from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
+from unimem.app.browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
 from unimem.app.import_service import approve_import
 from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
 from ui.chrome import glyph  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
-from ui.listing import STARTERS  # noqa: E402
+from unimem.app.workspace import STARTERS, summary_state  # noqa: E402
 import views as manager_views  # noqa: E402
 from views import (  # noqa: E402
     CUR_ATTR,
@@ -462,6 +462,11 @@ class Handler(BaseHTTPRequestHandler):
             import_client = params.get("client", ["codex"])[0]
             raw_mode = params.get("raw", [""])[0] == "1"
             if url.path == "/api/page":
+                if view == "overview":
+                    if set(params) - {"library", "view"}:
+                        return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
+                    state = summary_state(key, self.libraries[key], getattr(self.server, "agent_home", None))
+                    return self.respond_json(HTTPStatus.OK, {"page": "overview", "data": state})
                 if view == "sessions":
                     return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
                 if (any(k in params for k in ("entry", "starter")) or reviews

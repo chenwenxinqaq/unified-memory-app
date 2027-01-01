@@ -159,6 +159,7 @@ async function narrowAndReadonly(page) {
   await shot(page, "phone-proposal");
   await back.click();
   await page.locator(".wb-list").waitFor();
+  await expectCount(page, 4, "phone list renders the full queue before counting proposals");
   check("phone returns to review list", new URL(page.url()).searchParams.get("lens") === "attention" &&
     await page.locator(proposal).count() === 2);
   await page.goto(query(web, {library: "team"}));

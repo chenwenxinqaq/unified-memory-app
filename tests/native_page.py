@@ -42,6 +42,9 @@ def rendered(html, *, lang="zh-CN"):
     data = state(html)
     csrf = unescape(re.search(r'id="page-root"[^>]*data-csrf="([^"]*)"', html)[1])
     body = view(data["page"], data["data"], csrf, lang=lang)
+    if data["page"] == "library":
+        blank = view("library", data["data"], csrf, part="placeholder", lang=lang)
+        html = html.replace('<div class="wb-placeholder"></div>', blank)
     return re.sub(r'<div id="page-root".*?</template>', lambda _: body, html, count=1, flags=re.S)
 
 

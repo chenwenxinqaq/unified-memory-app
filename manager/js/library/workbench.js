@@ -1,11 +1,18 @@
 // The server owns visibility, ranking and write controls. Only swap panes from the same library.
-(() => {
+import { initialList, loadList } from './list.js';
+import { unavailableStatus } from './overview.js';
+import { t } from './i18n.js';
+import './content.js';
+
+function start() {
   const rail = document.querySelector(".wb-rail");
   if (!rail) return;
   const { body } = document;
   const wide = window.__umemUi.docked;
   const reader = document.querySelector(".wb-reader");
   const list = document.querySelector(".wb-list");
+  if (!list) return;
+  initialList(list);
   // Small screens expose the list and the reader as separate views.
   function syncLandmark() {
     if (!list) return;
@@ -29,50 +36,6 @@
       throw Error("Library changed");
     }
     return page;
-  }
-
-  function updateStatus(page) {
-    for (const target of rail.querySelectorAll("[data-count]")) {
-      const count = page.querySelector('[data-count="' + target.dataset.count + '"]');
-      if (count) {
-        target.textContent = count.textContent;
-        target.closest("a").title = count.closest("a").title;
-      }
-    }
-    for (const selector of [".wb-status", ".wb-device"]) {
-      rail.querySelector(selector).replaceWith(page.querySelector(selector));
-    }
-  }
-
-  function unavailableStatus() {
-    const device = rail.querySelector(".wb-device");
-    if (!device) return;
-    device.removeAttribute("aria-busy");
-    device.replaceChildren(device.querySelector("span"), " · 活跃统计未加载");
-  }
-
-  if (!list) {
-    // Web editors can start with a hidden rail. Load once when it actually appears.
-    let loading = false;
-    async function loadOverview() {
-      if (loading || !rail.dataset.summaryUrl || !rail.getClientRects().length) return;
-      loading = true;
-      try {
-        updateStatus(await load(rail.dataset.summaryUrl));
-        rail.removeEventListener("railshown", loadOverview);
-        wide.removeEventListener("change", loadOverview);
-        window.removeEventListener("online", loadOverview);
-      } catch {
-        unavailableStatus();
-      } finally {
-        loading = false;
-      }
-    }
-    rail.addEventListener("railshown", loadOverview);
-    wide.addEventListener("change", loadOverview);
-    window.addEventListener("online", loadOverview);
-    loadOverview();
-    return;
   }
 
   // Keep the live Electron notice (and its handlers) across partial page swaps.
@@ -122,7 +85,7 @@
   }
   async function preview(row, mode, saved) {
     const compact = !wide.matches;
-    if (!row || window.__umemUi.canLeaveReview?.() === false) return;
+    if (!row || !window.__umemUi.canLeaveReview()) return;
     if (compact && mode !== "click" && mode !== "history") return;
     if (mode === "arrow" && !active) position.save();
     position.reset();
@@ -165,7 +128,7 @@
       else if (mode !== "initial") location.assign(href);
       else {
         markCurrent(null);
-        reader.querySelector(".wb-placeholder").textContent = "预览暂不可用，请点选记忆重试。";
+        reader.querySelector(".wb-placeholder").textContent = t("offline")(document.documentElement.lang);
       }
     } finally {
       if (detailRequest === next) {
@@ -213,12 +176,14 @@
       position.restore(history.state?.readingSpot);
       return;
     }
+    // The rail and a wider window may request the same initial list together.
+    if (searchRequest && !searchRequest.signal.aborted) return;
     const request = searchRequest = new AbortController();
     try {
-      const page = await load(list.dataset.listUrl, request.signal);
+      const page = await loadList(list.dataset.listUrl, request.signal);
       if (request.signal.aborted) return;
-      list.replaceChildren(...page.querySelector(".wb-list").childNodes);
-      updateStatus(page);
+      page.install(list);
+      listTitle = page.title;
       showFirst();
     } catch {
       if (!request.signal.aborted) {
@@ -227,6 +192,8 @@
         back.className = "btn btn-secondary";
         list.replaceChildren(back);
       }
+    } finally {
+      if (searchRequest === request) searchRequest = null;
     }
   }
   rail.addEventListener("railshown", () => {
@@ -239,7 +206,7 @@
   });
   window.addEventListener("popstate", (event) => {
     if (route === location.search) return;
-    if (window.__umemUi.canLeaveReview?.() === false) {
+    if (!window.__umemUi.canLeaveReview()) {
       history.pushState(null, "", location.pathname + route);
       return;
     }
@@ -311,7 +278,7 @@
 
   // Keep the live input and IME composition intact across server-ranked searches.
   async function search(input) {
-    if (window.__umemUi.canLeaveReview?.() === false) {
+    if (!window.__umemUi.canLeaveReview()) {
       input.value = new URL(list.dataset.listUrl, location.href).searchParams.get("q") || "";
       return;
     }
@@ -322,9 +289,9 @@
     if (!input.value.trim()) url.searchParams.delete("q");
     list.setAttribute("aria-busy", "true");
     try {
-      const page = await load(url, request.signal);
+      const page = await loadList(url, request.signal);
       if (request.signal.aborted) return;
-      const nextList = page.querySelector(".wb-list");
+      const nextList = page.list;
       const caret = [input.selectionStart, input.selectionEnd];
       const focus = document.activeElement;
       const selector = ".memory-column-controls :is(summary,a,button)";
@@ -335,27 +302,21 @@
       }
       const key = e => {
         if (e.matches("summary")) return e.closest(".order-pop") ? "order" : "filter";
-        // Localized labels can differ from the incoming server markup.
-        const { sourceAttribute, sourceLabel } = window.__umemUi;
-        const group = sourceAttribute(e.closest("nav"), "aria-label") || "";
-        const label = sourceAttribute(e, "aria-label") || sourceLabel(e).trim();
-        return [group, e.tagName, label].join("/");
+        return e.dataset.choice || [e.tagName, e.className].join("/");
       };
       const successor = focus.matches(selector) && list.contains(focus) ?
         [...nextList.querySelectorAll(selector)].find(e => key(e) === key(focus)) : null;
-      updateStatus(page);
-      nextList.querySelector("#filter-q").replaceWith(input);
-      list.replaceChildren(...nextList.childNodes);
+      page.install(list, input);
       if (focus === input) {
         input.focus({ preventScroll: true });
         input.setSelectionRange(...caret);
       } else if (successor) successor.focus({ preventScroll: true });
       stopPreview();
-      documentPane().replaceWith(page.querySelector(".wb-document"));
+      const blank = documentPane().cloneNode(false);
+      blank.dataset.selected = "";
+      documentPane().replaceWith(blank);
       document.dispatchEvent(new CustomEvent("umem:document", {detail:documentPane()}));
-      reader.querySelector(".wb-placeholder").replaceWith(page.querySelector(".wb-placeholder"));
       reader.scrollTop = 0;
-      list.dataset.listUrl = nextList.dataset.listUrl;
       reading(false);
       listTitle = page.title;
       window.__umemUi.setTitle(page.title);
@@ -397,4 +358,6 @@
   if (initialQuery && initialQuery.value !== initialQuery.defaultValue) {
     typing = setTimeout(() => search(initialQuery), 230);
   }
-})();
+}
+
+start();

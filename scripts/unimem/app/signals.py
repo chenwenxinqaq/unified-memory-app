@@ -31,6 +31,12 @@ class ItemSignals:
     needs_review: bool = False
     expiration: str = ""
     label: str = ""
+    expires_in: int = None
+
+    def summary(self):
+        return {"hits": self.hits, "clients": self.clients.split("、") if self.clients else [],
+                "review": self.needs_review, "expiry": self.expires_in,
+                "label": "" if self.hits or self.needs_review or self.expiration else self.label}
 
     @property
     def attention(self):
@@ -197,6 +203,7 @@ class WorkspaceSignals:
     def _summarize(item, counts, write, now, start, verification=None):
         live = item.layer != "L4" and getattr(item, "status", "active") == "active"
         expiration = ""
+        days = None
         if live and item.valid_until and (until := _date(item.valid_until)):
             days = (until - now.date()).days
             if days < 0:
@@ -234,7 +241,7 @@ class WorkspaceSignals:
         if not label and total:
             who = clients if len(counts) == 1 else f"{len(counts)} 个客户端"
             label = f"{who} 命中 {total} 次"
-        return ItemSignals(total, clients, source, review, expiration, label)
+        return ItemSignals(total, clients, source, review, expiration, label, days if expiration else None)
 
     def hit_counts(self):
         return {path: row.hits for path, (_, _, _, row) in self._rows.items() if row.hits}

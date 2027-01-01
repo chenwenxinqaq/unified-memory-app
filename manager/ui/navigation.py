@@ -106,24 +106,9 @@ def web_navigation(key, active=""):
     )
 
 
-def _collect_library_health(key, library):
-    """Only check actionable sync failures on the home page. Full diagnostics live in Activity."""
-    health = {"conflicts": 0, "sync_issue": ""}
-    try:
-        sync = sync_status.summary(library)
-        health["conflicts"] = sync["conflicts"]
-        if sync["state"] == "error":
-            health["sync_issue"] = "后台同步失败"
-        elif sync["state"] == "conflict":
-            health["sync_issue"] = "后台同步有冲突"
-    except (OSError, ValueError, RuntimeError):
-        health["sync_issue"] = "暂时无法检查同步状态"
-    return health
-
-
 def desktop_status_strip(key, library, health=None):
     """Show each issue once, with a link to the next action."""
-    health = _collect_library_health(key, library) if health is None else health
+    health = sync_status.library_health(key, library) if health is None else health
     actions = []
     if health.get("conflicts"):
         actions.append((f'{health["conflicts"]} 个同步冲突', query(library=key, view="conflicts")))

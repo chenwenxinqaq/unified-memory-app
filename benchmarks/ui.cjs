@@ -704,6 +704,10 @@ class Scenario {
     await this.step("search", async () => {
       await this.go();
       const search = page.locator("input#filter-q:visible");
+      const live = page.waitForResponse(r => {
+        const url = new URL(r.url());
+        return url.pathname === "/api/page" && url.searchParams.get("q") === "青禾" && !url.searchParams.has("topic");
+      });
       await search.evaluate(input => {
         input.focus();
         input.dispatchEvent(new CompositionEvent("compositionstart", {bubbles: true}));
@@ -712,10 +716,32 @@ class Scenario {
         input.dispatchEvent(new CompositionEvent("compositionend", {bubbles: true, data: input.value}));
       });
       await page.waitForURL(url => url.searchParams.get("q") === "青禾");
+      const payload = await (await live).json();
+      tests.json_search = payload.page === "library" && payload.data.total === 2 &&
+        payload.data.groups.every(group => group.rows.every(row => !("body" in row)));
       tests.instant_results = await search.evaluate(e => e === document.activeElement) && await this.entries.count() === 2;
       await search.press("Enter");
       await page.waitForURL(url => url.searchParams.get("q") === "青禾");
       tests.search = (await this.capture("search")).count === 2;
+    });
+    if (this.size.type === "desktop") await this.step("search_focus", async () => {
+      await this.go();
+      const field = page.locator("#filter-q");
+      await field.evaluate(input => {
+        input.value = "青禾";
+        input.dispatchEvent(new InputEvent("input", {bubbles:true}));
+        document.querySelector('.memory-view-switch [href*="layout=time"]').focus();
+      });
+      await page.waitForURL(url => url.searchParams.get("q") === "青禾");
+      tests.search_time_focus = await page.locator('.memory-view-switch a:focus').evaluate(a => {
+        const params = new URL(a.href).searchParams;
+        return params.get("layout") === "time" && params.get("sort") === "updated";
+      });
+      for (const [lang, label] of [["en", "Search memories"], ["zh-CN", "搜索记忆"]]) {
+        await page.locator('[data-language-choice="' + lang + '"]').evaluate(e => e.click());
+        tests["live_search_label_" + lang] = await field.evaluate((e, value) =>
+          e.getAttribute("aria-label") === value && e.placeholder === value + "…" && e.value === "青禾", label);
+      }
     });
     await this.step("filtered_return", async () => {
       const params = { q: "青禾", layer: "L3", env: "global", sort: "created" };

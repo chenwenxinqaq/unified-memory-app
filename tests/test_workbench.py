@@ -8,8 +8,9 @@ from unittest.mock import patch
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 from ui import workbench
+from unimem.app import workspace
 from unimem.app.signals import ItemSignals
-from browse import MemoryFilters
+from unimem.app.browse import MemoryFilters
 from memory_entries import Entry, IndexedTopic, InvalidEntry
 
 
@@ -25,11 +26,11 @@ class WorkbenchTests(unittest.TestCase):
             ItemSignals(hits=2, needs_review=True, expiration="已过期") if item is self.topic else ItemSignals())
 
     def overview(self, proposals=(), conflicts=0, issue=""):
-        with patch.object(workbench, "_collect_library_health", return_value=dict(conflicts=conflicts, sync_issue=issue)), \
-                patch.object(workbench.attention.upkeep, "suggestion_summaries", return_value=[]):
+        with patch.object(workspace.sync_status, "library_health", return_value=dict(conflicts=conflicts, sync_issue=issue)), \
+                patch.object(workspace.attention.upkeep, "suggestion_summaries", return_value=[]):
             self.library.store.list_l0_proposals = lambda: proposals
             self.library.root = CODE
-            return workbench.Overview("primary", self.library, [self.topic, self.project, self.note], self.signals, False)
+            return workspace.Overview("primary", self.library, [self.topic, self.project, self.note], self.signals, False)
 
     def test_navigation_round_trip_and_invalid_values(self):
         for layout in ("", "time", "layer"):
@@ -54,7 +55,7 @@ class WorkbenchTests(unittest.TestCase):
     def test_lenses_only_narrow_the_already_visible_input(self):
         topics = {x.path: x for x in [self.topic, self.project]}
         for lens in ("hits", "attention"):
-            filtered, notes = workbench.through_lens(MemoryFilters(lens=lens), self.signals, topics, [self.note])
+            filtered, notes = workspace.through_lens(MemoryFilters(lens=lens), self.signals, topics, [self.note])
             self.assertEqual(filtered, {self.topic.path: self.topic})
             self.assertFalse(notes)
         self.assertEqual(len(topics), 2)

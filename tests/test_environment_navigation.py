@@ -62,7 +62,8 @@ class EnvironmentNavigationTests(unittest.TestCase):
         manager.configure_ui(desktop=desktop, template=Template(path.read_text()))
 
     def render(self, **kw):
-        return manager.render(self.libs, "primary", "tok", agent_home=self.home, **kw)
+        from tests.native_page import rendered
+        return rendered(manager.render(self.libs, "primary", "tok", agent_home=self.home, **kw))
 
     def start(self):
         http = ThreadingHTTPServer(("127.0.0.1", 0), manager.Handler)
@@ -73,9 +74,10 @@ class EnvironmentNavigationTests(unittest.TestCase):
         self.base = f"http://127.0.0.1:{http.server_port}"
 
     def fetch(self, path="/", **fields):
+        from tests.native_page import rendered
         data = urlencode(dict(csrf="tok", **fields)).encode() if fields else None
         with urlopen(Request(self.base + path, data=data), timeout=5) as response:
-            return dict(parse_qsl(urlsplit(response.geturl()).query)), response.read().decode()
+            return dict(parse_qsl(urlsplit(response.geturl()).query)), rendered(response.read().decode())
 
     @staticmethod
     def links(html):
@@ -139,7 +141,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
                         self.assertFalse(index.call_args.kwargs["enrich"])
                     self.assertIn('class="wb-device" aria-busy="true"', editor)
                     self.assertIn("desk-a</span> · 7 天活跃 …", editor)
-                    self.assertIn(f'data-summary-url="/?library={key}"', editor)
+                    self.assertIn(f'data-summary-url="/?view=overview&amp;library={key}"', editor)
                     summary = manager.render(self.libs, key, "tok", agent_home=self.home)
                     self.assertNotIn('class="wb-device" aria-busy="true"', summary)
                     self.assertIn(f"desk-a</span> · 7 天活跃 {expected} 端", summary)
@@ -215,6 +217,34 @@ class EnvironmentNavigationTests(unittest.TestCase):
             self.assertNotIn("环境二", page)
             self.assertIn("新版", page)
             self.assertIn("公开版", page)
+
+    def test_list_json_and_background_overview_do_not_expose_bodies_or_out_of_scope_entries(self):
+        self.start()
+        from tests.native_page import state, view
+        with urlopen(self.base + "/?q=case", timeout=5) as response:
+            initial = state(response.read().decode())
+        with urlopen(self.base + "/api/page?q=case", timeout=5) as response:
+            results = json.load(response)
+        self.assertEqual(results, initial)
+        self.assertEqual(results["page"], "library")
+        self.assertEqual(results["data"]["total"], 3)
+        payload = json.dumps(results, ensure_ascii=False)
+        for text in ("Case Beta", "Case B-note", "alpha 内容", "通用步骤", "csrf", "content_digest"):
+            self.assertNotIn(text, payload)
+        with patch("unimem.app.workspace.MemoryResults", side_effect=AssertionError("ranked overview")):
+            summary = json.loads(self.fetch("/api/page?view=overview")[1])
+        self.assertEqual(summary["data"], results["data"]["overview"])
+        self.assertNotIn("groups", summary["data"])
+        self.assertNotIn("Case portable", json.dumps(summary))
+        with self.assertRaises(HTTPError):
+            self.fetch("/api/page?view=overview&entry=note")
+        remote = json.loads(self.fetch("/api/page?env=other")[1])
+        self.assertFalse(remote["data"]["can_create"])
+        self.assertNotIn("Case driver", json.dumps(remote))
+        english = view("library", remote["data"], lang="en")
+        self.assertIn("Case Beta", english)
+        self.assertIn("read-only", english)
+        self.assertNotIn("data-new-memory", english)
 
     def test_one_score_per_candidate_and_no_detail_rescan(self):
         with patch.object(memory_query, "relevance", wraps=memory_query.relevance) as score, \
@@ -297,6 +327,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
         self.assertIn("Version two", self.lib.read_topic("methods/driver.md").markdown)
 
     def test_first_run_filters_and_alerts_on_both_surfaces(self):
+        from tests.native_page import rendered
         for desktop in (False, True):
             self.configure(desktop)
             html = self.render(q="portable", env="local", layer="L1", sort_by="created")
@@ -310,10 +341,10 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 home = self.render()
                 self.assertIn('view=activity', home)
                 self.assertEqual(home.count("1 条已过期"), 1)
-                empty = manager.render(self.libs, "team", "tok", agent_home=self.home)
+                empty = rendered(manager.render(self.libs, "team", "tok", agent_home=self.home))
                 self.assertIn("新建第一条记忆", empty)
                 with patch.object(self.team, "mode", "ro"):
-                    readonly = manager.render(self.libs, "team", "tok", agent_home=self.home)
+                    readonly = rendered(manager.render(self.libs, "team", "tok", agent_home=self.home))
                     self.assertNotIn("data-new-memory", readonly)
                     self.assertNotIn("新建第一条记忆", readonly)
                     self.assertIn("只读库", readonly)
@@ -352,10 +383,11 @@ class EnvironmentNavigationTests(unittest.TestCase):
         self.assertNotIn("## 操作步骤", retry)
 
     def test_empty_read_errors_override_search_and_completion_hints(self):
+        from tests.native_page import rendered
         for target in ("list", "read_index"):
             for fields in ({}, {"q": "无结果"}, {"lens": "attention"}, {"lens": "hits"}, {"env": "global"}):
                 with self.subTest(target=target, fields=fields), patch.object(self.team, target, side_effect=OSError):
-                    html = manager.render(self.libs, "team", "tok", agent_home=self.home, **fields)
+                    html = rendered(manager.render(self.libs, "team", "tok", agent_home=self.home, **fields))
                     self.assertIn("重新读取", html)
                     self.assertIn("读取未完成", html)
                     self.assertIn(dict(library="team", **fields), self.links(html))

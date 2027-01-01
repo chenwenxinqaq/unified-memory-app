@@ -19,7 +19,7 @@ export function searchBox({h, button, fields, link, glyph}, {q, ...filters}, kin
 }
 
 export function highlighter({h}, query) {
-  const terms = [...new Set(query.split(/\s+/).filter(t => t.length >= 2))];
+  const terms = [...new Set(Array.isArray(query) ? query.filter(Boolean) : query.split(/\s+/).filter(t => t.length >= 2))];
   const escaped = terms.sort((a,b) => b.length - a.length).map(s => s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
   const pattern = escaped.length && new RegExp('(' + escaped.join('|') + ')', 'giu');
   const mark = text => !pattern ? text : text.split(pattern).map((s, i) => i % 2 ? h('mark', 'search-mark', s) : s);

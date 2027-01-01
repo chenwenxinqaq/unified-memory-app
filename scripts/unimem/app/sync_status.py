@@ -43,3 +43,18 @@ def git_summary(git):
         "ahead": git.get("ahead", 0), "behind": git.get("behind", 0), "dirty": git.get("dirty_count", 0),
         "conflicts": len(git.get("conflicts") or []),
     }
+
+
+def library_health(key, library):
+    """Only check actionable sync failures on the home page. Full diagnostics live in Activity."""
+    health = {"conflicts": 0, "sync_issue": ""}
+    try:
+        sync = summary(library)
+        health["conflicts"] = sync["conflicts"]
+        if sync["state"] == "error":
+            health["sync_issue"] = "后台同步失败"
+        elif sync["state"] == "conflict":
+            health["sync_issue"] = "后台同步有冲突"
+    except (OSError, ValueError, RuntimeError):
+        health["sync_issue"] = "暂时无法检查同步状态"
+    return health

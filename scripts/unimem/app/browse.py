@@ -10,6 +10,7 @@ import environment_scope
 import unimem_engine as engine
 from memory_entries import LAYERS, STATES, InvalidEntry
 
+SCOPE_CONTRACT_VERSION = 1
 SOURCES = {"all": "全部来源", "index": "现有记忆", "user": "用户管理"}
 
 

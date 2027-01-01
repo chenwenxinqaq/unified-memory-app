@@ -96,7 +96,7 @@ class WorkspaceSignalTests(unittest.TestCase):
 
     def test_rank_after_visibility_and_order_by_deduplicated_hits(self):
         from unimem.app.signals import ranked_hits
-        from browse import MemoryFilters, MemoryResults
+        from unimem.app.browse import MemoryFilters, MemoryResults
 
         for slug in ("demo", "other"):
             self.library.save_topic("", "", "L1", slug, "简介", "正文", slug=slug, scope="global")
