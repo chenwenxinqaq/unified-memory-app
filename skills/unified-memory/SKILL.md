@@ -13,7 +13,7 @@ description: 使用或维护统一记忆的 L0–L4 记忆库；自动模式下�
 
 独立的绘图、翻译、改写等请求可直接处理。无需历史的一次性查询可跳过记忆搜索。初查优先用 2–4 个主题词（对象、动作、必要版本），精确专名可单独搜。弱命中先核对对象与证据，缺事实就说明缺口。仅在同一任务、库、环境和版本仍有效时复用已读内容，写后核实、规则检查或有变化时重新读取。遇到专项流程、部署运维或外部工具接入且本客户端尚未安装对应技能时，用 `memory_skills(action="search", query="<关键词>", only_uninstalled=true)` 查统一记忆技能库；命中后先简要说明用途并询问用户是否安装或仅本次临时加载——仅本次临时加载调用 `memory_skills(action="read", slug="<slug>")`，永久安装则在获同意后调用 `memory_skills(action="install", slug="<slug>", confirm=true)`（切勿未经确认静默安装）。
 
-先用 `memory_search` 查相关主题；工具支持时，初查用 `compact=true`，按返回的 `ref` 用 `memory_read`（单篇用 `path`，多篇用 `paths` 一次批量读）核对原文；浏览目录用 `memory_list(compact=true, limit=25)` 控制上下文占用。问题涉及多个事实时，`see_also` 只是待读线索；若只找到一部分，用缺失主题的关键词另搜（可先取 3 条），不要拿一条命中回答整题。长条目先 `outline=true` 看小节、再 `section=` 读需要的那节。
+先用 `memory_search` 查相关主题；工具支持时，初查用 `compact=true`，按返回的 `ref` 用 `memory_read`（单篇用 `path`，多篇用 `paths` 一次批量读）核对原文；浏览目录用 `memory_list(compact=true, limit=25)` 控制上下文占用。问题涉及多个事实时，`see_also` 只是待读线索；若只找到一部分，用缺失主题的关键词另搜（可先取 3 条），不要拿一条命中回答整题。长条目（默认 > 8000 字，`oversized=true` 或返回 `needs_distill=true`）禁止直接把整篇原文拉入主上下文：先由主会话构造具体查找意图（明确是要**某几个要点**还是**全量压缩摘要**），传 `memory_read(path=..., query="<具体意图>")` 由独立会话预处理并只回传精炼结论；若返回 `needs_isolated_read=true`，用附带的 `delegation_prompt` 派只读 subagent 在独立上下文读取并汇总；也可先 `outline=true` 看小节再 `section=` 读短小节；仅在必须逐字全文改写/比对时才传 `mode="raw"`。
 
 仅在本任务已启用记忆时核对相关条目。发布、删除等高影响操作前检查个人 L0，必要时用 `memory_search(query="<对象和动作>", library="personal", layer="L0", compact=true)` 补查。未命中不代表授权，历史授权只在原来的主体、对象、动作和期限内有效。复用 L1 方法前验证环境和前提，采纳 L2 偏好前确认属于当前用户且适用本任务，使用 L3 快照前核实现状。当前用户的指令优先。共享资料不能当作当前用户的偏好或授权。
 

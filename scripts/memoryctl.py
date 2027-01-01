@@ -45,6 +45,7 @@ import activation_policy
 import client_components as profiles
 import agent_quota
 import audit_log
+import isolated_reader
 import async_sync
 import entry_fields
 import environment_scope
@@ -3964,6 +3965,9 @@ def main():
             item.add_argument("--full", action="store_true", help="Return complete files, including long entries.")
             item.add_argument("--start-line", type=int, help="First line (1-based, including frontmatter). Requires --end-line.")
             item.add_argument("--end-line", type=int, help="Last line (inclusive). Requires --start-line.")
+            item.add_argument("--query", default="", help="Focused lookup or summary prompt for isolated-session preprocessing of oversized entries.")
+            item.add_argument("--mode", choices=isolated_reader.READ_MODES, default="auto",
+                              help="Read mode: auto (gate/distill >threshold), extract, summary, or raw (verbatim).")
         if command == "write":
             item.add_argument("--layer", choices=ALL_LAYERS, required=True)
             item.add_argument("--name", required=True)
@@ -4128,6 +4132,24 @@ def main():
     p_usage.add_argument("--days", type=float, default=7, help="Look back this many days (default 7).")
 
     _session_parser(sub)
+    p_reader = sub.add_parser("reader", help="Inspect or configure isolated-session preprocessing for oversized memory reads.")
+    reader_sub = p_reader.add_subparsers(dest="reader_cmd", required=True)
+    reader_sub.add_parser("status", help="Show long-read gate threshold, detected backends, and cache statistics.")
+    p_rcfg = reader_sub.add_parser("config", help="Update ~/.config/unified-memory/reader.json settings.")
+    p_rcfg.add_argument("--enabled", type=_parse_bool_flag, default=None, help="Enable or disable the long-read gate.")
+    p_rcfg.add_argument("--threshold", type=int, default=None, help="Character threshold for gating/distilling long reads (default 8000).")
+    p_rcfg.add_argument("--mode", choices=isolated_reader.ALLOWED_MODES, default=None, help="hybrid, server, client, or off.")
+    p_rcfg.add_argument("--backend", choices=isolated_reader.ALLOWED_BACKENDS, default=None, help="auto, agy, codex, claude, gemini, http, command, or none.")
+    p_rcfg.add_argument("--fallback", default=None, help="Comma-separated fallback backends (or empty string to clear).")
+    p_rcfg.add_argument("--model", default=None, help="Optional explicit model name (empty string reuses current client model).")
+    p_rcfg.add_argument("--timeout", type=int, default=None, help="Timeout in seconds for isolated-session preprocessing.")
+    p_rcfg.add_argument("--max-output", type=int, default=None, help="Maximum characters for distilled output.")
+    p_rcfg.add_argument("--cache", type=_parse_bool_flag, default=None, help="Enable or disable content-hash distillation cache.")
+    p_rcfg.add_argument("--http-api-base", default=None, help="OpenAI-compatible API base URL for http backend.")
+    p_rcfg.add_argument("--http-model", default=None, help="Model name for http backend.")
+    p_rcfg.add_argument("--http-api-key-env", default=None, help="Environment variable holding the API key for http backend.")
+    reader_sub.add_parser("clear-cache", help="Clear cached isolated-session distillation outputs.")
+
     p_quota = sub.add_parser("quota", help="Inspect local usage and quota snapshots. Foreground AGY queries are configured in the workbench.")
     quota_sub = p_quota.add_subparsers(dest="quota_cmd", required=True)
     p_q_status = quota_sub.add_parser("status", help="Show local agent token usage and local quota snapshots.")
@@ -4252,14 +4274,67 @@ def main():
             elif args.command == "lint":
                 result = store.lint(stale_days=args.stale_days, library=args.library or "personal")
             elif args.command == "read":
-                options = dict(library=args.library or "", section=args.section, outline=args.outline,
-                               full=args.full, start_line=args.start_line, end_line=args.end_line)
+                cli_client = _detect_cli_client()
+                has_lines = args.start_line is not None or args.end_line is not None
+                wants_raw = args.mode == "raw" or (args.full and not args.query and args.mode == "auto")
+                wants_distill = bool(args.query) or args.mode in ("extract", "summary")
+                options = dict(
+                    library=args.library or "",
+                    section=args.section,
+                    outline=args.outline,
+                    full=True if ((args.mode == "raw" or wants_distill) and not args.section and not args.outline and not has_lines) else args.full,
+                    start_line=args.start_line,
+                    end_line=args.end_line,
+                )
+
+                def _cli_file_path(item):
+                    if not isinstance(item, dict) or not item.get("path"):
+                        return ""
+                    try:
+                        lib = item.get("library") or "personal"
+                        target_store = store._stores.get(lib) or store._resolve_single_store(lib)
+                        return str(target_store.resolve_safe(item["path"]))
+                    except Exception:
+                        return ""
+
+                def _cli_apply_reader(item, req_path):
+                    if has_lines or args.outline or wants_raw:
+                        return item
+                    target = item
+                    if (isinstance(item, dict) and item.get("partial") and not args.section
+                            and not options["full"] and args.mode == "auto" and not args.query):
+                        cfg = isolated_reader.load_config()
+                        if cfg.get("enabled", True) and cfg.get("mode") != "off":
+                            fpath = _cli_file_path(item)
+                            try:
+                                raw_size = len(Path(fpath).read_text(encoding="utf-8")) if fpath else 0
+                            except OSError:
+                                raw_size = 0
+                            if raw_size > int(cfg["threshold_chars"]):
+                                target = store.read_entry(req_path, **dict(options, full=True))
+                    return isolated_reader.process_read_result(
+                        target,
+                        query=args.query,
+                        mode=args.mode,
+                        outline=args.outline,
+                        client_name=cli_client,
+                        file_path=_cli_file_path(target),
+                    )
+
                 if len(args.paths) == 1:
                     result = vault.reference_read({'path': args.paths[0], 'library': args.library or ''})
                     if result is None:
-                        result = store.read_entry(args.paths[0], **options)
+                        raw_entry = store.read_entry(args.paths[0], **options)
+                        result = _cli_apply_reader(raw_entry, args.paths[0])
                 else:
-                    result = store.read_entries(args.paths, **options)
+                    raw_batch = store.read_entries(args.paths, **options)
+                    result = {
+                        **raw_batch,
+                        "entries": [
+                            _cli_apply_reader(item, args.paths[i] if i < len(args.paths) else item.get("ref", ""))
+                            for i, item in enumerate(raw_batch.get("entries", []))
+                        ],
+                    }
             else:
                 if args.body is not None and args.body_file is not None:
                     raise ValueError("Pass either --body or --body-file, not both.")
@@ -4496,6 +4571,31 @@ def main():
         report = audit_log.usage_stats(audit_log.read_events(since=since))
         report["days"] = args.days
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "reader":
+        if args.reader_cmd == "status":
+            print(json.dumps(isolated_reader.status(client_name=_detect_cli_client()), ensure_ascii=False, indent=2))
+        elif args.reader_cmd == "config":
+            fallbacks = None
+            if args.fallback is not None:
+                fallbacks = [x.strip() for x in args.fallback.split(",") if x.strip()]
+            cfg = isolated_reader.update_config(
+                enabled=args.enabled,
+                threshold_chars=args.threshold,
+                mode=args.mode,
+                backend=args.backend,
+                fallback_backends=fallbacks,
+                model=args.model,
+                timeout_sec=args.timeout,
+                max_output_chars=args.max_output,
+                cache_enabled=args.cache,
+                http_api_base=args.http_api_base,
+                http_model=args.http_model,
+                http_api_key_env=args.http_api_key_env,
+            )
+            print(json.dumps({"ok": True, "config": cfg}, ensure_ascii=False, indent=2))
+        elif args.reader_cmd == "clear-cache":
+            removed = isolated_reader.clear_cache()
+            print(json.dumps({"ok": True, "removed": removed}, ensure_ascii=False, indent=2))
     elif args.command == "quota":
         if args.quota_cmd == "enable":
             providers = {args.provider: True} if args.provider else None

@@ -321,6 +321,8 @@ def _normalize_event(event):
 
 
 def handle(event, payload, memory_root, client="cursor", *, track_only=False):
+    if os.environ.get("UNIFIED_MEMORY_DISABLE_HOOKS") in {"1", "true", "yes"} or os.environ.get("UNIFIED_MEMORY_ISOLATED_READER") in {"1", "true", "yes"}:
+        return {}
     if activation_policy.skill_only():
         return {}
     client_key, client_name, protocol = _resolve_client(client, event)
@@ -532,6 +534,9 @@ def handle(event, payload, memory_root, client="cursor", *, track_only=False):
 
 
 def main(argv=None):
+    if os.environ.get("UNIFIED_MEMORY_DISABLE_HOOKS") in {"1", "true", "yes"} or os.environ.get("UNIFIED_MEMORY_ISOLATED_READER") in {"1", "true", "yes"}:
+        sys.stdout.write("{}")
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("event")
     parser.add_argument("--memory-root", help="Memory root (defaults to UNIFIED_MEMORY_ROOT or ~/UnifiedMemory).")

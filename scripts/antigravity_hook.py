@@ -520,6 +520,8 @@ def recall_query(prompt):
 
 
 def handle(payload, launcher, memory_root, *, desktop_quiet=None, recall_only=False, skills_only=False):
+    if os.environ.get("UNIFIED_MEMORY_DISABLE_HOOKS") in {"1", "true", "yes"} or os.environ.get("UNIFIED_MEMORY_ISOLATED_READER") in {"1", "true", "yes"}:
+        return {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
     if skill_only():
         return {"decision": "allow"} if payload.get("hookEventName") in {"Stop", "PreToolUse"} else {}
     event = payload.get("hookEventName")

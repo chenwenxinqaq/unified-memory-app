@@ -156,6 +156,7 @@ PUBLIC_FILES = (
     "scripts/environment_scope.py",
     "scripts/runtime_scope.json",
     "scripts/l0_guard.py",
+    "scripts/isolated_reader.py",
     "scripts/memory_import.py",
     "scripts/memory_lint.py",
     "scripts/memoryctl.py",
