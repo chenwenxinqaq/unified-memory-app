@@ -8,7 +8,7 @@ import { t } from './i18n.js';
 import { toolbar } from './toolbar.js';
 export { preview } from './preview.js';
 
-function bar(data, {h, glyph, link, button}) {
+function bar(data, {h, glyph, link, button, text}) {
   const {mode, library, target, filters, label, scope} = data;
   const cancel = query({library, ...filters, ...target, view:mode === 'edit_index' ? 'index' : null},
     mode === 'new' ? '' : '#detail-title');
@@ -17,8 +17,9 @@ function bar(data, {h, glyph, link, button}) {
     h('span', {'data-editor-destination':true}, '· ', t(scope === 'user' ? 'user' : 'library')),
     h('span', {class:'unsaved-status', hidden:true}, t('unsaved'))),
   h('div', 'editor-actions',
-    mode !== 'edit_index' && button([glyph('tools'), t('properties')], '',
-      {type:'button', 'data-jump-properties':true, 'aria-label':t('jump'), title:t('jump')}),
+    mode !== 'edit_index' && button(
+      [glyph('tools'), h('span', null, text(t(data.shared ? 'scopePending' : data.memory_scope)))], '',
+      {type:'button', 'data-jump-properties':true, 'aria-controls':'memory-scope', 'aria-description':t('jump'), title:t('jump')}),
     link(cancel, t('cancel'), 'btn btn-ghost'),
     button(t('save_' + mode), 'btn btn-primary', {form:'memory-editor', 'aria-keyshortcuts':'Meta+s Control+s', title:t('saveKey')})));
 }
@@ -84,9 +85,9 @@ function properties(data, ui) {
     h('h2', {id:'properties-title'}, glyph('tools',18), t('properties')),
     h('div', 'editor-options',
       h('label', 'field', t('category'), select(ui, {name:'layer', required:true}, data.layers.map(k => [k, layerTitle(k)]), layer)),
-      data.shared ? h('label', 'field-hint', h('input', {type:'checkbox', name:'memory_scope', value:'global', required:true}),
+      data.shared ? h('label', 'field-hint', h('input', {type:'checkbox', name:'memory_scope', value:'global', required:true, id:'memory-scope'}),
         t('consent')) : [
-        h('label', 'field', t('env'), select(ui, {name:'memory_scope', required:true, 'aria-describedby':'memory_scope-hint'},
+        h('label', 'field', t('env'), select(ui, {name:'memory_scope', id:'memory-scope', required:true, 'aria-describedby':'memory_scope-hint'},
           [['local',t('local')],['global',t('global')]], data.memory_scope)),
         h('p', {class:'field-hint', id:'memory_scope-hint'}, t('scopeHint')),
       ]), advanced(data, ui));

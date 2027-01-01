@@ -12,7 +12,7 @@ export const t = labels({
   sourceall:['全部来源','All sources'], sourceindex:['知识库','Knowledge base'],
   sourceuser:['手记','Notes'], sourcearchived:['已归档手记','Archived notes'],
   current:['当前环境编号','Environment ID'], scope:['当前可用','Available'],
-  scopelocal:['仅本机','Local'], scopeglobal:['通用','Global'], scopeother:['他机只读','Other · read-only'],
+  scopelocal:['仅本机','Local'], scopeglobal:['通用','Global'], scopeother:['他机只读','Other (read-only)'],
   envlocal:['仅此环境专属','Only this device'], envglobal:['跨环境通用','All environments'],
   envother:['其他环境（只读）','Other environments (read-only)'],
   clearEnv:['当前可用，移除筛选 {0}','Available, remove filter {0}'],

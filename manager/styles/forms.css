@@ -170,12 +170,12 @@ body:has(#memory-editor) :is(.workspace,.paper) {--page-width:1250px}
 #memory-editor[data-editor-mode=split] .md-tools::after {
   content:var(--live-preview-label,'实时预览');padding-right:12px;margin-left:auto;color:var(--text-secondary);font-size:12px
 }
-#memory-editor [data-jump-properties] {display:none}
-#memory-editor[data-editor-mode=split] [data-jump-properties] {
-  display:inline-flex;align-items:center;gap:6px;border:0;background:none;
+#memory-editor [data-jump-properties] {
+  display:none;align-items:center;gap:6px;border:0;background:none;
   font-size:13px;color:var(--primary);padding:5px 9px;min-height:36px;border-radius:8px
 }
-#memory-editor[data-editor-mode=split] [data-jump-properties]:hover {background:var(--primary-soft)}
+#memory-editor [data-jump-properties]:hover {background:var(--primary-soft)}
+#memory-editor[data-editor-mode=split] [data-jump-properties] {display:inline-flex}
 #memory-editor .writing-page #editor-preview:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
 #editor-preview .prose>:first-child {margin-top:0}
 #editor-preview[aria-busy] {cursor:progress}
@@ -216,6 +216,12 @@ body:has(#memory-editor) :is(.workspace,.paper) {--page-width:1250px}
 @media(max-width:1130px){
   #memory-editor:has(.writing-properties) {grid-template-columns:minmax(0,1fr)}
   #memory-editor .editor-options {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+/* When properties drop below the editor, keep the scope next to Save. */
+@media(min-width:720px) and (max-width:1130px) {
+  #memory-editor [data-jump-properties] {display:inline-flex}
+  #memory-editor .editor-bar {row-gap:4px}
+  #memory-editor .editor-actions {margin-inline-start:auto}
 }
 @media(max-width:719px) {
   #memory-editor .editor-bar {padding-block:8px;gap:6px}

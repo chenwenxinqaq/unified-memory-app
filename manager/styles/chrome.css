@@ -121,7 +121,7 @@ body.workbench {
 }
 .wb-layers a[aria-current] .wb-tag {color:inherit;border-color:#ffffff60}
 .wb-bottom {flex:none;border-top:1px solid var(--rail-border);padding:14px 7px calc(16px + var(--safe));font-size:12px}
-.wb-bottom>div {gap:6px;justify-content:space-between}
+.wb-bottom>div {flex-wrap:wrap;gap:2px 6px;justify-content:space-between}
 .wb-status {color:var(--rail-text);display:flex;align-items:center;gap:8px}
 .wb-status::before {content:'';width:7px;height:7px;border-radius:50%;background:#7bceab;box-shadow:0 0 0 3px #7bceab19}
 .wb-status:hover {color:white}
@@ -129,8 +129,11 @@ body.workbench {
 @media(min-width:600px) {
   [data-rail=small] .preview-label {font-size:10px;padding-inline:3px}
 }
-.wb-bottom .rail-version {margin:0;padding:0;display:inline-flex;gap:3px}
-.wb-bottom .rail-version {font-size:11.5px;line-height:1.5;color:var(--rail-faint)}
+.wb-bottom .rail-version {
+  margin:0;padding:0;display:inline-flex;gap:3px;max-width:100%;min-width:0;
+  font-size:11.5px;line-height:1.5;color:var(--rail-faint)
+}
+.wb-bottom .rail-ver-btn {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wb-bottom :is(.rail-ver-btn,#cli-update-check) {font-family:inherit;font-weight:500;line-height:18px;font-size:11.5px;color:var(--rail-faint);background:transparent;border:0;padding:2px 3px;cursor:pointer}
 .wb-bottom :is(.rail-ver-btn,#cli-update-check):hover {color:#fff}
 .wb-bottom .rail-ver-btn:is(.is-available,.is-ready) {color:#becbff}
@@ -182,7 +185,7 @@ body:not(.skills-page) .sidebar:has(>.message) {margin-bottom:16px}
   [data-rail=small] .wb-bottom {padding-inline:0}
   [data-rail=small] .wb-bottom>div {flex-direction:column}
   [data-rail=small] .wb-status {font-size:0;gap:0;min-height:20px}
-  [data-rail=small] .wb-bottom .rail-ver-btn,[data-rail=small] #cli-update-check {font-size:10px;white-space:normal}
+  [data-rail=small] .wb-bottom .rail-ver-btn,[data-rail=small] #cli-update-check {font-size:10px;white-space:normal;overflow-wrap:anywhere}
   [data-rail=small] .wb-switch {margin-inline:auto;width:44px}
   [data-rail=small] .wb-switch>.glyph {left:13px}
   [data-rail=small] .wb-only-library,[data-rail=small] .wb-switch .library-switch>summary {padding:0;font-size:0}

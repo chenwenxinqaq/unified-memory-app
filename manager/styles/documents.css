@@ -278,6 +278,12 @@
   .memory-column .memory-column-results {padding-inline:5px}
   .memory-group h2 {padding:12px 6px 6px}
 }
+/* Keep the read-only hint inside its tab when the desktop list is narrow. */
+@container (max-width:295px) {
+  .memory-scopes:lang(en) a[data-choice="env=other"] {
+    flex:1 1 5.3em;white-space:normal;text-wrap:balance;text-align:center;line-height:1.15
+  }
+}
 @container (max-width:258px) {
   .memory-scopes {gap:1px;padding:2px}
   .memory-scopes a,.memory-view-switch a,.memory-column .library-pop>summary {font-size:11.5px}

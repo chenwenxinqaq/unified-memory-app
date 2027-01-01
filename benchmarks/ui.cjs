@@ -666,6 +666,15 @@ class Scenario {
     const consent = this.editor.locator('input[name=memory_scope][type=checkbox][required]');
     tests.shared_requires_consent = await consent.count() === 1 && !(await consent.isChecked()) &&
       await this.editor.locator("[name=library]").inputValue() === library;
+    const jump = this.editor.locator('[data-jump-properties]');
+    if (this.size.type === 'desktop' && await jump.isVisible()) {
+      tests.shared_scope_pending = (await jump.textContent()).includes('跨环境待确认');
+      await jump.click();
+      tests.shared_scope_not_auto = await consent.evaluate(e => e === document.activeElement && !e.checked);
+      await consent.check();
+      tests.shared_scope_confirmed = (await jump.textContent()).includes('跨环境通用');
+      await consent.uncheck();
+    }
   }
 
   async checkShare() {
@@ -1120,6 +1129,25 @@ class Scenario {
       const fields = new FormData(form);
       return fields.get("memory_scope") === "local" && fields.get("library") === "primary";
     });
+    if (this.size.type === "desktop") {
+      const scope = editor.locator("[name=memory_scope]");
+      const jump = editor.locator("[data-jump-properties]");
+      const compact = this.size.width <= 1130;
+      tests.editor_scope_visible = await (compact ? jump : scope).evaluate(control => {
+        const rect = control.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight && control.contains(
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      if (compact) {
+        await jump.click();
+        tests.editor_scope_focus = await scope.evaluate(e => e === document.activeElement);
+        await scope.selectOption("global");
+        tests.editor_scope_change = (await jump.textContent()).includes("跨环境通用");
+        await scope.selectOption("local");
+        tests.editor_scope_restore = (await jump.textContent()).includes("仅当前环境") &&
+          !await page.evaluate(() => window.__umemUi.hasDraft());
+      }
+    }
     await editor.locator("#title").fill(title);
     await editor.locator("textarea#body").fill(body);
     if (this.size.type === "desktop") {
@@ -1445,6 +1473,22 @@ class Scenario {
       links.length > 0 && links.every(el => el.dataset.label === el.querySelector('span').textContent) &&
       links.some(el => el.dataset.label === 'Activity'));
     if (this.size.type === 'desktop') {
+      tests.locale_scopes_fit = await page.locator('.memory-scopes').evaluate(group => {
+        const labels = [...group.querySelectorAll('a')].map(item => {
+          const range = document.createRange();
+          range.selectNodeContents(item);
+          return {text:range.getBoundingClientRect(), bounds:item.getBoundingClientRect(),
+            fits:item.scrollWidth <= item.clientWidth};
+        });
+        return labels.length === 4 && group.scrollWidth <= group.clientWidth &&
+          labels.every(({text, bounds, fits}, i) => fits && text.width > 0 &&
+            text.left >= bounds.left && text.right <= bounds.right &&
+            (!i || text.left - labels[i-1].text.right >= 3));
+      });
+      tests.rail_update_label = await page.locator('.wb-bottom .rail-ver-btn').evaluate(button =>
+        button.title === button.textContent && getComputedStyle(button).whiteSpace === 'nowrap' &&
+        button.scrollWidth <= button.clientWidth &&
+        button.getBoundingClientRect().height < parseFloat(getComputedStyle(button).lineHeight) * 1.5);
       const zoom = page.locator('.reader-zoom');
       await zoom.click();
       tests.zoom_english = await zoom.getAttribute('aria-label') === 'Exit focus mode (Esc)';
@@ -1520,9 +1564,15 @@ class Scenario {
     const field = this.editor.locator("#body");
     const draft = "新建\n\n# 保存\n\nDraft";
     await field.fill(draft);
+    const scope = this.editor.locator('[data-jump-properties] span');
+    const jump = this.editor.locator('[data-jump-properties]');
+    const initialScope = await scope.textContent();
+    const initialDescription = await jump.getAttribute('aria-description');
     tests.locale_draft = await select("zh-CN") && await field.inputValue() === draft &&
       await page.evaluate(() => window.__umemUi.hasDraft()) &&
       await page.locator(".view-options").getAttribute("aria-label") === "显示与快捷键";
+    tests.locale_draft_scope = initialScope === 'This environment only' && await scope.textContent() === '仅当前环境' &&
+      initialDescription === 'Go to environment settings' && await jump.getAttribute('aria-description') === '跳到适用环境设置';
     await field.fill("");
     tests.locale_auto = await select("auto") && await page.evaluate(() =>
       document.documentElement.lang === (/^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en"));

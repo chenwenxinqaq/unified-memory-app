@@ -25,7 +25,7 @@ function percent(progress) {
 export function rail(state, {button}, recent) {
   const {status, latestVersion, progress} = state;
   const control = (label, variant, action) => button(label, 'rail-ver-btn' + (variant ? ' is-'+variant : ''),
-    {type:'button', 'data-update':action, disabled:!action});
+    {type:'button', 'data-update':action, disabled:!action, title:label});
   switch (status) {
     case 'checking': return control(t('checking'));
     case 'downloading': {

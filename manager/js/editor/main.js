@@ -13,16 +13,20 @@ mount(render, (root, data, context) => {
   bindToolbar(form, ui);
   if (data.mode !== 'edit_index') bindPreview(form, context);
   const jump = form.querySelector('[data-jump-properties]');
+  const scope = form.elements.namedItem('memory_scope');
   if (jump) jump.onclick = () => {
-    const properties = form.querySelector('.writing-properties');
-    properties.scrollIntoView({block:'center'});
-    properties.querySelector('select, input:not([type=hidden]), summary')?.focus({preventScroll:true});
+    scope.scrollIntoView({block:'center'});
+    scope.focus({preventScroll:true});
   };
   const hint = form.querySelector('.unsaved-status');
   const location = form.querySelector('[data-editor-destination]');
   const destination = () => {
     const note = form.elements.namedItem('scope')?.value === 'user';
     location.textContent = '· ' + ui.text(t(note ? 'user' : 'library'));
+    if (jump) {
+      const key = data.shared && !scope.checked ? 'scopePending' : scope.value;
+      jump.querySelector('span').textContent = ui.text(t(key));
+    }
   };
   function update() {
     destination();

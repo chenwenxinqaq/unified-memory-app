@@ -67,6 +67,8 @@ class FocusedEditorTests(unittest.TestCase):
         self.assertIn('研发 &lt;演示&gt;', html)
         self.assertIn('href="/?library=primary&amp;q=abc"', html)
         self.assertIn('data-retry="0"', html)
+        self.assertIn('aria-controls="memory-scope"', html)
+        self.assertEqual(html.count('name="memory_scope"'), 1)
 
     def test_shared_confirmation_and_saved_draft(self):
         html = self.editor(library_key="team", shared=True, allowed_layers={"L3"}, has_error=True)
@@ -74,6 +76,7 @@ class FocusedEditorTests(unittest.TestCase):
         self.assertEqual(selected(html, "layer"), ["L3"])
         self.assertNotIn('<option value="L1"', html)
         self.assertIn('type="checkbox" name="memory_scope" value="global" required', html)
+        self.assertIn('跨环境待确认', html)
         self.assertIn('data-retry="1"', html)
         self.assertIn('<details class="editor-advanced" open="">', html)
         self.assertNotIn('autofocus', html)
