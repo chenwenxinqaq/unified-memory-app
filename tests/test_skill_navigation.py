@@ -16,7 +16,8 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 
 import manager  # noqa: E402
-import memoryctl  # noqa: E402
+from unimem.app import control  # noqa: E402
+from unimem.features.clients import skills as client_skills, state as client_state  # noqa: E402
 from ui import assets, skills  # noqa: E402
 
 
@@ -31,8 +32,9 @@ class SkillNavigationTests(unittest.TestCase):
         self.addCleanup(manager.configure_ui, desktop=assets.DESKTOP, template=assets.PAGE_TEMPLATE)
         for p in (
             patch.dict(os.environ, UNIFIED_MEMORY_STATE_DIR=str(self.home / "state")),
-            patch.object(memoryctl, "SKILLS_DIR", self.root / "skills"),
-            patch.object(memoryctl, "agent_specs", return_value={}),
+            patch.object(client_state, "SKILLS_DIR", self.root / "skills"),
+            patch.object(client_state, "SKILL_BACKUP_DIR", self.home / "backups"),
+            patch.object(control, "agent_specs", return_value={}),
         ):
             p.start()
             self.addCleanup(p.stop)
@@ -120,9 +122,32 @@ class SkillNavigationTests(unittest.TestCase):
         outside.mkdir()
         (outside / "SKILL.md").write_text("private text")
         (self.root / "skills/escaped").symlink_to(outside)
-        self.assertNotIn("escaped", [item["folder"] for item in memoryctl.discover_hub_skills()])
+        self.assertNotIn("escaped", [item["folder"] for item in control.discover_hub_skills()])
         self.assertIn("无法读取技能文档", self.render(skill_slug="debug", sub_doc="../../methods/doc.md"))
         self.assertIn("Shared resource", self.render(skill_slug="debug", sub_doc="../guides/demo.md"))
+
+    def test_toggle_and_connected_client_sync_use_the_same_hub(self):
+        target = self.home / "codex" / "skills"
+        spec = {"skills_dir": target}
+        restore = {"selection": ["mcp", "skill"]}
+        components = {"skill": {"state": "managed"}, "mcp": {"state": "managed"}}
+
+        def sync(aid, client):
+            client_skills.reconcile_skills(aid, client, restore, [])
+
+        with patch.object(control, "agent_specs", return_value={"codex": spec}), \
+                patch.object(control, "inspect_agent", return_value={"components": components}), \
+                patch.object(control, "restore_record_paths", return_value=()), \
+                patch.object(control, "connect_agent", side_effect=sync):
+            for enabled in (True, False):
+                result = control.set_skill_enabled("debug", enabled, self.home, client="codex")
+                self.assertEqual(result["synced_agents"], ["codex"])
+                self.assertEqual((target / "debug/SKILL.md").is_file(), enabled)
+                self.assertEqual((target / "guides/demo.md").is_file(), enabled)
+                self.assertEqual(client_skills.inspect_skills_dir(target, "codex")[0], "managed")
+                row = next(r for r in control.inspect_skills_matrix() if r["folder"] == "debug")
+                self.assertEqual(row["enabled_by_client"]["codex"], enabled)
+                self.assertEqual(row["agents"]["codex"], "linked" if enabled else "absent")
 
     def test_web_overview_respects_search_and_enabled_state(self):
         with patch.object(skills, "render_agent_panel", return_value=""):
@@ -141,7 +166,7 @@ class SkillNavigationTests(unittest.TestCase):
         self.libraries["team"] = manager.Library(
             team, "团队库", library_id="team", role="shared", mode="ro", allow_user_managed=False,
         )
-        with patch.object(memoryctl, "inspect_skills_matrix") as inspect:
+        with patch.object(control, "inspect_skills_matrix") as inspect:
             listing = self.render(key="team")
             detail = self.render(key="team", skill_slug="debug")
             inspect.assert_not_called()
@@ -162,7 +187,7 @@ class SkillToggleTests(unittest.TestCase):
         handler.respond, handler.page = Mock(), Mock()
         fields = dict(folder="demo", op="enable", q="a & b", cat="general", sk_state="disabled",
                       doc="docs/note.md", raw="1")
-        with patch.object(memoryctl, "set_skill_enabled") as toggle:
+        with patch.object(control, "set_skill_enabled") as toggle:
             handler.handle_skill(fields)
             url = handler.respond.call_args.kwargs["location"]
             self.assertEqual(dict(parse_qsl(urlsplit(url).query)),

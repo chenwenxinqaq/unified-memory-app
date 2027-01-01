@@ -1,12 +1,9 @@
 """Cross-agent integration cards, memory import inbox, L0 review, and upkeep panels."""
 
-from itertools import combinations
 import difflib
 import json
-import os
 import client_components as profiles
 from html import escape
-import time
 
 from ui.constants import CUR_ATTR, LAYERS, MAX_DESC_CHARS, MAX_TITLE_CHARS
 from ui.review_actions import UPKEEP_KIND_LABELS, _render_diff_box, render_l0_review, render_upkeep_panel
@@ -14,9 +11,7 @@ from ui.editor import render_layer_radios
 from ui.sync_views import render_library_sync_bar
 from library_actions import mount_revision
 import environment_scope
-import audit_log
 import memory_import
-import session_access
 import upkeep
 from markdown_render import hidden, query
 
@@ -34,37 +29,20 @@ def format_comp_chip(label, state, suffix=""):
     return f'<span class="chip-off">○ {escape(label)}{lbl_sep}未配</span>'
 
 
-def can_batch_connect(info):
-    return (info.get("detected") and info["state"] == "unmanaged" and not info.get("issues")
-            and not info.get("enrolled") and not info.get("blocked"))
-
-
-def _recent_clients(home):
-    try:
-        events = audit_log.read_events(since=time.time() - 7 * 86400, home=home)
-        tools = audit_log.READ_TOOLS | audit_log.WRITE_TOOLS
-        return {e["client"] for e in events
-                if e.get("source") == "mcp" and e.get("ok") and e.get("tool") in tools and e.get("client")}
-    except (AttributeError, OSError, TypeError, ValueError):
-        # Older or damaged logs must not prevent access to connection settings.
-        return set()
-
-
-def _render_session_search_card(token, key, tab, agent_home):
+def _render_session_search_card(token, key, tab, st):
     """Compact configurable session_search card inside Clients (defaults to cross-project)."""
-    try:
-        st = session_access.status(agent_home)
-    except session_access.SessionError as exc:
+    if "error" in st:
         return (
             '<section class="ops-callout ops-callout-warn" id="session-search-settings" aria-label="历史会话回查">'
-            f'<div class="activation-head"><strong>历史会话回查</strong><span class="act-meta">{escape(str(exc))}</span></div>'
+            f'<div class="activation-head"><strong>历史会话回查</strong><span class="act-meta">{escape(st["error"])}</span></div>'
             '</section>'
         )
     mode = st["mode"]
     rev = st["revision"]
     selected_sources = set(st["sources"])
-    rules = [g for g in st["projects"] if g["project"] != session_access.ALL]
-    exact = bool(rules) and mode == "project"
+    rules = st["directories"]
+    exact = st["exact"]
+    labels = st["source_labels"]
     follow = st["follow_connected"]
     current = st["current_environment"]
     status_note = ""
@@ -79,7 +57,7 @@ def _render_session_search_card(token, key, tab, agent_home):
         notice += '<p class="act-meta">切换全局范围会替换指定目录的独立授权。</p>'
     rule_rows = []
     for rule in rules:
-        names = " · ".join(session_access.SOURCES[k] for k in rule["sources"])
+        names = " · ".join(labels[k] for k in rule["sources"])
         permission = "MCP + CLI" if rule["allow_mcp"] else "仅 CLI"
         state = "" if rule["active"] else "<span data-ui-label>未生效</span>"
         rule_rows.append(f'<li><code>{escape(rule["project"])}</code> {names} '
@@ -121,7 +99,7 @@ def _render_session_search_card(token, key, tab, agent_home):
     source_boxes = "".join(
         f'<label class="session-src-chip"><input type="checkbox" name="source_{k}" value="1"'
         f'{" checked" if k in selected_sources else ""}><span>{escape(label)}</span></label>'
-        for k, label in session_access.SOURCES.items()
+        for k, label in labels.items()
     )
     idx_meta = ""
     if mode == "all" and st["enabled"] and selected_sources and current:
@@ -139,8 +117,8 @@ def _render_session_search_card(token, key, tab, agent_home):
     source_mode = ""
     excluded_field = ""
     if not exact:
-        enrolled = selected_sources if follow else session_access.connected_sources(agent_home)
-        connected = " · ".join(label for k, label in session_access.SOURCES.items() if k in enrolled)
+        enrolled = st["connected"]
+        connected = " · ".join(label for k, label in labels.items() if k in enrolled)
         source_mode = f"""
                 <div class="session-source-mode" role="group" aria-label="来源设置">
                   <label><input type="radio" name="session_sources" value="connected"{" checked" if follow else ""}>
@@ -155,7 +133,7 @@ def _render_session_search_card(token, key, tab, agent_home):
                   <textarea name="session_excluded" rows="2" maxlength="262144" spellcheck="false" placeholder="/Users/name/private-project">{escape(exclusions)}</textarea>
                 </label>"""
     form = ""
-    if current and (not exact or (len(rules) == 1 and rules[0]["active"])):
+    if st["can_edit_filters"]:
         form = f"""
               <form class="session-advanced-form" method="post" action="/agent#session-search-settings">
                 {hidden("csrf", token)}{hidden("library", key)}{hidden("tab", tab)}
@@ -189,37 +167,31 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
     """Render compact collapsible ops bar (sync + agent summary) with expandable client cards."""
     sync_meta = render_library_sync_bar(library, key, token, tab=tab) if library is not None else None
     try:
-        import memoryctl
-        import activation_policy
+        from unimem.app import client_service
 
-        specs = memoryctl.agent_specs(home=agent_home)
-        agents = {aid: memoryctl.inspect_agent(aid, spec) for aid, spec in specs.items()}
-        paused = activation_policy.skill_only()
+        personal = key == "primary" and (library is None or library.role == "personal")
+        panel = client_service.panel_state(
+            agent_home, personal_root=library.root if personal and library is not None else None,
+            include_sessions=personal, include_recent=flat,
+        )
+        agents = panel["agents"]
+        paused = panel["activation_mode"] == "skill-only"
         removable = 0
-        defaults_error = ""
-        try:
-            defaults = memoryctl.client_defaults(agent_home)
-        except (ValueError, OSError) as exc:
-            defaults_error = f"全局配置读取失败，请检查 client-defaults.json。{exc}"
-            defaults = {"selection": [], "revision": ""}
-        projected = {aid: profiles.project(defaults["selection"], info["supported"]) for aid, info in agents.items()}
-        selectable = [aid for aid, info in agents.items() if can_batch_connect(info) and projected[aid]]
-        revisions = {}
+        defaults = panel["defaults"]
+        defaults_error = panel["defaults_error"]
+        selectable = panel["selectable"]
         batch = len(selectable) > 1
         priority_cards = []
         uninstalled_cards = []
         managed_count = 0
         drifted_count = 0
-        recent = _recent_clients(agent_home) if flat else set()
+        recent = panel["recent"]
         for aid, info in agents.items():
             state = info["state"]
             detected = bool(info.get("detected"))
-            pending_count = 0
-            if aid in memory_import.CLIENTS and key == "primary" and library is not None:
-                try:
-                    pending_count = len(memory_import.pending(library.root, aid))
-                except (OSError, ValueError):
-                    pending_count = 0
+            pending_count = info["pending_count"]
+            editor = info["editor"]
+            projected = editor["defaults"]
             name = f'<strong>{escape(info["name"])}</strong>'
             if state == "managed":
                 managed_count += 1
@@ -296,7 +268,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
             hooks_chip = ""
             if "hooks" in comp:
                 hooks_state = comp["hooks"]["state"]
-                if activation_policy.skill_only():
+                if paused:
                     if hooks_state == "managed":
                         hooks_chip = '<span class="chip-ok">✓ 自动记忆 Hooks 已关闭</span>'
                     elif hooks_state in {"drifted", "modified", "conflict", "symlink"}:
@@ -316,22 +288,10 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 if "quiet" in info["selection"]:
                     parts.append("静默复盘")
                 label = f'<span class="client-combination">{escape(" · ".join(parts))}</span>'
-                if projected[aid] and info["selection"] != projected[aid]:
+                if projected and info["selection"] != projected:
                     label += '<span class="client-custom">与全局不同</span>'
-            elif can_batch_connect(info) and not projected[aid] and not defaults_error:
+            elif info["eligible"] and not projected and not defaults_error:
                 label = '<span class="client-combination">全局配置不适用，请单独接入</span>'
-            available = [k for k in info["supported"] if k not in profiles.BASE]
-            plans = {",".join(keys): profiles.event_plan(aid, keys, paused)
-                     for n in range(len(available) + 1) for keys in combinations(available, n)}
-            editor = {"plans": plans, "defaults": projected[aid],
-                "resumeEvents": list(profiles.event_plan(aid, info["selection"])),
-                "supported": info["supported"], "selection": info["selection"], "current": info["observed_events"],
-                "enrolled": info["enrolled"], "paused": paused, "blocked": info.get("blocked", False),
-                "events": profiles.EVENTS.get(aid, {}),
-                "revision": "" if info.get("blocked") else memoryctl.client_revision(aid, specs[aid]),
-                "paths": {k: str(v["path"]) for k, v in comp.items()},
-            }
-            revisions[aid] = editor["revision"]
             metadata = escape(json.dumps(editor, ensure_ascii=False, separators=(",", ":")))
             chips = "".join(
                 [
@@ -378,9 +338,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 <button class="btn btn-secondary btn-compact" type="submit">重建索引</button>
               </form>"""
 
-        # Imports are filed into the primary library, so only its receipts can clear the list.
-        stray_root = library.root if library is not None and key == "primary" else None
-        stray_list = memoryctl.scan_stray_agent_memories(home=agent_home, root=stray_root)
+        stray_list = panel["stray"]
         stray_alert = ""
         if stray_list:
             stray_items = "".join(f"<li><code>{escape(p)}</code></li>" for p in stray_list[:20])
@@ -420,7 +378,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
         elif paused:
             summary.append("Hook 已暂停")
         tags = "".join(f'<span>{escape(value)}</span>' for value in summary)
-        revision_fields = "".join(hidden("revision_" + aid, revisions[aid]) for aid in selectable)
+        revision_fields = "".join(hidden("revision_" + aid, agents[aid]["editor"]["revision"]) for aid in selectable)
         default_data = escape(json.dumps({**defaults, "supported": list(profiles.ORDER)}))
         actions = ""
         if selectable:
@@ -463,7 +421,7 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
                 f'<a href="{escape(c_href)}">进入可视化对比合并 →</a></p>'
             )
 
-        current_mode = activation_policy.activation_mode()
+        current_mode = panel["activation_mode"]
         is_auto = current_mode == "automatic"
         auto_card_cls = "mode-card is-active" if is_auto else "mode-card"
         skill_card_cls = "mode-card is-active" if not is_auto else "mode-card"
@@ -499,13 +457,13 @@ def render_agent_panel(token, key, tab="", agent_home=None, library=None, flat=F
             </div>
           </section>"""
         session_html = (
-            _render_session_search_card(token, key, tab, agent_home)
-            if key == "primary" and (library is None or library.role == "personal")
+            _render_session_search_card(token, key, tab, panel["sessions"])
+            if panel["sessions"] is not None
             else ""
         )
         quick_off = '<button type="button" class="btn btn-secondary btn-compact" data-remove-hooks>批量关闭 Hook</button>' if removable else ""
         sandbox = ('<div class="client-sandbox">隔离试用 · 保存只会修改示例客户端，不影响日用配置。</div>'
-                   if os.environ.get("UNIFIED_MEMORY_TRIAL_HOME") else "")
+                   if panel["trial"] else "")
         actions_html = f"""
                 <div class="agents-global-actions" role="group" aria-label="客户端管理操作">
                   {quick_off}{rebuild_btn}

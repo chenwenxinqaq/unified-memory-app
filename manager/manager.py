@@ -50,7 +50,7 @@ import environment_scope  # noqa: E402
 import library_actions  # noqa: E402
 import memory_import  # noqa: E402
 import secret_guard  # noqa: E402
-import session_access  # noqa: E402
+from unimem.app import session_service  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
 import vault_view  # noqa: E402
@@ -93,7 +93,6 @@ from memory_entries import (  # noqa: E402
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
 from ui.chrome import BRAND, glyph  # noqa: E402
-from ui.clients import can_batch_connect  # noqa: E402
 from ui.review_actions import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
 from ui.listing import STARTERS  # noqa: E402
@@ -185,74 +184,29 @@ def _strip_import_provenance(body):
     return cleaned if cleaned.strip() else body.strip()
 
 
-def selected_agent_targets(fields, home):
-    """Check every submitted ID before changing any configuration. Never expand the selection."""
-    import memoryctl
+def _chosen_clients(fields):
+    return {key.removeprefix("include_") for key, value in fields.items()
+            if key.startswith("include_") and value == "1"}
 
-    chosen = {key.removeprefix("include_") for key, value in fields.items()
-              if key.startswith("include_") and value == "1"}
-    if not chosen:
-        raise InvalidEntry("请至少选择一个要接入的客户端。")
-    specs = memoryctl.agent_specs(home=home)
-    if not chosen.issubset(specs):
-        raise InvalidEntry("客户端列表已变化，请刷新后重新选择。")
-    targets = [(aid, spec) for aid, spec in specs.items() if aid in chosen]
-    for aid, spec in targets:
-        if not can_batch_connect(memoryctl.inspect_agent(aid, spec)):
-            raise InvalidEntry(f"{spec['name']} 的接入状态已变化，请刷新后重新选择。")
-    return targets
+
+def selected_agent_targets(fields, home):
+    from unimem.app import client_service
+
+    return client_service.selected_agent_targets(_chosen_clients(fields), home)
 
 
 def connect_with_defaults(fields, home):
-    """Only eligible checked clients receive a snapshot. Never accept client-supplied components."""
-    import memoryctl
-    import client_components as profiles
+    from unimem.app import client_service
 
-    defaults = memoryctl.client_defaults(home)
-    if fields.get("defaults_revision") != defaults["revision"]:
-        raise InvalidEntry("全局配置已变化，请刷新后重新接入。")
-    choices = {}
-    for aid, spec in selected_agent_targets(fields, home):
-        items = profiles.project(defaults["selection"], profiles.capabilities(aid, spec))
-        if not items:
-            raise InvalidEntry(f"{spec['name']} 不支持当前全局配置，请单独选择接入项。")
-        choices[aid] = {"selection": items, "revision": fields.get("revision_" + aid)}
-    return configure_clients({"choices": json.dumps(choices)}, home)
+    chosen = _chosen_clients(fields)
+    revisions = {aid: fields.get("revision_" + aid) for aid in chosen}
+    return client_service.connect_with_defaults(chosen, fields.get("defaults_revision"), revisions, home)
 
 
 def configure_clients(fields, home):
-    import memoryctl
+    from unimem.app import client_service
 
-    requests = json.loads(fields.get("choices", "{}"))
-    specs = memoryctl.agent_specs(home=home)
-    if not isinstance(requests, dict) or not requests or not requests.keys() <= specs.keys():
-        raise InvalidEntry("请选择要配置的客户端。")
-    for aid, request in requests.items():
-        spec = specs[aid]
-        if not isinstance(request, dict) or not isinstance(request.get("selection"), list) or not request.get("revision"):
-            raise InvalidEntry("请刷新后重新选择接入项。")
-        memoryctl.check_revision(aid, spec, request["revision"])
-        if request["selection"]:
-            memoryctl.client_plan(aid, spec, request["selection"])
-        elif not memoryctl.inspect_agent(aid, spec)["enrolled"]:
-            raise InvalidEntry("不能断开尚未接入的客户端。")
-    applied, failures = [], []
-    for aid, request in requests.items():
-        spec = specs[aid]
-        try:
-            if request["selection"]:
-                result = memoryctl.connect_agent(aid, spec, components=request["selection"], revision=request["revision"])
-                if result["state"] != "managed":
-                    raise RuntimeError("已保存，配置仍待检查。" + "；".join(result.get("issues", [])))
-            else:
-                memoryctl.disconnect_agent(aid, spec, revision=request["revision"])
-            applied.append(spec["name"])
-        except (ValueError, RuntimeError, OSError) as exc:
-            failures.append(f"{spec['name']} · {exc}")
-    if failures:
-        done = ("已完成 " + "、".join(applied) + "。") if applied else ""
-        raise RuntimeError(done + "；".join(failures))
-    return "connected" if any(r["selection"] for r in requests.values()) else "disconnected"
+    return client_service.configure_clients(json.loads(fields.get("choices", "{}")), home)
 
 
 def approve_import(library, client, import_id, revision, draft, merge_target=""):
@@ -1389,7 +1343,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(HTTPStatus.SEE_OTHER, "", location=query(view="sync_hub"))
 
     def handle_skill(self, fields):
-        import memoryctl
+        from unimem.app import control
 
         key = fields.get("library", "primary")
         folder = fields.get("folder", "")
@@ -1406,7 +1360,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if key != "primary":
                 raise InvalidEntry("请在个人库管理本机技能的启用状态。")
-            memoryctl.set_skill_enabled(folder, op == "enable", home=getattr(self.server, "agent_home", None))
+            control.set_skill_enabled(folder, op == "enable", home=getattr(self.server, "agent_home", None))
         except (RuntimeError, ValueError, OSError, SystemExit) as exc:
             self.page(HTTPStatus.CONFLICT, key=key, tab="skills", q=q, cat=cat, sk_state=state,
                       skill_slug=slug, sub_doc=doc, raw_mode=raw, error=f"操作未完成：{exc}")
@@ -1416,7 +1370,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def handle_control_action(self, fields):
-        import memoryctl
+        from unimem.app import control, libraries
 
         key = fields.get("library", "primary")
         return_tab = "skills" if fields.get("tab") == "skills" else ""
@@ -1459,7 +1413,7 @@ class Handler(BaseHTTPRequestHandler):
                 branch = fields.get("branch", "main").strip() or "main"
                 auto_commit = fields.get("auto_commit") == "1"
                 auto_push = fields.get("auto_push") == "1"
-                memoryctl.setup_library_sync(
+                libraries.setup_library_sync(
                     target_lib,
                     remote_url=remote_url,
                     branch=branch,
@@ -1491,7 +1445,7 @@ class Handler(BaseHTTPRequestHandler):
                     slug = re.sub(r"[^a-z0-9_-]+", "-", repo_name.lower()).strip("-_")
                     mount_id = "team-" + (slug or "repo")[:35]
                 if not path_val:
-                    default_dir = Path.home() / "UnifiedMemory-Shared" / memoryctl.validate_mount_id(mount_id)
+                    default_dir = Path.home() / "UnifiedMemory-Shared" / libraries.validate_mount_id(mount_id)
                     if default_dir.exists() and (not default_dir.is_dir() or any(default_dir.iterdir())):
                         raise InvalidEntry("默认保存目录已被使用。请在目录设置中选择一个空目录。")
                     path_val = str(default_dir)
@@ -1501,7 +1455,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not selected_layers:
                     raise InvalidEntry("请至少勾选一个允许生效的记忆层级。")
                 def mount():
-                    memoryctl.mount_add(mount_id, path_val, label=label or repo_name or mount_id,
+                    libraries.mount_add(mount_id, path_val, label=label or repo_name or mount_id,
                                         description=fields.get("description", ""),
                                         mode=mode_val, layers=selected_layers, git_url=git_url, branch=branch,
                                         auto_commit=auto_commit, auto_push=auto_push, home=agent_home)
@@ -1523,7 +1477,7 @@ class Handler(BaseHTTPRequestHandler):
                 selected_layers = [lyr for lyr in ALL_LAYERS if fields.get(f"layer_{lyr}") == "1"]
                 if not selected_layers:
                     raise InvalidEntry("请至少勾选一个允许生效的记忆层级。")
-                memoryctl.mount_update(
+                libraries.mount_update(
                     mount_id,
                     label=label,
                     description=fields.get("description"),
@@ -1544,7 +1498,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.path == "/mount_remove":
                 mount_id = fields.get("mount_id", "").strip()
-                memoryctl.mount_remove(mount_id, home=agent_home, expected_signature=fields.get("config_revision"))
+                libraries.mount_remove(mount_id, home=agent_home, expected_signature=fields.get("config_revision"))
                 self._refresh_mounts(force=True)
                 dest_key = key if key in self.libraries else "primary"
                 loc = query(library=dest_key, view="sync_hub", notice="mount_removed")
@@ -1565,7 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
                 return
             if self.path == "/doctor":
-                report = memoryctl.run_doctor(fix=True, home=agent_home)
+                from unimem.app.doctor import run_doctor
+                report = run_doctor(fix=True, home=agent_home)
                 errs = [f["detail"] for f in report["findings"] if f["severity"] == "error"]
                 if errs:
                     self.page(
@@ -1584,9 +1539,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif op in {"connect", "disconnect"}:
                     if target in {"", "all", "detected", "selected"}:
                         raise InvalidEntry("请刷新页面并明确选择要修改的客户端。")
-                    targets = memoryctl.resolve_targets(target, home=agent_home)
+                    targets = control.resolve_targets(target, home=agent_home)
                 if op == "save-defaults":
-                    memoryctl.save_client_defaults(json.loads(fields.get("selection", "null")),
+                    control.save_client_defaults(json.loads(fields.get("selection", "null")),
                                                    fields.get("defaults_revision"), agent_home)
                     notice = "defaults_saved"
                 elif op == "apply-defaults":
@@ -1594,7 +1549,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif op == "configure":
                     notice = configure_clients(fields, agent_home)
                 elif op == "activation":
-                    result = memoryctl.set_activation_mode(fields.get("activation_mode", ""), home=agent_home)
+                    result = control.set_activation_mode(fields.get("activation_mode", ""), home=agent_home)
                     if result["errors"]:
                         raise RuntimeError("启用方式已保存，部分客户端配置待检查。" + "、".join(item["id"] + " " + item["error"] for item in result["errors"]))
                     notice = "activation_saved"
@@ -1604,24 +1559,24 @@ class Handler(BaseHTTPRequestHandler):
                     mode = fields.get("session_mode", "").strip()
                     rev = fields.get("session_revision", "")
                     if fields.get("session_advanced") == "1":
-                        sources = [s for s in session_access.SOURCES if fields.get(f"source_{s}") == "1"]
+                        sources = [s for s in session_service.SOURCES if fields.get(f"source_{s}") == "1"]
                         excluded = fields.get("session_excluded", "").splitlines()
-                        session_access.configure(mode, sources=sources, excluded=excluded,
-                                                 follow_connected=fields.get("session_sources") == "connected",
-                                                 filters_only=True, revision=rev, home=agent_home)
+                        session_service.save_filters(
+                            mode, revision=rev, home=agent_home, sources=sources, excluded=excluded,
+                            follow_connected=fields.get("session_sources") == "connected",
+                        )
                     else:
-                        session_access.configure(mode, allow_mcp=(mode != "off"), revision=rev, home=agent_home)
+                        session_service.switch_mode(mode, revision=rev, home=agent_home)
                     notice = "session_saved"
                 elif op == "session-index":
                     if key != "primary" or self.libraries["primary"].role != "personal":
                         raise InvalidEntry("历史会话回查仅在个人工作台可用。")
-                    import session_index
-                    session_index.refresh(agent_home)
+                    session_service.refresh_index(agent_home)
                     notice = "session_indexed"
                 elif op == "connect":
                     for aid, spec in targets:
                         try:
-                            memoryctl.connect_agent(aid, spec)
+                            control.connect_agent(aid, spec)
                         except (RuntimeError, ValueError, OSError) as exc:
                             msg = str(exc)
                             if spec["name"] not in msg:
@@ -1631,7 +1586,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif op == "disconnect":
                     for aid, spec in targets:
                         try:
-                            memoryctl.disconnect_agent(aid, spec)
+                            control.disconnect_agent(aid, spec)
                         except (RuntimeError, ValueError, OSError) as exc:
                             msg = str(exc)
                             if spec["name"] not in msg:
@@ -2189,9 +2144,11 @@ def main():
         configure_ui(desktop=True, template=PAGE_TEMPLATE)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(data_root(args.memory_root))
         if not preview:
-            import memoryctl
-            memoryctl.initialize_library()
-            memoryctl.ensure_stable_shims()  # keep client launchers pointing at this app's runtime
+            from unimem.app.libraries import initialize_library
+            from unimem.features.clients.launchers import ensure_stable_shims
+
+            initialize_library()
+            ensure_stable_shims()  # keep client launchers pointing at this app's runtime
     try:
         primary = data_root(args.memory_root).resolve(strict=True)
         os.environ["UNIFIED_MEMORY_ROOT"] = str(primary)

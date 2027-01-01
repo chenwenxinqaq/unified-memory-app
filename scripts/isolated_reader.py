@@ -324,13 +324,13 @@ def _infer_focus_mode(mode: str, query: str) -> str:
 
 def _bounded_sections_from_content(content: str, *, existing_sections=None, max_sections=24, max_title_chars=1024, intro_chars=512):
     """Build a bounded section outline + intro preview without importing engine internals."""
-    import unimem_engine as engine
+    from entry_metadata import parse_frontmatter
+    from unimem.core.markdown import _bounded_outline, split_sections
 
-    meta, body = engine.parse_frontmatter(content)
-    preamble, sections = engine.split_sections(body)
+    _, body = parse_frontmatter(content)
+    preamble, sections = split_sections(body)
     heading = (preamble or "") + ("\n" if preamble else "")
-    outline = engine._bounded_outline(content, body, heading, sections)
-    return outline
+    return _bounded_outline(content, body, heading, sections)
 
 
 def _split_into_chunks(content: str, max_chunk_chars: int, *, max_bytes=None) -> list[dict]:

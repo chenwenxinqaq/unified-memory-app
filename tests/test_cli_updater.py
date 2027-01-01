@@ -64,6 +64,27 @@ def _stage_cli_dir(dest: Path, version: str) -> None:
 
 
 class CliUpdaterTests(unittest.TestCase):
+    def test_incomplete_new_package_fails_both_current_and_legacy_upgrade_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            root = home / "candidate"
+            _stage_cli_dir(root, "0.1.51")
+            # This module is only needed when opening the client settings page.
+            # Merely starting the CLI would miss the incomplete package.
+            module = "scripts/unimem/app/client_service.py"
+            (root / module).unlink()
+            with self.assertRaisesRegex(ValueError, "client_service"):
+                cli_updater._verify_staged_cli(root, "0.1.51")
+            # Older installers know only runtime_scope.json and this interface probe.
+            result = subprocess.run(
+                [sys.executable, "-B", root / "scripts/memoryctl.py", "interface"],
+                cwd=root, capture_output=True, text=True, timeout=15,
+                env={"HOME": str(home), "USERPROFILE": str(home), "PATH": os.defpath, "PYTHONUTF8": "1"},
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(module, result.stderr)
+            self.assertFalse(result.stdout)
+
     def test_candidate_runtime_checked_before_executing_same_version_install(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

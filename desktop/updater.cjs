@@ -11,17 +11,31 @@ const execFileAsync = promisify(execFile);
 // update cannot opt out by omitting an entry from its own manifest.
 const scopeFiles = fs.existsSync(path.join(__dirname, 'runtime_scope.json'))
   ? require('./runtime_scope.json') : require('../scripts/runtime_scope.json');
+const packageFiles = fs.existsSync(path.join(__dirname, 'runtime_packages.json'))
+  ? require('./runtime_packages.json') : require('../scripts/runtime_packages.json');
+const modulePath = /^scripts\/unimem\/(?:[a-z][a-z0-9_]*\/)*(?:__init__|[a-z][a-z0-9_]*)\.py$/;
 
 function verifyScopeRuntime(framework) {
   const message = '后端缺少环境隔离支持或混用了旧版组件。请升级完整框架，并核对 backend.json。';
   const manifest = readJsonSafe(path.join(framework, 'scripts', 'runtime_scope.json'), null);
-  if (!Array.isArray(manifest) || !scopeFiles.every(file => manifest.includes(file))) {
+  const moduleList = path.join(framework, 'scripts', 'runtime_packages.json');
+  const modules = readJsonSafe(moduleList, null);
+  if (!Array.isArray(manifest) || !scopeFiles.every(file => manifest.includes(file))
+      || !Array.isArray(modules) || !packageFiles.every(file => modules.includes(file))
+      || !modules.every(file => typeof file === 'string' && modulePath.test(file))
+      || new Set(modules).size !== modules.length) {
     throw new Error(message);
   }
-  for (const file of scopeFiles) {
+  const base = fs.realpathSync(framework);
+  if (fs.realpathSync(moduleList) !== path.join(base, 'scripts', 'runtime_packages.json')) {
+    throw new Error(message);
+  }
+  for (const file of [...scopeFiles, ...modules]) {
     let source;
     try {
-      source = fs.readFileSync(path.join(framework, file), 'utf8');
+      const target = path.join(base, file);
+      if (fs.realpathSync(target) !== target) throw new Error(message);
+      source = fs.readFileSync(target, 'utf8');
     } catch {
       throw new Error(message + ' ' + file);
     }

@@ -19,6 +19,86 @@ class ClientChoices(unittest.TestCase):
     cli = fixtures.GeminiIntegrationTests.cli
     agent = fixtures.GeminiIntegrationTests.agent
 
+    def legacy_antigravity(self):
+        self.cli("connect", "antigravity", "--preset", "standard")
+        restore = self.state / "global/restore/antigravity.json"
+        record = json.loads(restore.read_text())
+        record.pop("selection")
+        restore.write_text(json.dumps(record))
+        config = self.gemini_dir / "config"
+        registry = config / "mcp_config.json"
+        legacy = config / "plugins/unified-memory/mcp_config.json"
+        entry = json.loads(registry.read_text())["mcpServers"]["unified-memory"]
+        legacy.write_text(json.dumps({"mcpServers": {
+            "unified-memory": {"command": entry["command"], "args": entry["args"]},
+            "other": {"command": "keep-plugin"},
+        }}))
+        registry.write_text('{"mcpServers":{"other":{"command":"keep-global"}}}')
+        return registry, legacy, restore
+
+    def test_legacy_plugin_without_selection_migrates_on_repair(self):
+        registry, legacy, restore = self.legacy_antigravity()
+        before = [p.read_bytes() for p in (registry, legacy, restore)]
+        report = self.agent("antigravity")
+        self.assertEqual(report["components"]["mcp"]["state"], "drifted")
+        self.assertIn("mcp", report["selection"])
+        self.assertEqual([p.read_bytes() for p in (registry, legacy, restore)], before)
+        self.assertTrue(self.cli("doctor", "--fix")["ok"])
+        self.assertEqual(self.agent("antigravity")["state"], "managed")
+        self.assertEqual(json.loads(restore.read_text())["selection"], report["selection"])
+        servers = json.loads(registry.read_text())["mcpServers"]
+        self.assertIn("unified-memory", servers)
+        self.assertEqual(servers["other"], {"command": "keep-global"})
+        self.assertEqual(json.loads(legacy.read_text()), {"mcpServers": {"other": {"command": "keep-plugin"}}})
+
+    def test_legacy_plugin_can_disconnect_before_migration(self):
+        registry, legacy, restore = self.legacy_antigravity()
+        before = registry.read_bytes()
+        self.cli("disconnect", "antigravity")
+        self.assertFalse(restore.exists())
+        self.assertEqual(registry.read_bytes(), before)
+        self.assertEqual(json.loads(legacy.read_text()), {"mcpServers": {"other": {"command": "keep-plugin"}}})
+        self.assertEqual(self.agent("antigravity")["state"], "unmanaged")
+
+    def test_legacy_plugin_conflict_never_becomes_a_managed_server(self):
+        registry, legacy, restore = self.legacy_antigravity()
+        other = {"command": "other", "args": ["--description", str(ROOT / "mcp/server.py")]}
+        legacy.write_text(json.dumps({"mcpServers": {"unified-memory": other}}))
+        before = [p.read_bytes() for p in (registry, legacy, restore)]
+        report = self.agent("antigravity")
+        self.assertEqual(report["state"], "drifted")
+        self.assertEqual(report["components"]["mcp"]["state"], "modified")
+        self.assertNotIn("mcp", report["selection"])
+        self.cli("doctor", "--fix")
+        self.assertNotEqual(self.run_cli("connect", "antigravity", "--preset", "standard").returncode, 0)
+        # Without the old selection a skill-only transition would skip removing
+        # managed rules, then hide them on the next inspection and disconnect.
+        rule = legacy.parent / "rules/unified-memory.md"
+        manifest = legacy.parent / "plugin.json"
+        original = (rule.read_bytes(), manifest.read_bytes())
+        self.assertNotEqual(self.run_cli("connect", "antigravity", "--components", "skill").returncode, 0)
+        self.assertTrue(report["blocked"])
+        self.assertEqual((rule.read_bytes(), manifest.read_bytes()), original)
+        self.assertEqual([p.read_bytes() for p in (registry, legacy, restore)], before)
+        self.cli("disconnect", "antigravity")
+        self.assertEqual([p.read_bytes() for p in (registry, legacy)], before[:2])
+        self.assertFalse(rule.exists())
+        self.assertFalse(manifest.exists())
+        self.assertFalse(restore.exists())
+
+    def test_antigravity_skill_only_disconnect_leaves_user_files_alone(self):
+        plugin = self.gemini_dir / "config/plugins/unified-memory"
+        self.cli("connect", "antigravity", "--components", "skill")
+        self.cli("disconnect", "antigravity")
+        self.assertFalse(plugin.exists())
+        self.assertEqual(self.agent("antigravity")["state"], "unmanaged")
+        self.cli("connect", "antigravity", "--components", "skill")
+        note = plugin / "skills/personal.txt"
+        note.write_text("mine")
+        self.cli("disconnect", "antigravity")
+        self.assertEqual(note.read_text(), "mine")
+        self.assertEqual(self.agent("antigravity")["state"], "unmanaged")
+
     def test_desktop_quiet_roles_and_cli_are_independent(self):
         plugin = self.gemini_dir / "config/plugins/unified-memory"
         def invoke(group, event, ident, *, desktop=True, prompt="请记住蓝色"):

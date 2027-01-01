@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 from tempfile import NamedTemporaryFile
 
-from library_paths import FRAMEWORK_ROOT
+from library_paths import FRAMEWORK_ROOT, package_runtime_files
 
 
 PUBLIC_FILES = (
@@ -152,6 +152,8 @@ PUBLIC_FILES = (
     "scripts/entry_metadata.py",
     "scripts/environment_scope.py",
     "scripts/runtime_scope.json",
+    "scripts/runtime_packages.json",
+    *package_runtime_files(FRAMEWORK_ROOT),
     "scripts/l0_guard.py",
     "scripts/isolated_reader.py",
     "scripts/memory_import.py",
@@ -179,6 +181,7 @@ PUBLIC_FILES = (
 
 # Development tools travel with the source archive, outside the installed runtime.
 BENCHMARK_FILES = (
+    "tests/test_backend_services.py",
     "tests/test_vault.py",
     "docs/blueprint.md",
     "docs/images/unimem-architecture.png",

@@ -480,10 +480,10 @@ def render_activity_panel(key, agent_home=None, root=None, token="", readonly=Fa
     client_rows = []
     configured = []
     try:
-        import memoryctl
+        from unimem.app import control
 
-        for aid, spec in memoryctl.agent_specs(home=agent_home).items():
-            info = memoryctl.inspect_agent(aid, spec)
+        for aid, spec in control.agent_specs(home=agent_home).items():
+            info = control.inspect_agent(aid, spec)
             if info["state"] in {"managed", "partial", "drifted"}:
                 configured.append(info)
     except Exception:

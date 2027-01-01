@@ -76,6 +76,24 @@ class EngineParityTests(unittest.TestCase):
         explicit = self.mcp("memory_read", paths=[missing, personal], library="personal")
         self.assertEqual(explicit["entries"], batch["entries"][1:])
 
+    def test_list_defaults_and_vault_reference_permissions_survive_shared_dispatch(self):
+        # The read-only fixture has one entry. The personal library is still empty.
+        personal = self.mcp("memory_list", compact=True)
+        self.assertEqual(personal, self.cli("list", "--library", "personal", "--compact"))
+        all_items = self.cli("list", "--compact")
+        self.assertEqual(all_items, self.mcp("memory_list", library="*", compact=True))
+        self.assertIn("team-ro:methods/manual.md", [item["ref"] for item in all_items])
+        self.assertNotIn("team-ro:methods/manual.md", [item["ref"] for item in personal])
+
+        ref = "vault://offline-fixture"
+        direct = self.mcp("memory_read", path=ref)
+        self.assertEqual(direct, self.cli("read", ref))
+        self.assertEqual(direct["kind"], "credential_reference")
+        self.assertEqual(direct["library"], "personal")
+        self.cli("read", ref, "--library", "team-ro", reject=True)
+        self.mcp("memory_read", path=ref, library="team-ro", reject=True)
+        self.mcp("memory_read", path=ref, paths=["methods/manual.md"], reject=True)
+
     def test_progressive_reads_match_across_cli_and_mcp(self):
         path = "methods/long.md"
         self.cli("write", "--layer", "L1", "--name", "long", "--title", "Long guide",

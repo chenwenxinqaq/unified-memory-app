@@ -23,10 +23,15 @@ from package_release import CLI_FILES, CLI_STAMP, cli_fingerprint
 # The first releases without a local integrity stamp can be identified by
 # content, including file names. Unknown or modified builds need manual review.
 LEGACY = {
-    "0.1.37": "dcfc345f6d790c1034bdfaad8a6f5eae7f8aa2880bd2b34fd547992bf786361e",
-    "0.1.38": "dae4376bf1198d7ad0a1bf4b4f0e5e969c20941b0a52d9052b098acbbcb3be85",
-    "0.1.39": "6d68f92bc804e5361c62fce9923156a322280f27357ccc5a7fd16be4f140125b",
-    "0.1.40": "da54314be5aec28fcd96ea9f1fd2e659eaa2b63654ae2e926a5e13c7ecabe0f5",
+    "0.1.37": (
+        # Original v0.1.41 allowlist entry. Keep compatibility with that build.
+        "dcfc345f6d790c1034bdfaad8a6f5eae7f8aa2880bd2b34fd547992bf786361e",
+        # Public v0.1.37 CLI tarball (34 files), also reproduced from tag 639977e.
+        "c93e0b3faa82fb9b60e20f3ad005389023b5a7ddeb6e1a74130f7b75970136fd",
+    ),
+    "0.1.38": ("dae4376bf1198d7ad0a1bf4b4f0e5e969c20941b0a52d9052b098acbbcb3be85",),
+    "0.1.39": ("6d68f92bc804e5361c62fce9923156a322280f27357ccc5a7fd16be4f140125b",),
+    "0.1.40": ("da54314be5aec28fcd96ea9f1fd2e659eaa2b63654ae2e926a5e13c7ecabe0f5",),
 }
 
 
@@ -63,7 +68,7 @@ def unmodified(root, version):
         return False
     expected = LEGACY.get(version)
     if not expected and stamp.is_file() and stamp.stat().st_size <= 66:
-        expected = stamp.read_text(encoding="ascii").strip()
+        expected = (stamp.read_text(encoding="ascii").strip(),)
     if not expected:
         return False
     # Don't silently drop unreadable directories or follow a symlink.
@@ -90,7 +95,7 @@ def unmodified(root, version):
             names.append(path.relative_to(root).as_posix())
     if not directories.issubset({parent for name in names for parent in (root / name).parents}):
         return False
-    return cli_fingerprint(root, names) == expected
+    return cli_fingerprint(root, names) in expected
 
 
 def exchange(root, candidate):

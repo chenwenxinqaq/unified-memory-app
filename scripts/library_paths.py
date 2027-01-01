@@ -69,13 +69,36 @@ def _scope_runtime_files(root):
 SCOPE_RUNTIME_FILES = _scope_runtime_files(FRAMEWORK_ROOT)
 
 
+def package_runtime_files(root):
+    """Keep nested modules out of runtime_scope.json, which old updaters parse strictly."""
+    base = Path(root).resolve()
+    manifest = base / "scripts/runtime_packages.json"
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8")) if manifest.resolve() == manifest else None
+    except (OSError, RuntimeError, ValueError):
+        files = None
+    if (not isinstance(files, list) or "scripts/unimem/__init__.py" not in files
+            or not all(isinstance(name, str) and re.fullmatch(
+                r"scripts/unimem/(?:[a-z][a-z0-9_]*/)*(?:__init__|[a-z][a-z0-9_]*)\.py", name
+            ) for name in files)
+            or len(set(files)) != len(files)):
+        raise ValueError("后端模块清单缺失或格式无效，请升级完整框架。")
+    return tuple(files)
+
+
 def verify_scope_runtime(root):
     """Check compatibility without executing a candidate's initialization or repair code."""
-    if not set(SCOPE_RUNTIME_FILES).issubset(_scope_runtime_files(root)):
+    # Read the second manifest only in the full runtime. Standalone client
+    # hooks also import library_paths, but do not ship the application package.
+    base = Path(root).resolve()
+    modules = package_runtime_files(base)
+    if (not set(SCOPE_RUNTIME_FILES).issubset(_scope_runtime_files(base))
+            or not set(package_runtime_files(FRAMEWORK_ROOT)).issubset(modules)):
         raise ValueError("运行时缺少完整的环境范围组件清单，请升级完整框架。")
-    for relative in SCOPE_RUNTIME_FILES:
-        path = Path(root) / relative
-        if path.is_file() and SCOPE_RUNTIME_MARKER in path.read_text(encoding="utf-8").splitlines():
+    for relative in (*SCOPE_RUNTIME_FILES, *modules):
+        path = base / relative
+        if (path.is_file() and path.resolve() == path
+                and SCOPE_RUNTIME_MARKER in path.read_text(encoding="utf-8").splitlines()):
             continue
         raise ValueError(f"运行时缺少环境范围支持或混用了旧版组件：{relative}。请升级完整框架。")
 

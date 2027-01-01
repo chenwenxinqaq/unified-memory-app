@@ -56,6 +56,44 @@ class DesktopCliTests(unittest.TestCase):
             self.assertEqual(self.sync()["status"], "current")
             replace.assert_not_called()
 
+    def test_legacy_fingerprints_are_collections_of_exact_digests(self):
+        for version, digests in sync_cli.LEGACY.items():
+            with self.subTest(version=version):
+                self.assertIsInstance(digests, tuple)
+                self.assertTrue(digests)
+                for digest in digests:
+                    self.assertRegex(digest, r"^[0-9a-f]{64}\Z")
+
+    def test_unstamped_legacy_cli_accepts_only_known_contents_for_its_version(self):
+        install(self.cli, "0.1.37")
+        # These releases predate stamps. Never use a self-supplied stamp for them.
+        self.assertFalse(sync_cli.unmodified(self.cli, "0.1.37"))
+        (self.cli / CLI_STAMP).unlink()
+        for digest in (
+            "dcfc345f6d790c1034bdfaad8a6f5eae7f8aa2880bd2b34fd547992bf786361e",
+            "c93e0b3faa82fb9b60e20f3ad005389023b5a7ddeb6e1a74130f7b75970136fd",
+        ):
+            with patch.object(sync_cli, "cli_fingerprint", return_value=digest):
+                self.assertTrue(sync_cli.unmodified(self.cli, "0.1.37"))
+                self.assertFalse(sync_cli.unmodified(self.cli, "0.1.39"))
+        self.assertFalse(sync_cli.unmodified(self.cli, "0.1.37"))
+
+    def test_public_legacy_cli_rechecked_under_lock_before_exchange(self):
+        install(self.cli, "0.1.37")
+        (self.cli / CLI_STAMP).unlink()
+        public = "c93e0b3faa82fb9b60e20f3ad005389023b5a7ddeb6e1a74130f7b75970136fd"
+        for recheck, status in ((public, "updated"), ("0" * 64, "protected")):
+            fingerprints = iter([public, recheck])
+
+            def digest(root, *args):
+                return next(fingerprints) if root == self.cli else cli_fingerprint(root, *args)
+
+            with self.subTest(status=status), patch.object(sync_cli, "cli_fingerprint", side_effect=digest), \
+                    patch.object(sync_cli.updater, "_verify_staged_cli"), patch.object(sync_cli, "exchange") as swap:
+                self.assertEqual(self.sync()["status"], status)
+                self.assertEqual(list(fingerprints), [])
+                self.assertEqual(swap.call_count, int(status == "updated"))
+
     def test_modified_unrecognized_or_source_trees_survive(self):
         install(self.cli, "0.0.1")
         with patch.object(sync_cli, "exchange") as replace:

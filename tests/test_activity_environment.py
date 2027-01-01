@@ -38,7 +38,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
             self.library.save_topic("", "", layer, slug + " 标题", "摘要", "正文", slug=slug, scope=scope)
         team = Library(self.root, "共享库", library_id="team", role="shared", mode="ro",
                        allowed_layers={"L1"}, allow_user_managed=False)
-        with patch("memoryctl.agent_specs", return_value={}), patch.object(activity.engine, "MemoryStore") as rebuild:
+        with patch("unimem.app.control.agent_specs", return_value={}), patch.object(activity.engine, "MemoryStore") as rebuild:
             html = activity.render_overview({}, [], "team", root=self.root, store=team.store, token="token")
             self.assertIn("public 标题", html)
             self.assertNotIn("private 标题", html)
@@ -55,7 +55,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
         self.library.save_topic("", "", "L1", "主题", "摘要", "正文", slug="demo")
         self.library.save(Entry(name="note", title="手记", body="内容"))
         filters = {"q": "页面 & 文字", "env": "local", "layer": "L1", "window": "expired"}
-        with patch("memoryctl.agent_specs", return_value={}):
+        with patch("unimem.app.control.agent_specs", return_value={}):
             html = activity.render_overview(
                 self.library.read_index()[1], self.library.list()[0], "primary", root=self.root, token="token",
                 store=self.library.store, filters=filters, libraries={"primary": self.library},
@@ -129,7 +129,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
         for source, owner in (("mcp", "personal"), ("cli", "team")):
             activity.audit_log.record({"source": source, "library": owner, "tool": "memory_upsert",
                                        "ok": True, "ref": "methods/deleted.md"})
-        with patch("memoryctl.agent_specs", return_value={}):
+        with patch("unimem.app.control.agent_specs", return_value={}):
             html = activity.render_activity_panel("primary", root=self.root, store=self.library.store, return_view="activity")
         stats = re.search(r'<span class="recent-stats"[^>]*>([^<]+)</span>', html)[1]
         self.assertEqual(stats, "本机全部记忆库 · 今日查询 0 次 · 今日写入 2 次")
@@ -152,7 +152,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
                                    "refs": ["methods/public.md"], "library": "team"})
         activity.audit_log.record({"source": "cli", "tool": "memory_read", "ok": True,
                                    "refs": ["team:methods/public.md", "team:methods/private.md"]})
-        with patch("memoryctl.agent_specs", return_value={}):
+        with patch("unimem.app.control.agent_specs", return_value={}):
             html = activity.render_activity_panel("team", root=self.root, store=team.store)
         table = html.split('aria-labelledby="layer-usage-heading"')[1].split("</table>")[0]
         self.assertIn("<tr><td>L1 方法</td><td>2</td><td>1/1</td><td>1</td><td>0</td>", table)
@@ -174,7 +174,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
             dict(old, tool="memory_libraries"), dict(old, tool=["bad"]),
         ]
         with patch.object(activity.audit_log, "read_events", return_value=events), \
-                patch("memoryctl.agent_specs", return_value={}):
+                patch("unimem.app.control.agent_specs", return_value={}):
             self.assertNotIn("legacy", activity.audit_log.summarize(environment_id="A"))
             summary = activity.audit_log.summarize(environment_id="A", include_legacy=True)
             self.assertEqual(summary["total_events"], 2)
@@ -201,7 +201,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
         events = [dict(event, query="旧版的提问"), dict(event, environment_id="A", query="新的提问"),
                   dict(event, environment_id="B", query="他机提问"), dict(event, tool="memory_upsert")]
         with patch.object(activity.audit_log, "read_events", return_value=events), \
-                patch("memoryctl.agent_specs", return_value={}):
+                patch("unimem.app.control.agent_specs", return_value={}):
             html = activity.render_activity_panel("primary", store=self.library.store, return_view="activity")
         self.assertIn('id="trend-heading"', html)
         self.assertEqual(html.count('class="daily-trend"'), 2)
@@ -222,7 +222,7 @@ class ActivityEnvironmentTests(unittest.TestCase):
 
     def test_empty_activity_avoids_false_zero_charts(self):
         with patch.object(activity.audit_log, "read_events", return_value=[]), \
-                patch("memoryctl.agent_specs", return_value={}):
+                patch("unimem.app.control.agent_specs", return_value={}):
             html = activity.render_activity_panel("primary", store=self.library.store, return_view="activity")
         self.assertIn("刷新动态", html)
         self.assertNotIn("旧版记录", html)

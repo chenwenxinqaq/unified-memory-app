@@ -60,12 +60,14 @@ function makeFakeAppBundle(parentDir, version, { sign = true, bundleId = updater
   fs.writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(resDir, 'umem-python'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const files = require('../scripts/runtime_scope.json');
-  for (const file of files) {
+  const modules = require('../scripts/runtime_packages.json');
+  for (const file of [...files, ...modules]) {
     const target = path.join(resDir, 'framework', file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, '# marker ' + version + '\nSCOPE_CONTRACT_VERSION = 1\n', 'utf8');
   }
   fs.writeFileSync(path.join(resDir, 'framework/scripts/runtime_scope.json'), JSON.stringify(files));
+  fs.writeFileSync(path.join(resDir, 'framework/scripts/runtime_packages.json'), JSON.stringify(modules));
   if (sign && process.platform === 'darwin') {
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', appPath]);
   }
@@ -79,7 +81,8 @@ test('reject old or mixed external backends before starting a manager or doctor'
   const framework = path.join(app, 'Contents/Resources/framework');
   updater.verifyScopeRuntime(framework);
   for (const file of ['scripts/unimem_engine.py', 'scripts/memory_query.py', 'scripts/memory_entries.py',
-                      'scripts/memory_library.py', 'scripts/library_actions.py']) {
+                      'scripts/memory_library.py', 'scripts/library_actions.py',
+                      'scripts/unimem/features/clients/enrollment.py', 'scripts/unimem/app/session_service.py']) {
     const target = path.join(framework, file);
     const content = fs.readFileSync(target);
     fs.unlinkSync(target);
@@ -116,6 +119,23 @@ test('reject old or mixed external backends before starting a manager or doctor'
   fs.writeFileSync(manifest, '["scripts/environment_scope.py"]');
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
   fs.unlinkSync(manifest);
+  assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+});
+
+test('package contract rejects omitted, duplicate, redirected and non-package modules', t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'unimem-package-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const app = makeFakeAppBundle(base, '0.1.99', { sign: false });
+  const framework = path.join(app, 'Contents/Resources/framework');
+  const manifest = path.join(framework, 'scripts/runtime_packages.json');
+  const files = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  for (const bad of [files.slice(1), [...files, files[0]], [...files, 'scripts/unimem/../other.py']]) {
+    fs.writeFileSync(manifest, JSON.stringify(bad));
+    assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+  }
+  fs.unlinkSync(manifest);
+  assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+  fs.symlinkSync(path.join(__dirname, '../scripts/runtime_packages.json'), manifest);
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
 });
 

@@ -211,10 +211,10 @@ def _description_panel(item, index, nav_key, token, stamp):
 
 def render_sync_hub_html(token, key, libraries, agent_home=None):
     """Render graphical Multi-Library Mount & Git Sync Hub management view."""
-    import memoryctl
+    from unimem.app.libraries import mount_config_revision, mount_list
 
-    config_stamp = hidden("config_revision", memoryctl.mount_config_revision(home=agent_home))
-    all_libs = memoryctl.mount_list(home=agent_home)
+    config_stamp = hidden("config_revision", mount_config_revision(home=agent_home))
+    all_libs = mount_list(home=agent_home)
     personal_info = next((item for item in all_libs if item["id"] == "personal"), None)
     personal_sync = (personal_info or {}).get("sync") or {}
     personal_git = (personal_info or {}).get("git") or {}

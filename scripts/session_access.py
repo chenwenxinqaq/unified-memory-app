@@ -13,7 +13,8 @@ import sys
 import unicodedata
 
 import environment_scope
-from library_paths import _atomic_write_json, config_base_dir, global_state_dir, mounts_config_lock
+from library_paths import _atomic_write_json, config_base_dir, mounts_config_lock
+from unimem.features.clients import enrollment
 
 SCOPE_CONTRACT_VERSION = 1
 
@@ -171,31 +172,8 @@ def _parse_legacy_row(row, *, wide=False):
 
 
 def connected_sources(home=None):
-    """Use only machine-local MCP enrollments, never the existence of client logs."""
-    folder = global_state_dir(home) / "restore"
-    connected = []
-    specs = None
-    for name in SOURCES:
-        path = folder / f"{name}.json"
-        try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            record = json.loads(path.read_bytes())
-            if not isinstance(record, dict) or not record:
-                continue
-            selected = record.get("selection")
-            if "selection" in record and (not isinstance(selected, list) or "mcp" not in selected):
-                continue
-            # Some old records predate selection, and even a recent record can
-            # outlive the actual client configuration. Check both on every use.
-            import memoryctl
-            if specs is None:
-                specs = memoryctl.agent_specs(home)
-            if memoryctl.session_mcp_connected(specs[name], home):
-                connected.append(name)
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError):
-            continue
-    return tuple(connected)
+    """Restrict discovery to the supported sources in policy order."""
+    return enrollment.connected_sources(SOURCES, home)
 
 
 def _parse_policy(data, home):

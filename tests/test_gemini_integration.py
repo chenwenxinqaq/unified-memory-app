@@ -118,12 +118,13 @@ class GeminiIntegrationTests(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(CODE / 'scripts')!r})\n"
             "import memoryctl\n"
-            "original_write = memoryctl.atomic_write\n"
+            "from unimem.features.clients import gemini\n"
+            "original_write = gemini.atomic_write\n"
             "def failing_write(path, text):\n"
             f"    if path.resolve() == memoryctl.Path({str(path)!r}).resolve():\n"
             "        raise OSError('synthetic client write failure')\n"
             "    return original_write(path, text)\n"
-            "memoryctl.atomic_write = failing_write\n"
+            "gemini.atomic_write = failing_write\n"
             "memoryctl.connect_agent('gemini', memoryctl.agent_specs()['gemini'], replace_existing=True)\n"
         )
         return subprocess.run(
@@ -162,12 +163,13 @@ class GeminiIntegrationTests(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(CODE / 'scripts')!r})\n"
             "import memoryctl\n"
-            "original_write = memoryctl.atomic_write\n"
+            "from unimem.features.clients import gemini\n"
+            "original_write = gemini.atomic_write\n"
             "def failing_write(path, text):\n"
             f"    if path.resolve() == memoryctl.Path({str(path)!r}).resolve():\n"
             "        raise OSError('synthetic disconnect write failure')\n"
             "    return original_write(path, text)\n"
-            "memoryctl.atomic_write = failing_write\n"
+            "gemini.atomic_write = failing_write\n"
             "memoryctl.disconnect_agent('gemini', memoryctl.agent_specs()['gemini'])\n"
         )
         return subprocess.run(

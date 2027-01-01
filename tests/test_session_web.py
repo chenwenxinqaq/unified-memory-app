@@ -18,6 +18,8 @@ import session_access as access
 import session_fixtures as fixture
 import session_recall
 import session_sources
+from ui.clients import _render_session_search_card
+from unimem.app import session_service
 
 
 class SessionWebTests(unittest.TestCase):
@@ -171,13 +173,16 @@ class SessionWebTests(unittest.TestCase):
         write(claude, json.dumps({"mcpServers": {"unified-memory": entry}}))
         legacy = specs["antigravity"]["plugin_dir"] / "mcp_config.json"
         write(legacy, json.dumps({"mcpServers": {"unified-memory": entry}}))
-        with patch.object(memoryctl, "desired_mcp_args", return_value=(launcher, root_args)):
+        with patch("unimem.features.clients.writers.desired_mcp_args", return_value=(launcher, root_args)):
             dsh = memoryctl.dsh_mcp_block("", "\n").replace("DeepSeek Harness", "Legacy")
         write(specs["deepseek"]["mcp_path"], dsh)
 
         other = self.home.parent / "other-home"
-        with patch.dict(os.environ, {"HOME": str(other)}), patch.object(
-                memoryctl, "load_restore", side_effect=AssertionError("host restore lookup")):
+        with patch.dict(os.environ, {"HOME": str(other)}), patch(
+                "unimem.features.clients.state.restore_record_paths", side_effect=AssertionError("host restore lookup")):
+            # Also catch callers that imported load_restore before this patch.
+            with self.assertRaisesRegex(AssertionError, "host restore lookup"):
+                memoryctl.load_restore("codex")
             self.assertEqual(set(access.connected_sources(self.home)), set(access.SOURCES))
             with self.subTest(home="absolute string"):
                 self.assertEqual(set(access.connected_sources(str(self.home))), set(access.SOURCES))
@@ -209,6 +214,24 @@ class SessionWebTests(unittest.TestCase):
         self.assertEqual(st["sources"], ["claude"])
         self.assertEqual(st["exclusions"], [str(self.other_project)])
         self.assertFalse(st["allow_mcp"] or st["enabled"])
+
+    def test_settings_card_uses_one_snapshot_and_never_refreshes_a_stale_revision(self):
+        access.change(str(self.project), ["codex"], home=self.home)
+        settings = session_service.settings(self.home)
+        self.assertTrue(settings["exact"] and settings["can_edit_filters"])
+        self.assertEqual([item["project"] for item in settings["directories"]], [str(self.project)])
+        access.change(str(self.other_project), ["claude"], home=self.home)
+        latest = access.config_path(self.home).read_bytes()
+        with patch.object(access, "status", side_effect=AssertionError("reloaded while rendering")), \
+                patch.object(access, "connected_sources", side_effect=AssertionError("probed while rendering")):
+            html = _render_session_search_card("csrf", "primary", "clients", settings)
+        self.assertIn(settings["revision"], html)
+        self.assertNotIn(str(self.other_project), html)
+        self.assertFalse(session_service.settings(self.home)["can_edit_filters"])
+        with self.assertRaises(access.SessionError):
+            session_service.save_filters("project", revision=settings["revision"], sources=["claude"],
+                                         excluded=[], follow_connected=False, home=self.home)
+        self.assertEqual(access.config_path(self.home).read_bytes(), latest)
 
     def test_legacy_saving_filters_never_changes_mcp_or_project_scope(self):
         access.change(str(self.project), ["codex"], home=self.home)

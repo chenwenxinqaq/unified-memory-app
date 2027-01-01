@@ -530,7 +530,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(self.v.read(PASSWORD, 'entry-remote')['value']['k'], 'remote-only')
 
     def test_cli_and_umem_sync_respect_auto_sync(self):
-        import memoryctl
+        from unimem.app import libraries
         self.initialized()
         self.v.push()
         config_dir = self.root / 'sync-cfg'
@@ -549,8 +549,8 @@ class VaultTests(unittest.TestCase):
         self.assertFalse(json.loads(st.stdout)['auto_sync'])
 
         # With auto_sync off, sync_libraries does not attach vault key.
-        with patch.object(memoryctl, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
-            res_off = memoryctl.sync_libraries(target='personal', status_only=True)
+        with patch.object(libraries, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
+            res_off = libraries.sync_libraries(target='personal', status_only=True)
         self.assertNotIn('vault', res_off)
 
         # CLI auto-sync on enables it, and sync_libraries includes vault sync.
@@ -558,8 +558,8 @@ class VaultTests(unittest.TestCase):
                             env=env, text=True, capture_output=True)
         self.assertEqual(on.returncode, 0, on.stderr)
         self.assertTrue(json.loads(on.stdout)['auto_sync'])
-        with patch.object(memoryctl, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
-            res_on = memoryctl.sync_libraries(target='personal')
+        with patch.object(libraries, 'MEMORY_ROOT', mem_dir), patch.dict(os.environ, env):
+            res_on = libraries.sync_libraries(target='personal')
         self.assertIn('vault', res_on)
         self.assertTrue(res_on['vault']['auto_sync'])
         self.assertFalse(res_on['vault']['dirty'])

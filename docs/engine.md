@@ -1,6 +1,6 @@
 # UniMem 的单引擎架构
 
-2026-12-12 · 本地候选版
+2027-01-01 · 本地候选版
 
 **维护一套记忆规则，允许用户从不同入口使用。** 例如在桌面端新建一条本机专属的调试方法，CLI 和 AI 客户端随后都能在同一环境检索它。仓库同步到另一台机器时，文件可能存在，但默认检索会过滤它。
 
@@ -29,7 +29,11 @@ MCP ───────────────── 工具定义、会话核
 | 改分词、时间语义、排序、分层提权 | [memory_query.py](../scripts/memory_query.py) | 同一批候选、同一排序器共用打分逻辑，提权不增加候选 |
 | 改环境识别、索引语法 | [environment_scope.py](../scripts/environment_scope.py) 和 [entry_metadata.py](../scripts/entry_metadata.py) | 损坏的编号不能视为通用。共享库里的环境专属条目不能用于自动检索 |
 | 改人工编辑、版本校验、共享与冲突 | [memory_library.py](../scripts/memory_library.py)、[memory_entries.py](../scripts/memory_entries.py) 和 [library_actions.py](../scripts/library_actions.py) | 页面提交时核对来源、目标、范围及用户看到的版本。冲突双方都需要可访问 |
-| 改终端命令或 AI 工具 | [memoryctl.py](../scripts/memoryctl.py) 或 [server.py](../mcp/server.py) | 解析参数和返回结果，不另外实现记忆读写 |
+| 改 Markdown 分节、长文预览、检索片段 | [core](../scripts/unimem/core/) | 只处理引擎已筛选的内容，不能重新按文件路径取正文 |
+| 改 CLI 与 MCP 的列表、搜索、读取和凭据引用 | [memory_service.py](../scripts/unimem/app/memory_service.py) | 复用引擎的读取和批量错误处理。只有个人库条目可以显示关联的凭据引用 |
+| 改客户端探测、配置格式或安装恢复 | [features/clients](../scripts/unimem/features/clients/) 和 [control.py](../scripts/unimem/app/control.py) | 会话来源只依赖只读探测。接入记录和实际 MCP 启动目标都要匹配 |
+| 改客户端设置或会话检索范围 | [client_service.py](../scripts/unimem/app/client_service.py) 和 [session_service.py](../scripts/unimem/app/session_service.py) | 展示和保存使用同一修订号。筛选操作保留 MCP 权限和独立目录授权 |
+| 改终端命令或 AI 工具 | [interfaces](../scripts/unimem/interfaces/) 或 [server.py](../mcp/server.py) | 入口负责解析、授权、审计与返回格式，应用服务不导入入口 |
 | 改浏览器或桌面布局 | [views.py](../manager/views.py) 和 [管理端组件](../manager/ui/) | 两个界面共用 HTTP 处理器。桌面窗口生命周期由 Electron 管理 |
 
 ## 哪些差异有意保留
@@ -58,4 +62,14 @@ python3 -B benchmarks/ui.py
 
 第一项通过真实 CLI、MCP 标准输入输出和两种 HTTP 界面验证双环境读写与坏挂载恢复。第二项对同一语料比较匹配和分数。离线评测覆盖同步及分层检索。界面评测需要本机 Chromium、Node.js 和 playwright-core，支持用 `--source` 指定解包后的程序目录。
 
-涉及环境契约的模块应登记到 `scripts/runtime_scope.json`。新增运行文件还需进入 `scripts/package_release.py` 的发行清单。版本号相同也要核对实际打包内容，避免源码测试通过但安装包缺少模块。
+## 旧版升级与发布清单
+
+进程启动时先确定个人库根目录与本机状态目录，再加载应用层。切换个人库根目录时要重启对应进程，不能只在导入后更改环境变量。只读接入探测接受显式主目录，技能检查、启停和客户端挂载共用 [state.py](../scripts/unimem/features/clients/state.py) 的技能目录。
+
+旧启动器继续使用原路径。保留 [bin/umem](../bin/umem)、[scripts/memoryctl.py](../scripts/memoryctl.py)、[mcp/server.py](../mcp/server.py) 和 [manager/manager.py](../manager/manager.py)。旧 Python 调用方可继续从 `memoryctl` 导入原有函数。新代码直接从所属模块导入。包放在 `scripts` 目录内，沿用这四个入口现有的模块搜索路径。
+
+旧更新器只接受 [runtime_scope.json](../scripts/runtime_scope.json) 中的一层 Python 路径。保留原有条目和范围契约标记。将 `scripts/unimem` 下的模块及包初始化文件登记到 [runtime_packages.json](../scripts/runtime_packages.json)，并保留每个文件的范围版本标记。打包器从这份清单生成 CLI 和桌面端的公共文件列表，不递归打包本地临时文件。独立的客户端钩子无需安装整个包。
+
+已发布的两份清单也是后续升级的路径契约。Python 和桌面更新器都要求候选清单包含已安装的全部路径。可以增加新模块。移动、改名或合并已发布的模块时，须在原路径保留带范围版本标记的兼容模块，并保留对应清单条目，否则已安装的更新器会拒绝升级。
+
+旧更新器会在替换前运行候选版本的 `interface` 命令，该命令也检查延迟加载的模块。发布时用旧版 CLI 安装候选压缩包，验证升级前生成的启动器仍然可用。再移除一个按需加载的模块，确认安装中止且原 CLI 能继续运行。

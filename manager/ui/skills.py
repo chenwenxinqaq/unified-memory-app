@@ -18,7 +18,7 @@ from markdown_render import hidden, query, render_markdown_html
 
 def discover_skills(library, key):
     """Only the personal library is linked to local client configurations."""
-    import memoryctl
+    from unimem.features.clients.state import skill_category
 
     personal = key == "primary"
     return [
@@ -26,22 +26,22 @@ def discover_skills(library, key):
             **item,
             "folder": item["slug"],
             "path": item["source_path"],
-            "category": memoryctl.skill_category(item["slug"]),
+            "category": skill_category(item["slug"]),
         }
         for item in skills_hub.discover_library_skills(library.root, "personal" if personal else key, trust="personal" if personal else "shared")
     ]
 
 
 def _skills_and_clients(library, key, agent_home):
-    import memoryctl
+    from unimem.app import control
 
     if key != "primary":
         return discover_skills(library, key), {}
     try:
-        matrix = memoryctl.inspect_skills_matrix(home=agent_home)
+        matrix = control.inspect_skills_matrix(home=agent_home)
     except OSError:
         return discover_skills(library, key), {}
-    specs = {aid: spec for aid, spec in memoryctl.agent_specs(home=agent_home).items() if "skills_dir" in spec}
+    specs = {aid: spec for aid, spec in control.agent_specs(home=agent_home).items() if "skills_dir" in spec}
     return matrix, specs
 
 

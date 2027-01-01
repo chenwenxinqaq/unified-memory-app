@@ -30,10 +30,10 @@ class VersionHistoryUITests(unittest.TestCase):
         os.environ["UNIFIED_MEMORY_STATE_DIR"] = str(self.base / "state")
         self.addCleanup(self._restore_env, previous)
 
-        # Other suites may already have imported memoryctl, pinning both
+        # Other suites may already have imported client state, pinning both
         # restore directories to the developer's real Claude Desktop install.
-        import memoryctl
-        isolated = patch.multiple(memoryctl, RESTORE_DIR=self.base / "state/global/restore",
+        from unimem.features.clients import state
+        isolated = patch.multiple(state, RESTORE_DIR=self.base / "state/global/restore",
                                   LEGACY_STATE_DIR=self.base / "lib/.state")
         isolated.start()
         self.addCleanup(isolated.stop)
@@ -473,7 +473,7 @@ class VersionHistoryUITests(unittest.TestCase):
 
     def test_clients_panel_guides_stray_memories_and_detected_unmanaged_agents(self):
         import manager as manager_mod
-        import memoryctl
+        from unimem.app import control
 
         fake_home = self.base / "agent-home"
         stray_dir = fake_home / ".claude" / "projects" / "-demo" / "memory"
@@ -482,7 +482,7 @@ class VersionHistoryUITests(unittest.TestCase):
         (fake_home / ".cursor").mkdir(parents=True)
 
         # Avoid picking up host-level /Applications/Claude.app or WorkBuddy.app during test
-        orig_specs = memoryctl.agent_specs
+        orig_specs = control.agent_specs
 
         def isolated_specs(home=None):
             specs = orig_specs(home=home)
@@ -490,8 +490,8 @@ class VersionHistoryUITests(unittest.TestCase):
                 spec["detect_paths"] = [p for p in spec.get("detect_paths", []) if not str(p).startswith("/Applications/")]
             return specs
 
-        with patch.object(memoryctl, "agent_specs", side_effect=isolated_specs):
-            detected_ids = [aid for aid, _ in memoryctl.resolve_targets("detected", home=fake_home)]
+        with patch.object(control, "agent_specs", side_effect=isolated_specs):
+            detected_ids = [aid for aid, _ in control.resolve_targets("detected", home=fake_home)]
             html = manager_mod.render_agent_panel(
                 "tok-123",
                 "primary",
@@ -518,13 +518,13 @@ class VersionHistoryUITests(unittest.TestCase):
 
     def test_one_detected_client_has_one_card_and_one_direct_connect_action(self):
         import manager as manager_mod
-        import memoryctl
+        from unimem.app import control
 
         home = self.base / "single-client-home"
         home.mkdir()
-        spec = memoryctl.agent_specs(home=home)["claude-desktop"]
+        spec = control.agent_specs(home=home)["claude-desktop"]
         spec["detect_paths"] = [home]
-        with patch.object(memoryctl, "agent_specs", return_value={"claude-desktop": spec}):
+        with patch.object(control, "agent_specs", return_value={"claude-desktop": spec}):
             html = manager_mod.render_agent_panel("token", "primary", agent_home=home, library=self.library, flat=True)
         self.assertEqual(html.count("Claude Desktop"), 1)
         self.assertIn("本机已安装 · 未接入", html)

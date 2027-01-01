@@ -1180,6 +1180,52 @@ class PublicFrameworkTests(unittest.TestCase):
         self.assertFalse(plugin_path.exists())
         self.cli("disconnect", "antigravity")
         self.assertEqual(json.loads(global_path.read_text(encoding="utf-8")), existing)
+        report = next(a for a in self.cli("agent", "list")["agents"] if a["id"] == "antigravity")
+        self.assertFalse(report["enrolled"])
+        self.assertEqual(report["state"], "unmanaged")
+        self.assertEqual(report["issues"], [])
+
+    def test_antigravity_registry_alone_is_not_enrollment_and_conflicts_stay_visible(self):
+        registry = self.home / ".gemini/config/mcp_config.json"
+        registry.parent.mkdir(parents=True)
+        for text, state, mcp in (
+            ('{"mcpServers":{}}', "unmanaged", "unmanaged"),
+            ('{"mcpServers":{"other":{"command":"other"}}}', "unmanaged", "unmanaged"),
+            ('{"mcpServers":{"unified-memory":{"command":"other"}}}', "drifted", "modified"),
+            ('{"mcpServers":[]}', "drifted", "modified"),
+            ('{', "drifted", "modified"),
+        ):
+            with self.subTest(text=text):
+                registry.write_text(text, encoding="utf-8")
+                report = next(a for a in self.cli("agent", "list")["agents"] if a["id"] == "antigravity")
+                self.assertFalse(report["enrolled"])
+                self.assertEqual(report["state"], state)
+                self.assertEqual(report["components"]["mcp"]["state"], mcp)
+                self.assertEqual(bool(report["issues"]), mcp == "modified")
+                self.assertFalse(any("plugin rules/" in issue for issue in report["issues"]))
+                self.assertEqual(registry.read_text(encoding="utf-8"), text)
+
+        target = registry.with_name("external.json")
+        registry.unlink()
+        for path in (registry, registry.parent / "plugins/unified-memory/mcp_config.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(target)
+            for dangling in (False, True):
+                with self.subTest(registry=path, dangling=dangling):
+                    if not dangling:
+                        target.write_text("{}", encoding="utf-8")
+                    report = next(a for a in self.cli("agent", "list")["agents"] if a["id"] == "antigravity")
+                    self.assertFalse(report["enrolled"])
+                    self.assertEqual(report["state"], "drifted")
+                    self.assertEqual(report["components"]["mcp"]["state"], "modified")
+                    self.assertTrue(any("符号链接" in issue for issue in report["issues"]))
+                    self.assertTrue(path.is_symlink())
+                    if dangling:
+                        self.assertFalse(target.exists())
+                    else:
+                        self.assertEqual(target.read_text(encoding="utf-8"), "{}")
+                        target.unlink()
+            path.unlink()
 
     def test_antigravity_hook_searches_once_per_relevant_user_turn(self):
         shared = self.home / "shared-library"
@@ -1447,10 +1493,11 @@ class PublicFrameworkTests(unittest.TestCase):
 
     def test_refresh_stock_library_instructions_keeps_custom_edits_and_index(self):
         check = """
-import memoryctl as ctl
+from unimem.app import control as ctl
+from unimem.features.clients import state
 
-index = ctl.MEMORY_ROOT / 'MEMORY.md'
-skill = ctl.SKILLS_DIR / 'unified-memory' / 'SKILL.md'
+index = state.MEMORY_ROOT / 'MEMORY.md'
+skill = state.SKILLS_DIR / 'unified-memory' / 'SKILL.md'
 separator = '\\n## L0 '
 tail = index.read_text().partition(separator)[2] + '\\n<!-- keep index tail -->\\n'
 old_policy = '# §0 Old bundled policy'

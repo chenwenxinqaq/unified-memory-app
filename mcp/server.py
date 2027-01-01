@@ -19,6 +19,7 @@ import skills_hub
 import session_access
 import unimem_engine as engine
 import vault
+from unimem.app import memory_service
 from unimem_engine import (
     DEFAULT_SEARCH_LIBRARY, MAX_BATCH_READ, MemoryStore, WorkspaceStore, compact_list_entry, compact_search_hit,
 )
@@ -457,49 +458,22 @@ def handle_tool_call(store, name, args):
 
 def _handle_tool_call(store, name, args):
     """Dispatch an MCP tools/call invocation; return (mcp_result, raw_data)."""
-    if name == 'memory_read':
-        reference = vault.reference_read(args)
-        if reference is not None:
-            return {'content': [{'type': 'text', 'text': json.dumps(reference, ensure_ascii=False)}]}, reference
     if name in ("session_search", "session_read"):
         import session_recall
         data = session_recall.call(name[8:], SESSION_PROJECT, args, mcp=True, home=AUDIT_HOME)
         return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}]}, data
     if name == "memory_libraries":
-        if isinstance(store, WorkspaceStore):
-            data = store.list_libraries(compact=args.get("compact") is not False)
-        else:
-            data = store.list_libraries() if hasattr(store, "list_libraries") else []
+        data = memory_service.libraries(store, args)
     elif name == "memory_search":
-        kwargs = dict(
-            query=args.get("query", ""),
-            layer=args.get("layer", ""),
-            include_archived=args.get("include_archived") is True,
-            include_expired=args.get("include_expired") is True,
-            limit=args.get("limit", 10),
-        )
-        if isinstance(store, WorkspaceStore):
-            kwargs["library"] = args.get("library", DEFAULT_SEARCH_LIBRARY)
-        data = store.search(**kwargs)
-        if args.get("compact") is True:
-            data = [compact_search_hit(hit) for hit in data]
+        data = memory_service.search(store, args)
     elif name == "memory_list":
-        kwargs = dict(
-            layer=args.get("layer", ""),
-            include_archived=args.get("include_archived") is True,
-            include_expired=args.get("include_expired") is True,
-            sort=args.get("sort", "updated"),
-            limit=int(args.get("limit", 0) or 0),
-        )
-        if isinstance(store, WorkspaceStore):
-            kwargs["library"] = args.get("library", "personal")
-        data = store.list_entries(**kwargs)
-        if args.get("compact") is True:
-            data = [compact_list_entry(item) for item in data]
+        data = memory_service.list_entries(store, args)
     elif name == "memory_read":
-        data = engine.read_for_client(
+        data = memory_service.read(
             store, args, client_name=getattr(store, "_connection_client", CLIENT_NAME), home=AUDIT_HOME,
         )
+        if data.get("kind") == "credential_reference":
+            return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}, data
     elif name == "memory_upsert":
         kwargs = dict(
             layer=args["layer"],
@@ -628,7 +602,6 @@ def _handle_tool_call(store, name, args):
             raise ValueError(f"Unsupported skills action: {action}")
     else:
         raise ValueError(f"Unknown tool: {name}")
-    data = vault.augment_memory_result(name, args, data)
     return {"content": [{"type": "text", "text": json.dumps(entry_fields.public_result(data), ensure_ascii=False, indent=2)}]}, data
 
 
