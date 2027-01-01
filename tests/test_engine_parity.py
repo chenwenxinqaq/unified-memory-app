@@ -445,9 +445,10 @@ finally:
     def test_writes_are_isolated_and_shared_consent_is_required(self):
         self.mcp("memory_upsert", device="desk-b", layer="L1", name="other",
                  title="Parity other", description="Private", body="Original")
+        from tests.native_page import rendered, selected
         # A valid revision ensures the attempted foreign edit is not just a stale form.
         with self.manager("web", "desk-b") as request:
-            edit = request(view="edit_topic", topic="methods/other.md")
+            edit = rendered(request(view="edit_topic", topic="methods/other.md"))
             revision = re.search(r'name="revision" value="([^"]+)"', edit)[1]
 
         cases = [
@@ -464,9 +465,9 @@ finally:
             with self.subTest(client=client), manager as request:
                 csrf = None
                 if request:
-                    editor = request(view="new")
+                    editor = rendered(request(view="new"))
                     csrf = re.search(r'name="csrf" value="([^"]+)"', editor)[1]
-                    self.assertIn('name="memory_scope" value="local" checked', editor)
+                    self.assertEqual(selected(editor, "memory_scope"), ["local"])
                 for case, library, scope, reject in cases:
                     with self.subTest(case=case):
                         name = "other" if case == "other" else case + "-" + client

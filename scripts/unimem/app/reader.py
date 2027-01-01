@@ -119,7 +119,14 @@ def _review(data, kind, item_id, library, agent_home):
     return {**data, "kind": kind}
 
 
-def _failure(exc):
+def canonical_topic(library, topics, key, path):
+    owner, sep, rel = path.partition(":")
+    if sep and (owner == key or (key == "primary" and owner == "personal")):
+        path = rel
+    return library._canonical_topic_path(path, topics)
+
+
+def read_failure(exc):
     if isinstance(exc, FileNotFoundError):
         return "missing"
     if isinstance(exc, OSError):
@@ -147,13 +154,7 @@ def reader_state(libraries, key, filters, entry, topic_path, review, raw, agent_
     except (ValueError, OSError):
         topics = {}
     try:
-        path = topic_path
-        if not note:
-            owner, sep, rel = path.partition(":")
-            if sep and (owner == key or (key == "primary" and owner == "personal")):
-                path = rel
-            path = library._canonical_topic_path(path, topics)
-        item = entry if note else library.read_topic(path, topics)
+        item = entry if note else library.read_topic(canonical_topic(library, topics, key, topic_path), topics)
         foreign = not environment_scope.matches(item.environment_id, role=library.role, current=current)
         if foreign and (filters.env != "other" or not environment_scope.valid_id(item.environment_id)):
             owner = item.environment_id if environment_scope.valid_id(item.environment_id) else ""
@@ -187,4 +188,4 @@ def reader_state(libraries, key, filters, entry, topic_path, review, raw, agent_
                     state["check_failed"] = True
         return state
     except (ValueError, OSError) as exc:
-        return {**data, "kind": "error", "reason": _failure(exc), "label": library.label}
+        return {**data, "kind": "error", "reason": read_failure(exc), "label": library.label}

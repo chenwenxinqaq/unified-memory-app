@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 import manager
+from tests.native_page import selected, rendered
 import unimem_engine as engine
 import memory_query
 from ui import assets
@@ -139,12 +140,75 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 self.fetch(path)
             self.assertEqual(fault.exception.code, 400)
 
+    def test_blocked_editor_title_and_chrome_follow_access(self):
+        for desktop in (True, False):
+            self.configure(desktop)
+            normal = self.render(view="new")
+            self.assertIn("<title>新建记忆 · ", normal)
+            self.assertRegex(normal, r'<body [^>]*\bediting-memory\b')
+            blocked = [
+                (self.render(view="edit_topic", topic_path="methods/other.md", env="other"),
+                 "这条记忆属于其他环境"),
+                (self.render(view="edit_topic", topic_path="methods/missing.md"), "无法编辑条目"),
+                (rendered(manager.render(self.libs, "team", "tok", view="edit_index", agent_home=self.home)),
+                 "当前挂载仅开放部分层级，无法编辑全库索引。"),
+            ]
+            with patch.object(self.lib, "mode", "ro"):
+                blocked.append((self.render(view="new"), "无法编辑条目"))
+            for html, heading in blocked:
+                with self.subTest(desktop=desktop, heading=heading):
+                    self.assertIn(f"<title>{heading} · ", html)
+                    self.assertIn(f'class="trail-current">{heading}</span>', html)
+                    self.assertNotRegex(html, r'<body [^>]*\bediting-memory\b')
+                    self.assertNotIn('id="memory-editor"', html)
+
+    def test_editor_api_guards_live_contents_and_form_versions(self):
+        self.start()
+        from tests.native_page import view
+
+        def get(**kw):
+            snapshot = json.loads(self.fetch("/api/page?" + urlencode(kw))[1])
+            self.assertEqual(snapshot["page"], "editor")
+            self.assertNotIn("csrf", json.dumps(snapshot))
+            return snapshot["data"]
+
+        new = get(view="new", starter="method")
+        self.assertIn("## 操作步骤", new["body"])
+        self.assertRegex(new["fields"]["create_id"], r"^entry-[a-f0-9]{20}$")
+        self.assertEqual(new["memory_scope"], "local")
+        for target in (dict(view="edit", entry="memo"), dict(view="edit_topic", topic="methods/other.md")):
+            other = get(env="other", **target)
+            self.assertEqual(other["blocked"], "foreign")
+            self.assertNotIn("fields", other)
+            self.assertNotIn("Beta", json.dumps(other))
+            self.assertNotIn("memory-editor", view("editor", other))
+        restricted = get(view="edit_index", library="team")
+        self.assertEqual(restricted["blocked"], "partial")
+        self.assertNotIn("body", restricted)
+        fields = get(view="edit_index")["fields"]
+        self.assertTrue(fields["mount_revision"] and fields["revision"])
+        saved = self.lib.read_topic("methods/driver.md")
+        item = get(view="edit_topic", topic="personal:methods/driver.md", q="case")
+        self.assertEqual(item["fields"]["return_q"], "case")
+        self.assertEqual(item["fields"]["orig_topic"], saved.path)
+        self.assertEqual(item["fields"]["revision"], saved.revision)
+        self.assertIn("alpha 内容", item["body"])
+        english = view("editor", item, lang="en")
+        self.assertIn("Edit memory", english)
+        self.assertIn("alpha 内容", english)
+        self.assertEqual(selected(english, "memory_scope"), ["local"])
+        with patch.object(self.lib, "mode", "ro"):
+            readonly = get(view="edit_topic", topic=saved.path)
+        self.assertEqual(readonly["blocked"], "readonly")
+        self.assertNotIn("body", readonly)
+        self.assertNotIn("fields", readonly)
+
     def test_shared_editor_and_invalid_current_identity(self):
         self.start()
         html = self.fetch("/?view=new&library=team")[1]
         self.assertIn('name="memory_scope" value="global" required', html)
-        self.assertIn('name="layer" value="L1" checked', html)
-        self.assertNotIn('name="layer" value="L0"', html)
+        self.assertEqual(selected(html, "layer"), ["L1"])
+        self.assertNotIn('<option value="L0"', html)
         self.assertNotIn('name="scope" value="user"', html)
         with patch.dict(os.environ, UNIFIED_MEMORY_ENV_ID="not an id"):
             for request in (lambda: self.fetch("/"), lambda: self.fetch("/save", scope="index", body="err")):
@@ -167,8 +231,7 @@ class EnvironmentNavigationTests(unittest.TestCase):
                     with patch.object(library, "list", side_effect=AssertionError("scanned notes")), \
                          patch.object(library, "read_index", wraps=library.read_index) as index:
                         editor = manager.render(self.libs, key, "tok", view="new", agent_home=self.home)
-                        index.assert_called_once()
-                        self.assertFalse(index.call_args.kwargs["enrich"])
+                        index.assert_not_called()
                     self.assertIn('class="wb-device" aria-busy="true"', editor)
                     self.assertIn("desk-a</span> · 7 天活跃 …", editor)
                     self.assertIn(f'data-summary-url="/?view=overview&amp;library={key}"', editor)
@@ -311,14 +374,14 @@ class EnvironmentNavigationTests(unittest.TestCase):
         self.assertIn(dict(self.filters, library="primary", source="user"), self.links(html))
         self.assertIn(dict(self.filters, library="primary", sort="updated"), self.links(html))
         _, edit = self.fetch("/?" + urlencode(dict(self.filters, topic="methods/driver.md", view="edit_topic")))
-        self.assertIn('name="memory_scope" value="local" checked', edit)
+        self.assertEqual(selected(edit, "memory_scope"), ["local"])
         fields = {k: unescape(v) for k, v in re.findall(r'type="hidden" name="(return_[^"]+)" value="([^"]*)"', edit)}
         self.assertEqual(fields, {"return_" + k: v for k, v in self.filters.items()})
         draft = dict(fields, orig_topic="methods/driver.md", scope="index", title="Case driver", description="驱动",
                      revision=self.lib.read_topic("methods/driver.md").revision, memory_scope="global", layer="L1")
         with self.assertRaises(HTTPError) as failure:
             self.fetch("/save", body="", **draft)
-        self.assertIn('name="memory_scope" value="global" checked', failure.exception.read().decode())
+        self.assertEqual(selected(rendered(failure.exception.read().decode()), "memory_scope"), ["global"])
         redirect, html = self.fetch("/save", body="新版", **draft)
         self.assertTrue(self.filters.items() <= redirect.items())
         self.assertIn(dict(self.filters, library="primary"), self.links(html))
@@ -390,15 +453,15 @@ class EnvironmentNavigationTests(unittest.TestCase):
                 self.assertNotIn("starter=project", empty)
                 self.assertNotIn("选择一条记忆", empty)
                 _, draft = self.fetch("/?library=team&view=new&starter=method")
-                self.assertIn('name="layer" value="L1" checked', draft)
+                self.assertEqual(selected(draft, "layer"), ["L1"])
                 self.assertIn("## 操作步骤", draft)
                 self.assertIn('name="memory_scope" value="global" required', draft)
                 self.assertNotIn("导出周报前怎样核对数据", draft)
                 self.assertEqual(self.team.read_index()[1], {})
                 _, project = self.fetch("/?view=new&starter=project")
-                self.assertIn('name="layer" value="L3" checked', project)
+                self.assertEqual(selected(project, "layer"), ["L3"])
                 self.assertIn("## 依据与确认日期", project)
-                self.assertIn('name="memory_scope" value="local" checked', project)
+                self.assertEqual(selected(project, "memory_scope"), ["local"])
         for options in ("starter=wrong", "library=team&starter=project", "env=other&starter=project",
                         "source=user&starter=method", "topic=methods/driver.md&starter=method"):
             with self.assertRaises(HTTPError) as failure:

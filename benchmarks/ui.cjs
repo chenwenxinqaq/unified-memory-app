@@ -76,6 +76,10 @@ class Scenario {
     page.setDefaultTimeout(6000);
     page.on("pageerror", e => this.report.errors.push("JavaScript: " + e.message));
     page.on("response", response => {
+      if (response.status() === 409 && response.request() === this.rejectedSave) {
+        this.report.tests.rejected_save = true;
+        return;
+      }
       if (response.status() >= 400) this.report.errors.push(response.status() + " " + response.url());
     });
   }
@@ -1021,21 +1025,56 @@ class Scenario {
     });
     await editor.locator("#title").fill(title);
     await editor.locator("textarea#body").fill(body);
+    if (this.size.type === "desktop") {
+      const field = editor.locator("#body");
+      await field.selectText();
+      await field.press("Control+b");
+      tests.editor_bold = await field.inputValue() === "**" + body + "**";
+      await field.fill(body);
+    }
     const initialCount = await editor.locator("#editor-metrics").textContent();
     const split = editor.locator("[data-editor-tab=split]");
     const wideEnough = await editor.evaluate(e => e.clientWidth >= 820);
     tests.split_available = await split.isVisible() === wideEnough;
+    const loaded = page.waitForResponse(r => new URL(r.url()).pathname === "/preview_markdown");
     await (wideEnough ? split : editor.locator("[data-editor-tab=preview]")).click();
+    const preview = await (await loaded).json();
+    tests.semantic_preview = !("html" in preview) && preview.content.blocks.length > 0 && preview.chars === [...body].length;
     await editor.locator("#editor-preview article").waitFor();
     tests.preview_counter = initialCount === await editor.locator("#editor-metrics").textContent();
     tests.preview_layout = (await editor.locator("#editor-preview").innerText()).includes(body) &&
       (await editor.locator("#body").isVisible()) === wideEnough;
+    if (wideEnough && this.size.type === "desktop") {
+      const example = "## Draft\n\n<em>literal</em> 🚀";
+      await editor.locator("#body").fill(example);
+      await editor.locator("#editor-preview h2").filter({hasText:"Draft"}).waitFor();
+      tests.split_text_only = !await editor.locator("#editor-preview em").count() &&
+        (await editor.locator("#editor-preview").textContent()).includes("<em>literal</em>");
+      await editor.locator("#body").fill(body);
+    }
     await editor.locator("[data-editor-tab=write]").click();
     tests.preview_keeps_draft = await editor.locator("#body").inputValue() === body &&
       await page.evaluate(() => window.__umemUi.hasDraft());
     const submit = page.locator('button[type=submit][form="memory-editor"]:visible');
     tests.form_target = await submit.evaluate(e => e.form && new URL(e.form.action).pathname === "/save");
-    // The JS editor follows a JSON receipt asynchronously. Native form submits redirect directly.
+    if (this.size.type === "desktop" && this.size.width === 1140) {
+      // A rejected save must keep the draft, re-enable the action and never trigger a hidden retry.
+      let attempts = 0;
+      const match = url => url.pathname === "/save";
+      await page.route(match, route => {
+        attempts++;
+        this.rejectedSave = route.request();
+        return route.fulfill({status:409, json:{error:"请刷新页面后重试。"}});
+      });
+      try {
+        await editor.locator("#body").press("Control+s");
+        await page.locator("#feedback[role=alert]").waitFor();
+        tests.retained_draft = !!tests.rejected_save && await editor.locator("#body").inputValue() === body &&
+          await submit.isEnabled() && await page.evaluate(() => window.__umemUi.hasDraft()) && attempts === 1;
+      } finally {
+        await page.unroute(match);
+      }
+    }
     const before = page.url();
     await submit.click();
     await page.waitForURL(url => url.href !== before && url.searchParams.has("notice"));

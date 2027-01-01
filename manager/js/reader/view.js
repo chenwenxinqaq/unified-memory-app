@@ -1,3 +1,4 @@
+import { readMessage } from '../shared/read-errors.js';
 import { query } from '../shared/dom.js';
 import { labels } from '../shared/i18n.js';
 import { layerTitle } from '../shared/layers.js';
@@ -20,17 +21,9 @@ const t = labels({
   proposal:['审批操作约束','Review constraint'], upkeep:['核对整理建议','Review upkeep suggestion'],
   sync_issue:['核对同步状态','Review sync status'], conflict:['{0} 个文件有冲突','Conflicting files ({0})'],
   sync:['同步状态已更新','Sync status updated'], details:['查看同步详情','See sync details'],
-  restricted:['这条记忆属于其他环境','This memory belongs to another environment'],
-  switch:['只读查看环境 {0} 的记忆','Read the memory from {0} in read-only mode'],
-  damaged:['环境字段损坏，请在原始文件中核对适用范围。','Invalid environment ID. Check the scope in the original file.'],
   unavailable:['此项已处理、已变化或当前环境不可用，请刷新清单。','Item changed, completed, or unavailable. Refresh the queue.'],
   refresh:['刷新待我关注','Refresh queue'], error:['无法读取条目','Unable to read entry'],
   home:['返回当前库概览','Back to this library'],
-  absent:['当前记忆库「{0}」的索引中没有条目「{1}」。该链接可能来自其他记忆库，或索引已更新。请切换到包含它的记忆库，或返回当前库概览。','The index of “{0}” has no entry for “{1}”. Switch libraries or return to the overview.'],
-  missing:['当前记忆库「{0}」的索引包含「{1}」，但对应 Markdown 文件不存在。请刷新索引或从列表重新打开。','The Markdown file for “{1}” in “{0}” is missing. Refresh the index or reopen it from the list.'],
-  invalid:['条目路径「{1}」无效，请从当前记忆库列表重新打开。','Invalid entry path “{1}”. Reopen it from this library.'],
-  unreadable:['无法读取当前记忆库「{0}」中的「{1}」对应文件，请检查索引与记忆目录是否一致。','Cannot read “{1}” in “{0}”. Check that the index matches the folder.'],
-  format:['无法读取当前记忆库「{0}」中的「{1}」，请检查条目格式。','Cannot read “{1}” in “{0}”. Check the file format.'],
 });
 
 export function links(data, {h, glyph, link}) {
@@ -48,6 +41,7 @@ export function links(data, {h, glyph, link}) {
 }
 
 export function title(data) {
+  if (data.kind === 'restricted') return readMessage('restricted');
   return data.kind === 'memory' ? data.title : t(data.kind === 'unavailable' ? 'attention' : data.kind);
 }
 
@@ -77,9 +71,9 @@ function detail(data, ui, csrf) {
     link(query({...params, view}), t('details'), 'btn btn-secondary')]};
   }
   if (kind === 'restricted') return data.owner ? {
-    body:link(query({...params, env:'other', ...data.target}), t('switch', data.owner), 'btn btn-ghost'),
-  } : {error:t('damaged')};
-  if (kind === 'error') return {error:t(data.reason, data.label, data.target.topic || data.target.entry),
+    body:link(query({...params, env:'other', ...data.target}), readMessage('switch', data.owner), 'btn btn-ghost'),
+  } : {error:readMessage('damaged')};
+  if (kind === 'error') return {error:readMessage(data.reason, data.label, data.target.topic || data.target.entry),
     toolbar:link(query({library}), t('home'), 'btn btn-ghost btn-compact')};
   return {error:t('unavailable'), body:link(query(params), t('refresh'))};
 }

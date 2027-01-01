@@ -9,7 +9,7 @@ from unimem.app import vault_service
 from ui import chrome
 from markdown_render import query
 from ui.assets import MANAGER_DIR
-from ui.editor import library_nav_html
+from ui.navigation import library_nav_html
 from unimem.app.signals import environment_label
 
 TEMPLATE = Template((MANAGER_DIR / "workbench.html").read_text(encoding="utf-8"))

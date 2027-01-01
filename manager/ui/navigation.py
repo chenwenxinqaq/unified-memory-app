@@ -120,3 +120,33 @@ def desktop_status_strip(key, library, health=None):
         return ""
     links = "".join(f'<a href="{escape(url)}">{escape(label)} →</a>' for label, url in actions)
     return f'<nav class="library-alerts" aria-label="待处理事项">{links}</nav>'
+
+
+def library_nav_html(libraries, current_key, *, tab="", compact=False):
+    if len(libraries) <= 1:
+        return ""
+    def label(library):
+        name = escape(library.label)
+        role = ""
+        if library.role == "shared":
+            role = " · 只读" if library.is_readonly else " · 共写"
+        if not compact:
+            return name + role
+        suffix = f"<small>{role}</small>" if role else ""
+        return f'<span title="{name}">{name}</span>{suffix}'
+
+    links = []
+    for key, library in libraries.items():
+        current = CUR_ATTR if key == current_key else ""
+        links.append(
+            f'<li><a href="{escape(query(library=key, tab=tab))}"{current}>{label(library)}</a></li>'
+        )
+    nav = f'<nav aria-label="切换记忆库"><ul class="lib-pills">{"".join(links)}</ul></nav>'
+    if not compact:
+        return nav
+    active = libraries[current_key]
+    return (
+        '<details class="library-pop library-switch">'
+        f'<summary title="切换记忆库">{label(active)}⌄</summary>'
+        f'<div class="library-popover">{nav}</div></details>'
+    )

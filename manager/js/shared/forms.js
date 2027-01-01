@@ -1,10 +1,14 @@
+export function select({h}, attrs, choices, value) {
+  return h('select', attrs, choices.map(([key, text]) => h('option', {value:key, selected:key === value}, text)));
+}
+
 // Common controls for local settings forms. Give every field a stable label and hint.
 export function formFields({h, button}, prefix = '') {
   function field(name, label, options = {}) {
     const {id = prefix + name, hint, rows, choices, value = '', type = 'text', ...attrs} = options;
     const common = {id, name, 'aria-describedby':hint && id + '-hint', ...attrs};
     const control = choices
-      ? h('select', common, choices.map(([key, text]) => h('option', {value:key, selected:key === value}, text)))
+      ? select({h}, common, choices, value)
       : rows ? h('textarea', {...common, rows}, value)
       : h('input', {...common, type, value});
     return h('div', 'field-group', h('label', {class:'field-label', for:id}, label), control,

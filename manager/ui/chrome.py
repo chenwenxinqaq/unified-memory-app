@@ -69,9 +69,9 @@ _PARENTS = {"skill": "skills", "memory_import": "clients", "upkeep": "activity",
             "edit": "library", "edit_topic": "library", "l0_review": "library"}
 
 
-def header(key, library, screen="library", *, filters=None, parent_href=""):
+def header(key, library, screen="library", *, filters=None, parent_href="", current=""):
     section = _PARENTS.get(screen, screen)
-    title = _NAMES.get(screen, "记忆库")
+    title = current or _NAMES.get(screen, "记忆库")
     if filters is not None and screen == "library":
         if filters.q:
             title = "搜索结果"

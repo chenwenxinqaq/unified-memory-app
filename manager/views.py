@@ -5,13 +5,11 @@ Domain-specific renderers live under ``manager/ui/``:
 - ``ui.assets``: modular CSS (``manager/styles/``) and JS (``manager/js/``) loaders
 - ``ui.skills``: skill search, documents and client status
 - ``ui.navigation``: desktop navigation, status strip and result layout
-- ``ui.editor``: memory/index forms, detail metadata, entry cards, links, version history
 - ``unimem.app``: sync, conflict, sharing, skills and client snapshots
 - ``ui.pages``: JSON page boundary for native ES modules
 - ``unimem.app.activity_service``: AI activity feed, usage stats, 7-day trend, lint health, overview
 """
 
-from datetime import datetime
 import json
 from html import escape
 
@@ -31,16 +29,7 @@ from ui.constants import (
 )
 from ui import assets as ui_assets
 from ui.assets import load_script, load_style, load_template
-from ui.editor import (
-    entry_link,
-    library_nav_html,
-    render_card_time_html,
-    render_index_editor_html,
-    render_layer_radios,
-    render_memory_editor_html,
-    render_scope_radios,
-    topic_read_error,
-)
+from unimem.app.editor import EDITORS, editor_state
 from unimem.app.sync_service import hub_state
 from unimem.app.conflicts import conflict_state
 from unimem.app.rules import rules_state
@@ -55,6 +44,7 @@ from ui.quotas import render_quotas_panel
 
 from ui.skills import render_skills_tab
 from ui.navigation import (
+    library_nav_html,
     _desktop_sidebar_badges,
     desktop_navigation,
     desktop_results,
@@ -66,12 +56,9 @@ from unimem.app.browse import (
 )
 from unimem.app.workspace import library_state
 from ui import workbench
-import entry_fields
 import environment_scope
 import memory_import
-import unimem_engine as engine
-from library_actions import mount_revision
-from markdown_render import hidden, query
+from markdown_render import query
 
 DESKTOP = ui_assets.DESKTOP
 PAGE_TEMPLATE = ui_assets.PAGE_TEMPLATE
@@ -105,6 +92,14 @@ def _panel(view, libraries, key, filters, agent_home):
     if view == "clients":
         return Page("clients", clients_page(key, libraries[key], agent_home))
     return None
+
+
+def _blocked_heading(reason):
+    if reason == "foreign":
+        return "这条记忆属于其他环境"
+    if reason == "partial":
+        return "当前挂载仅开放部分层级，无法编辑全库索引。"
+    return "无法编辑条目"
 
 
 def render(
@@ -174,7 +169,15 @@ def render(
             column="" if reading else mount, selected=escape(data.get("selected", "")), reader=mount if reading else "",
             web_dialog="" if DESKTOP else workbench.WEB_DIALOG.substitute(),
         )
-    if data_only and tab != "skills" and view != "index":
+    editing = tab == "memory" and view in EDITORS
+    if editing:
+        data = editor_state(library, key, filters, view, entry, topic_path, topic_draft=topic_draft,
+                            index_draft=index_draft, draft_scope=draft_scope, draft_memory_scope=draft_memory_scope,
+                            draft_slug=draft_slug, retry=bool(error))
+        editor = Page("editor", {**data, "desktop": DESKTOP, "error": error}, native_header=True)
+        if data_only:
+            return editor.snapshot()
+    elif data_only and tab != "skills" and view != "index":
         if entry.name or review:
             return None
         if view == "memory_import" and key == "primary":
@@ -185,24 +188,12 @@ def render(
         return panel.snapshot() if panel else None
     current = environment_scope.current_environment_id()
     unreadable = []
-    try:
-        markdown, topics = library.read_index(enrich=False, unreadable=unreadable)
-    except (ValueError, OSError):
-        markdown, topics = "", {}
-        unreadable.append("MEMORY.md")
-
-    requested_topic_path = topic_path
-    if topic_path and view != "memory_import":
-        # Tolerate library-qualified refs belonging to the active library (e.g. team-mymem:methods/foo.md).
-        ref_lib, sep, rel_part = topic_path.partition(":") if ":" in topic_path else ("", "", "")
-        if sep and ((ref_lib == key) or (key == "primary" and ref_lib == "personal")):
-            topic_path = rel_part
+    if tab == "skills" or view == "index":
         try:
-            topic_path = library._canonical_topic_path(topic_path, topics)
-        except ValueError:
-            # Keep the original value for a diagnostic error page.  A topic
-            # from another library must not be silently redirected.
-            pass
+            markdown, topics = library.read_index(enrich=False, unreadable=unreadable)
+        except (ValueError, OSError):
+            markdown, topics = "", {}
+            unreadable.append("MEMORY.md")
 
     if tab == "skills":
         links = VisibleTopicLinks(library, topics, filters, current)
@@ -223,172 +214,19 @@ def render(
             agent_home=agent_home,
         )
 
-    now_dt = datetime.now().astimezone()
-
     link_params = dict(library=key, **filters.params())
-    return_fields = "".join(hidden("return_" + k, v) for k, v in filters.params().items())
-    return_fields += hidden("mount_revision", mount_revision(library))
-    link_topics = VisibleTopicLinks(library, topics, filters, current)
-
     home_link = query(library=key)
     activity_link = query(library=key, view="activity")
     index_link = query(**link_params, view="index") + "#detail-title"
     new_link = query(**link_params, view="new") + "#detail-title"
-    restricted = library.allowed_layers != set(LAYERS)
-    # Direct links can outlive an environment change. Require a deliberate switch
-    # to the read-only view before displaying another environment's content.
-    selected_entry = entry if entry.name and view != "edit_topic" else None
-    selection_error = None
-    if topic_path and view in {"", "edit_topic"} and not selected_entry:
-        try:
-            selected_entry = library.read_topic(topic_path, topics)
-        except (OSError, ValueError) as exc:
-            selection_error = exc
-    owner = selected_entry.environment_id if selected_entry else ""
-    foreign = not environment_scope.matches(owner, role=library.role, current=current)
-    editor_options = dict(terms_enabled=entry_fields.settings(library.root)["terms"],
-                          memory_scope=draft_memory_scope, shared=library.role == "shared",
-                          library_label=library.label, has_error=bool(error),
-                          return_fields=return_fields, environment_id=owner, allowed_layers=library.allowed_layers)
-
-    attributes = ""
-    detail_badges = ""
-    detail_submeta = ""
-    detail_toolbar = ""
-    reader = ""
-    editor_html = ""
-    confirm_dialog_html = ""
-
-    if foreign and (not environment_scope.valid_id(owner) or env != "other" or view in {"edit", "edit_topic"}):
-        heading = "这条记忆属于其他环境"
-        if environment_scope.valid_id(owner):
-            target = {"entry": entry.name} if entry.name else {"topic": topic_path}
-            href = query(library=key, **filters.params(env="other"), **target)
-            reader = f'<a class="btn btn-ghost" href="{escape(href)}">只读查看环境 {escape(owner)} 的记忆</a>'
-        else:
-            error = "环境字段损坏，请在原始文件中核对适用范围。"
-    elif view == "edit_index" and restricted:
-        heading = "当前挂载仅开放部分层级，无法编辑全库索引。"
-    elif view in {"new", "edit", "edit_topic", "edit_index"} and library.is_readonly:
-        heading = f"{library.label}（只读共享库）"
-        detail_badges = '<div class="detail-badges"><span class="meta-chip">只读共享库</span></div>'
-        error = error or f"当前库「{library.label}」为只读挂载，不支持在页面中新建或编辑。"
-        reader = f'<a href="{escape(home_link)}">返回记忆库</a>'
-    elif view == "new":
-        heading = "新建记忆"
-        default_scope = draft_scope or ("user" if source == "user" else "index")
-        default_layer = (
-            topic_draft.layer
-            if topic_draft
-            else (entry.layer if entry.title or entry.body else (layer or "L1"))
-        )
-        editor_html = render_memory_editor_html(
-            **editor_options,
-            mode="new",
-            scope=default_scope,
-            token=token,
-            library_key=key,
-            layer=default_layer,
-            title=topic_draft.title if topic_draft else entry.title,
-            description=topic_draft.description if topic_draft else entry.description,
-            body=topic_draft.body if topic_draft else entry.body,
-            aliases=(topic_draft or entry).aliases, keywords=(topic_draft or entry).keywords,
-            verified_at=topic_draft.verified_at if topic_draft else entry.verified_at,
-            valid_until=topic_draft.valid_until if topic_draft else entry.valid_until,
-            slug=draft_slug,
-            cancel_link=query(**link_params),
-        )
-    elif view == "edit" and entry.name:
-        heading = f"编辑手记 · {entry.title or entry.name}"
-        detail_submeta = f'<p class="detail-path"><code>user-managed/{escape(entry.name)}.md</code></p>'
-        _, upd_full, _ = engine.format_relative_zh(entry.updated_at, now_dt=now_dt)
-        meta_note = (
-            f"<span>当前状态：{STATES[entry.status]} · 类型：{escape(entry.resolved_type())} · "
-            f"上次修改：{escape(upd_full or entry.updated_at)}</span>"
-            f"<code>user-managed/{escape(entry.name)}.md</code>"
-        )
-        editor_html = render_memory_editor_html(
-            **editor_options,
-            mode="edit",
-            scope="user",
-            token=token,
-            library_key=key,
-            layer=entry.layer,
-            title=entry.title,
-            description=entry.description,
-            body=entry.body,
-            entry_name=entry.name,
-            revision=entry.revision,
-            entry_type=entry.entry_type,
-            aliases=entry.aliases, keywords=entry.keywords,
-            verified_at=entry.verified_at,
-            valid_until=entry.valid_until,
-            cancel_link=query(**link_params, entry=entry.name) + "#detail-title",
-            file_meta_note=meta_note,
-        )
-    elif view == "edit_topic" and (topic_draft or topic_path):
-        try:
-            if selection_error and topic_draft is None:
-                raise selection_error
-            t_entry = topic_draft if topic_draft is not None else selected_entry
-            heading = f"编辑记忆 · {t_entry.title}"
-            lname = LAYERS.get(t_entry.layer, ("记忆", "reference", ""))[0]
-            detail_badges = (
-                f'<div class="detail-badges">'
-                f'<span class="layer-badge layer-{t_entry.layer}">{t_entry.layer} · {escape(lname)}</span>'
-                f"</div>"
-            )
-            detail_submeta = f'<p class="detail-path"><code>{escape(t_entry.path)}</code></p>'
-            meta_note = (
-                f"<span>类型：{escape(t_entry.entry_type)} · 保存时将自动同步更新 MEMORY.md</span>"
-                f"<code>{escape(t_entry.path)}</code>"
-            )
-            editor_html = render_memory_editor_html(
-                **editor_options,
-                mode="edit_topic",
-                scope="index",
-                token=token,
-                library_key=key,
-                layer=t_entry.layer,
-                title=t_entry.title,
-                description=t_entry.description,
-                body=t_entry.body,
-                orig_topic=t_entry.path,
-                revision=t_entry.revision,
-                entry_type=t_entry.entry_type,
-                aliases=t_entry.aliases, keywords=t_entry.keywords,
-                verified_at=t_entry.verified_at,
-                valid_until=t_entry.valid_until,
-                cancel_link=query(**link_params, topic=t_entry.path) + "#detail-title",
-                file_meta_note=meta_note,
-            )
-        except (ValueError, OSError) as exc:
-            heading = "无法编辑条目"
-            error = error or topic_read_error(
-                library,
-                requested_topic_path or topic_path,
-                exc,
-            )
-            detail_toolbar = (
-                f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">'
-                "返回当前库概览</a>"
-            )
-    elif view == "edit_index":
-        heading = "编辑 MEMORY.md · 全库原始索引（含所有环境）"
-        detail_submeta = f'<p class="detail-path"><code>{escape(str(library.index))}</code></p>'
-        try:
-            idx_text, idx_rev = index_draft if index_draft is not None else library.read_index_with_revision()
-            editor_html = render_index_editor_html(
-                token=token,
-                library_key=key,
-                markdown_text=idx_text,
-                library_label=library.label, has_error=bool(error),
-                revision=idx_rev,
-                cancel_link=query(**link_params, view="index") + "#detail-title",
-                index_path=library.index, return_fields=return_fields,
-            )
-        except OSError:
-            error = error or "无法读取 MEMORY.md。"
+    detail_badges = detail_submeta = detail_toolbar = reader = ""
+    if editing:
+        heading = {"new": "新建记忆", "edit": "编辑手记", "edit_topic": "编辑记忆",
+                   "edit_index": "编辑 MEMORY.md · 全库原始索引（含所有环境）"}[view]
+        if data.get("blocked"):
+            heading = _blocked_heading(data["blocked"])
+        reader = editor
+        error = ""
     elif view == "activity":
         heading = "读写动态"
         reader = _panel(view, libraries, key, filters, agent_home)
@@ -426,6 +264,7 @@ def render(
         reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "index":
         heading = "记忆规则与索引"
+        link_topics = VisibleTopicLinks(library, topics, filters, current)
         data = rules_state(library, markdown, link_topics, link_params, raw=raw_mode, failed="MEMORY.md" in unreadable)
         reader = Page("rules", {**data, "desktop": DESKTOP}, native_header=True)
         if data_only:
@@ -453,13 +292,11 @@ def render(
             # Legacy form POST only. Keep its one-time result outside reusable page data.
             result = json.dumps(vault_result, ensure_ascii=False, indent=2, allow_nan=False)
             reader += f'<template id="vault-response">{escape(result, quote=False)}</template>'
-    elif editor_html:
-        reader += '<script type="module" src="/js/shared/legacy-forms.js"></script>'
 
     section = {"memory_import": "clients", "conflicts": "sync_hub",
                "edit_index": "index", "upkeep": "activity"}.get(view, view)
     settings = section in {"clients", "sync_hub", "l0_review", "activity", "quotas", "vault"}
-    reading = not (settings or editor_html)
+    reading = not (settings or editing)
     memory_tab = not settings and section != "index"
     mode_tabs = (
         f'<a class="mode-tab" href="{escape(query(library=key))}"{CUR_ATTR if memory_tab else ""}>记忆库</a>'
@@ -467,7 +304,7 @@ def render(
     )
     new_btn_html = (
         ""
-        if library.is_readonly or editor_html or env == "other"
+        if library.is_readonly or editing or env == "other"
         else f'<a class="btn wb-compose" data-new-memory href="{escape(new_link)}" aria-label="新建记忆">{workbench.icon("new")}新建</a>'
     )
     topbar_cta = new_btn_html
@@ -512,7 +349,7 @@ def render(
         topbar_cta = ""
     if reading:
         page_class += " reading-memory"
-    if editor_html:
+    if editing and not data.get("blocked"):
         page_class += " editing-memory"
     return load_template().substitute(
         **(
@@ -527,7 +364,8 @@ def render(
             if DESKTOP
             else {}
         ),
-        app_bar=chrome.header(key, library, view or "library"),
+        app_bar=chrome.header(key, library, view or "library",
+                              current=heading if editing and data.get("blocked") else ""),
         mobile_nav=chrome.extras(key, view or "library"),
         work_rail=workbench.rail(libraries, key, current, section="library" if memory_tab else section,
                                  desktop=DESKTOP, token=token, agent_home=agent_home),
@@ -557,8 +395,8 @@ def render(
         detail_toolbar=detail_toolbar,
         heading=escape(heading),
         reader=reader,
-        editor=editor_html,
-        confirm_dialog=confirm_dialog_html,
+        editor="",
+        confirm_dialog="",
         feedback=feedback,
         list_feedback="",
         unreadable=unreadable_note,

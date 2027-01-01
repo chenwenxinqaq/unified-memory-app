@@ -52,3 +52,24 @@ def reference_link(ref, key, event_library="", titles=None, *, filters=None):
     from unimem.app.activity_service import reference
     row = reference(ref, key, event_library, titles)
     return view("activity", dict(row=row, library=key, filters=filters or {}), part="reference")
+
+
+def selected(html, name):
+    select = re.search(fr'<select [^>]*name="{re.escape(name)}"[^>]*>(.*?)</select>', html, re.S)
+    return re.findall(r'<option value="([^"]*)" selected', select[1]) if select else []
+
+
+def entry_card(library, item, terms=()):
+    """Render a single real workspace row, with no interaction with the user's event log."""
+    from datetime import datetime
+    from types import SimpleNamespace
+    import environment_scope
+    from unimem.app.signals import WorkspaceSignals
+    from unimem.app.workspace import _row
+    current = environment_scope.current_environment_id()
+    now = datetime.now().astimezone()
+    results = SimpleNamespace(role=library.role, matched_via={})
+    signals = WorkspaceSignals(library, "primary", current, now, items=[item], events=[])
+    row = _row("index" if hasattr(item, "path") else "user", item, results, signals, current, now, "updated")
+    return view("library", dict(library="primary", groups=[dict(rows=[row])], cited=[], terms=list(terms),
+                                filters={}), part="groups")

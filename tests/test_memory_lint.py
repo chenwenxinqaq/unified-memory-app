@@ -303,8 +303,10 @@ class LintStoreTests(unittest.TestCase):
         self.assertEqual(indexed["projects/current-token-policy.md"].verified_at, "2026-11-26")
         self.assertEqual(indexed["projects/current-token-policy.md"].valid_until, "2099-12-31")
         self.assertEqual(indexed["projects/temp-token-policy.md"].valid_until, "2026-01-15")
-        expired_card = manager.entry_link(indexed["projects/temp-token-policy.md"], "/?topic=projects/temp-token-policy.md", False, False)
-        self.assertIn("entry-tag-expired", expired_card)
+        from tests.native_page import entry_card
+        expired_card = entry_card(lib, indexed["projects/temp-token-policy.md"])
+        self.assertIn("memory-signal attention", expired_card)
+        self.assertIn("已过期", expired_card)
         # Restoring an earlier backup restores its own verified_at/valid_until instead of keeping the overwritten dates.
         versions = self.store.entry_history("current-token-policy")["versions"]
         oldest_ver = versions[-1]["version"]

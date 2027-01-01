@@ -1799,7 +1799,9 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
                 self.assertIn("研发共享", home_html)
                 self.assertIn("只读规范", home_html)
                 ro_new_html = urlopen(address + "?library=team-ro&view=new", timeout=5).read().decode()
-                self.assertIn("只读挂载", ro_new_html)
+                from tests.native_page import rendered, state
+                self.assertEqual(state(ro_new_html)["data"]["blocked"], "readonly")
+                self.assertIn("只读挂载", rendered(ro_new_html))
             finally:
                 process.terminate()
 

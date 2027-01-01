@@ -16,7 +16,7 @@ sys.path.insert(0, str(CODE / "mcp"))
 import server as mcp_server  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 from manager import Entry, InvalidEntry, Library
-from tests.native_page import view
+from tests.native_page import entry_card, view
 from unimem.app.reader import related_entries, versions_state  # noqa: E402
 from test_write_safety import FrozenClock  # noqa: E402
 
@@ -390,8 +390,8 @@ class VersionHistoryUITests(unittest.TestCase):
         )
         lib = manager_mod.Library(self.root, "个人库")
         topic = lib.read_topic("projects/expiring-card.md")
-        card_html = manager_mod.entry_link(topic, "/?topic=projects/expiring-card.md", False, False)
-        self.assertIn("entry-tag-expired", card_html)
+        card_html = entry_card(lib, topic)
+        self.assertIn("memory-signal attention", card_html)
         self.assertIn("已过期", card_html)
 
         captured = {}
@@ -409,10 +409,13 @@ class VersionHistoryUITests(unittest.TestCase):
             }
         )
         self.assertEqual(captured["status"], 200)
-        self.assertIn("<h2", captured["payload"]["html"])
+        self.assertNotIn("html", captured["payload"])
+        self.assertIn("<h2", view("editor", captured["payload"], part="preview"))
         self.assertGreater(captured["payload"]["chars"], 0)
         self.assertGreater(captured["payload"]["tokens"], 0)
-        self.assertIn("明文凭据", captured["payload"]["secret_warning"])
+        alert, = captured["payload"]["warnings"][:1]
+        self.assertEqual(alert["kind"], "github-token")
+        self.assertNotIn(fake_tok, alert["masked"])
 
     def test_version_diff_endpoint_and_button(self):
         import types
@@ -541,12 +544,12 @@ class VersionHistoryUITests(unittest.TestCase):
         self.assertNotIn("connect-selected", html)
 
     def test_snippet_highlight_preserves_html_entities_and_ref_link_scopes_titles(self):
-        from ui.editor import format_card_snippet
         from tests.native_page import reference_link
 
-        rendered = format_card_snippet('use `npm ci` & "fast" <tag>', ("amp", "quot", "lt", "gt", "npm"))
+        example = Entry(name="snippet", title="Tag", description='use `npm ci` & "fast" <tag>')
+        rendered = entry_card(self.library, example, ("amp", "quot", "lt", "gt", "npm"))
         self.assertIn("&amp;", rendered)
-        self.assertIn("&quot;", rendered)
+        self.assertIn('"fast"', rendered)
         self.assertIn("&lt;tag&gt;", rendered)
         self.assertNotIn("&<mark", rendered)
         self.assertIn('<code class="snippet-code"><mark class="search-mark">npm</mark> ci</code>', rendered)

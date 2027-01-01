@@ -213,9 +213,9 @@ class FormRolloutTests(unittest.TestCase):
         fixture.setUp()
         library = fixture.personal
         page = "/?view=edit_topic&topic=" + fixture.path
-        self.assertNotIn('name="aliases"', fixture.request(page))
+        self.assertNotIn('name="aliases"', rendered(fixture.request(page)))
         entry_fields.configure(library.root, terms=True, attribution=True)
-        self.assertIn('name="aliases"', fixture.request(page))
+        self.assertIn('name="aliases"', rendered(fixture.request(page)))
         item = library.read_topic(fixture.path)
         fixture.editor_post("/save", scope="index", orig_topic=item.path, revision=item.revision, layer=item.layer,
                             title=item.title, description=item.description, body=item.body, memory_scope="global",

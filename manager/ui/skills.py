@@ -7,7 +7,7 @@ from markdown_render import query
 from unimem.app.skills_service import skills_state
 from ui import assets, workbench, chrome
 from ui.constants import CUR_ATTR
-from ui.editor import library_nav_html
+from ui.navigation import library_nav_html
 from ui.navigation import _desktop_sidebar_badges, desktop_navigation, web_navigation
 from ui.pages import Page
 

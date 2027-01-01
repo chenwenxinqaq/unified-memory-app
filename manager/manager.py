@@ -43,13 +43,11 @@ from library_paths import (  # noqa: E402
     unavailable_issue,
 )
 import agent_quota  # noqa: E402
-import audit_log  # noqa: E402
 import cli_updater  # noqa: E402
 import entry_fields  # noqa: E402
 import environment_scope  # noqa: E402
 import library_actions  # noqa: E402
 import memory_import  # noqa: E402
-import secret_guard  # noqa: E402
 from unimem.app import session_service  # noqa: E402
 import unimem_engine as engine  # noqa: E402
 import sync_git  # noqa: E402
@@ -90,12 +88,13 @@ from memory_entries import (  # noqa: E402
     validate_common_fields,
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
-from unimem.app.browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
+from unimem.app.browse import MemoryFilters, SOURCES  # noqa: E402
 from unimem.app.import_service import approve_import
 from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
 from ui.chrome import glyph  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
+from unimem.app.editor import preview_state  # noqa: E402
 from unimem.app.reader import scope_target  # noqa: E402
 from unimem.app.workspace import STARTERS, summary_state  # noqa: E402
 import views as manager_views  # noqa: E402
@@ -107,22 +106,14 @@ from views import (  # noqa: E402
     desktop_navigation,
     desktop_results,
     desktop_status_strip,
-    entry_link,
     filter_and_score,
-    library_nav_html,
     load_script,
     load_style,
     load_template,
     query_plan,
     render,
-    render_card_time_html,
-    render_index_editor_html,
-    render_layer_radios,
-    render_memory_editor_html,
-    render_scope_radios,
     render_skills_tab,
     top_hit_citations,
-    topic_read_error,
     topic_search_fields,
 )
 
@@ -471,11 +462,13 @@ class Handler(BaseHTTPRequestHandler):
                 if view == "sessions":
                     return self.respond_json(HTTPStatus.NOT_FOUND, {"error": "unknown_page"})
                 detail = tab == "memory" and not view and ("entry" in params or bool(topic_path))
-                if ("starter" in params
-                        or ("entry" in params and (not detail or topic_path))
+                if (("starter" in params and view != "new")
+                        or ("entry" in params and ((not detail and view != "edit") or topic_path))
+                        or (view == "edit" and "entry" not in params)
+                        or (view == "edit_topic" and not topic_path)
                         or (tab == "skills" and (view or topic_path or (not skill_slug and (sub_doc or raw_mode))))
                         or (tab == "memory" and "raw" in params and not detail and view != "index")
-                        or (tab == "memory" and topic_path and not detail and view != "memory_import")):
+                        or (tab == "memory" and topic_path and not detail and view not in {"memory_import", "edit_topic"})):
                     return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
             if view == "sessions":
                 if key != "primary" or self.libraries[key].role != "personal":
@@ -1672,44 +1665,8 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(HTTPStatus.SEE_OTHER, "", location=loc + "#feedback")
 
     def handle_preview_markdown(self, fields):
-        """Render Markdown editor draft safely and flag suspected plaintext secrets before save."""
         key = fields.get("library", "primary")
-        library = self.libraries[key]
-        body = fields.get("body", "")
-        title = fields.get("title", "").strip()
-        description = fields.get("description", "").strip()
-        try:
-            _, topics = library.read_index(enrich=False)
-        except (InvalidEntry, OSError):
-            topics = {}
-        html_out = (
-            render_markdown_html(
-                body,
-                fields.get("orig_topic", "") or "MEMORY.md",
-                library.root,
-                VisibleTopicLinks(library, topics, MemoryFilters(), environment_scope.current_environment_id()),
-                dict(library=key),
-                skip_h1=title,
-                include_toc=False,
-            )
-            if body.strip()
-            else '<p class="empty">正文为空，输入 Markdown 内容后即可实时预览。</p>'
-        )
-        findings = secret_guard.find_secrets(title, description, body)
-        secret_warning = (
-            f"检测到疑似明文凭据（{secret_guard.format_findings(findings)}），保存前请先脱敏或改写为凭据位置说明。"
-            if findings
-            else ""
-        )
-        self.respond_json(
-            HTTPStatus.OK,
-            {
-                "html": html_out,
-                "chars": len(body),
-                "tokens": audit_log.estimate_tokens(body),
-                "secret_warning": secret_warning,
-            },
-        )
+        self.respond_json(HTTPStatus.OK, preview_state(self.libraries[key], key, fields))
 
     def handle_restore_version(self, fields):
         """Put one saved version back as the current entry."""

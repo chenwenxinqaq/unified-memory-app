@@ -12,7 +12,9 @@ CODE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CODE / "manager"))
 
 from manager import Entry, InvalidEntry, Library  # noqa: E402
-from ui.editor import entry_link, render_memory_editor_html, render_scope_badge  # noqa: E402
+from tests.native_page import entry_card, selected, view
+from unimem.app.editor import editor_state
+from unimem.app.browse import MemoryFilters  # noqa: E402
 
 
 ENV_A = "env-5a6978d450ae"
@@ -33,27 +35,35 @@ class EnvironmentEditorTests(unittest.TestCase):
         self.library = Library(root, "个人库")
 
     def editor(self, mode="new", **kwargs):
-        return render_memory_editor_html(
-            mode=mode, scope="index", token="csrf", library_key="primary", layer="L1",
-            title="demo", description="summary", body="content", cancel_link="/", **kwargs,
-        )
+        entry = Entry(name="sample" if mode == "edit" else "", title="demo", body="content", layer="L1",
+                      environment_id=kwargs.get("environment_id", ""))
+        if mode == "edit_topic":
+            from memory_entries import TopicEntry
+            item = TopicEntry(path="methods/demo.md", environment_id=entry.environment_id, body="content")
+            with patch.object(self.library, "read_topic", return_value=item), patch.object(
+                    self.library, "_canonical_topic_path", return_value=item.path):
+                data = editor_state(self.library, "primary", MemoryFilters(), mode, entry, item.path)
+        else:
+            data = editor_state(self.library, "primary", MemoryFilters(), mode, entry,
+                                draft_memory_scope=kwargs.get("memory_scope", ""))
+        return view("editor", data)
 
     def test_new_form_and_validation_retry_keep_storage_and_environment_separate(self):
         form = self.editor()
         self.assertIn(ENV_A, form)
         self.assertIn('name="scope" value="index" checked', form)
-        self.assertIn('name="memory_scope" value="local" checked', form)
-        self.assertIn('name="memory_scope" value="local"', form)
-        self.assertIn('name="memory_scope" value="global"', form)
-        self.assertIn('name="memory_scope" value="local" checked', self.editor(memory_scope="local"))
+        self.assertEqual(selected(form, "memory_scope"), ["local"])
+        self.assertIn('<option value="global"', form)
+        self.assertEqual(selected(self.editor(memory_scope="local"), "memory_scope"), ["local"])
         self.assertNotIn('name="environment_id"', form)
 
     def test_edit_defaults_to_existing_scope_and_foreign_entries_are_view_only(self):
-        self.assertIn('name="memory_scope" value="global" checked', self.editor(mode="edit_topic"))
-        self.assertIn('name="memory_scope" value="local" checked', self.editor(mode="edit", environment_id=ENV_A))
+        self.assertEqual(selected(self.editor(mode="edit_topic"), "memory_scope"), ["global"])
+        self.assertEqual(selected(self.editor(mode="edit", environment_id=ENV_A), "memory_scope"), ["local"])
         other = self.editor(mode="edit_topic", environment_id=ENV_B)
         self.assertIn("其他环境", other)
         self.assertNotIn('action="/save', other)
+        self.assertNotIn('content', other)
 
     def test_default_local_and_explicit_global_regardless_of_path(self):
         paths = {}
@@ -71,7 +81,7 @@ class EnvironmentEditorTests(unittest.TestCase):
         self.assertEqual(topic.environment_id, ENV_A)
         indexed = self.library.read_index()[1][path]
         self.assertEqual(indexed.environment_id, ENV_A)
-        self.assertIn("本环境", entry_link(indexed, "/", False, False))
+        self.assertIn("仅本机", entry_card(self.library, indexed))
         moved = self.library.save_topic(path, topic.revision, "L3", "测试", "摘要", "新正文")
         self.library.verify_topic(moved)
         changed = self.library.read_topic(moved)
@@ -101,7 +111,7 @@ class EnvironmentEditorTests(unittest.TestCase):
             topic = self.library.read_topic(path)
             note = self.library.read("private-note")
             self.assertEqual(topic.environment_id, ENV_A)
-            self.assertIn("其他环境", entry_link(note, "/", True, False))
+            self.assertIn("只读", entry_card(self.library, note))
             with self.assertRaises(InvalidEntry):
                 self.library.save_topic(path, topic.revision, "L1", "测试", "摘要", "修改", scope="global")
             with self.assertRaises(InvalidEntry):
@@ -114,5 +124,8 @@ class EnvironmentEditorTests(unittest.TestCase):
         self.assertEqual(self.library.read(note.name).body, "原文")
 
     def test_scope_badge_escapes_external_identifiers_and_skips_legacy_entries(self):
-        self.assertEqual(render_scope_badge(""), "")
-        self.assertNotIn('"><script>', render_scope_badge('"><script>'))
+        note = Entry(name="memo", title="sample")
+        self.assertNotIn("memory-remote", entry_card(self.library, note))
+        bad = entry_card(self.library, replace(note, environment_id='"><script>'))
+        self.assertNotIn('"><script>', bad)
+        self.assertIn('&lt;script&gt;', bad)

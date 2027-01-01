@@ -56,7 +56,7 @@ class ManagerConcurrencyTests(unittest.TestCase):
 
     def test_manager_blocks_changed_identity_and_preserves_diagnostics(self):
         with urlopen(self.base + "/?view=new", timeout=5) as response:
-            token = re.search(r'name="csrf" value="([^"]+)"', response.read().decode()).group(1)
+            token = re.search(r'id="page-root"[^>]*data-csrf="([^"]+)"', response.read().decode()).group(1)
         self.identity.write_text("alternate\n", encoding="ascii")
         form = urlencode(dict(csrf=token, layer="L1", scope="index", title="Test", body="Test", slug="test")).encode()
         for request in (self.base + "/quick_search?q=Test", Request(self.base + "/save", data=form)):
@@ -70,7 +70,7 @@ class ManagerConcurrencyTests(unittest.TestCase):
 
     def test_parallel_saves_all_land_in_files_and_index(self):
         with urlopen(self.base + "/?view=new", timeout=5) as response:
-            token = re.search(r'name="csrf" value="([^"]+)"', response.read().decode()).group(1)
+            token = re.search(r'id="page-root"[^>]*data-csrf="([^"]+)"', response.read().decode()).group(1)
 
         def save(number):
             fields = {
