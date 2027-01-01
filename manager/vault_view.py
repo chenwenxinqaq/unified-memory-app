@@ -42,45 +42,6 @@ def _button(label, secondary=False):
     return f'<div class="form-actions"><button class="btn btn-{"secondary" if secondary else "primary"}" type="submit">{label}</button></div>'
 
 
-def render_settings(token, key='primary'):
-    """Optional repository configuration belongs to Sharing & sync, not another app."""
-    if key != 'primary':
-        return ('<section class="hub-section"><h2 class="hub-section-title">私有密钥箱</h2>'
-                f'<p>密钥箱属于个人统一记忆。</p><a class="btn btn-secondary" href="{escape(_link("sync_hub", anchor="#vault-settings"))}">前往个人库设置</a></section>')
-    v = vault.Vault()
-    try:
-        status, cfg = v.status(), v.config(False)
-    except (ValueError, OSError):
-        return '<section class="hub-section"><h2>私有密钥箱</h2><p class="message error">配置无法读取，请通过 CLI 检查。</p></section>'
-    on = status.get('enabled', False)
-    state = '已启用' if on else '未启用'
-    content = (f'<section class="hub-section" id="vault-settings"><div class="hub-toolbar">'
-               f'<h2 class="hub-section-title">私有密钥箱</h2><span class="meta-chip">{state}</span></div>'
-               '<p class="field-hint">为统一记忆关联一个专用私有仓库后启用。凭据通过密钥 ID 与记忆条目关联，整个密钥箱使用主密码加密。</p>')
-    if on:
-        auto_on = bool(status.get('auto_sync', False))
-        auto_chip = '自动同步：已开启' if auto_on else '自动同步：已关闭（默认）'
-        content += (f'<article class="hub-card"><div class="hub-card-head"><h3>密钥箱仓库</h3>'
-                    f'<a class="btn btn-primary btn-compact" href="{escape(_link("vault"))}">管理密钥箱</a></div>'
-                    f'<p class="hub-card-path">{escape(status["remote_url"])}</p>'
-                    f'<p class="hub-card-path">本机目录：<code>{escape(status["path"])}</code></p>'
-                    f'<p class="field-hint"><span class="meta-chip">{auto_chip}</span> 独立仓库只存密文，当前分支仅保留一个最新版提交。</p></article>')
-        toggle_val = 'false' if auto_on else 'true'
-        toggle_label = '关闭自动同步' if auto_on else '开启自动同步（读写与 umem sync 自动同步密文）'
-        content += _form(token, 'auto_sync', f'<input type="hidden" name="auto_sync" value="{toggle_val}">' + _button(toggle_label, True), return_view='sync_hub')
-        content += _form(token, 'disable', _button('停用密钥箱（保留数据）', True), return_view='sync_hub')
-    else:
-        fields = (_field('remote_url', '密钥箱私有 Git 仓库', value=cfg.get('remote_url', ''), required=True, placeholder='git@github.com:you/vault.git')
-                  + _field('path', '独立本地目录（绝对路径）', value=cfg.get('path', ''), required=True)
-                  + _field('branch', '分支', value=cfg.get('branch', 'main'), required=True)
-                  + '<div class="field-group"><label class="field-label" for="vault-auto_sync">自动同步密文（可选，默认关闭）</label>'
-                    '<select id="vault-auto_sync" name="auto_sync"><option value="false" selected>关闭（手动拉取/推送）</option>'
-                    '<option value="true">开启（读写与 umem sync 自动拉取/推送密文）</option></select></div>'
-                  + _button('连接仓库并启用密钥箱'))
-        content += _form(token, 'configure', fields, return_view='sync_hub')
-    return content + '</section>'
-
-
 def render_panel(token, key='primary', result=None):
     v = vault.Vault()
     status = v.status()

@@ -1861,7 +1861,7 @@ assert 'Replacement based on the new version.' in store.read_entry('constraints/
         with subprocess.Popen(command, env=self.environment(), stdout=subprocess.PIPE, text=True) as process:
             try:
                 address = process.stdout.readline().strip()
-                hub_html = urlopen(address + "?view=sync_hub", timeout=5).read().decode()
+                hub_html = rendered(urlopen(address + "?view=sync_hub", timeout=5).read().decode())
                 self.assertIn("配置问题：invalid_config", hub_html)
                 self.assertIn("not valid JSON", hub_html)
             finally:
@@ -2044,7 +2044,7 @@ os.execv(git, [git, *args])
             try:
                 address = process.stdout.readline().strip().rstrip("/")
                 with urlopen(address + "/?view=sync_hub", timeout=10) as response:
-                    csrf = re.search(r'name="csrf" value="([^"]+)"', response.read().decode())[1]
+                    csrf = re.search(r'name="csrf" value="([^"]+)"', rendered(response.read().decode()))[1]
 
                 def post(path, **fields):
                     req = Request(address + path, data=urlencode({"csrf": csrf, **fields}).encode())
@@ -2246,7 +2246,7 @@ os.execv(git, [git, *args])
 
                 def get_html(path):
                     with urlopen(address + path, timeout=5) as resp:
-                        return resp.read().decode("utf-8")
+                        return rendered(resp.read().decode("utf-8"))
 
                 def post_form(path, data):
                     encoded = urlencode(data).encode("utf-8")
@@ -2260,13 +2260,13 @@ os.execv(git, [git, *args])
                         method="POST",
                     )
                     with urlopen(req, timeout=5) as resp:
-                        return resp.read().decode("utf-8")
+                        return rendered(resp.read().decode("utf-8"))
 
                 home_html = get_html("/")
                 self.assertIn("view=clients", home_html)
                 self.assertIn("view=sync_hub", home_html)
                 self.assertNotIn("ops-drawer", home_html)
-                self.assertIn("ops-flat", rendered(get_html("/?view=clients")))
+                self.assertIn("ops-flat", get_html("/?view=clients"))
                 hub_html = get_html("/?view=sync_hub")
                 m_csrf = re.search(r'name="csrf"\s+value="([^"]+)"', hub_html)
                 self.assertIsNotNone(m_csrf)

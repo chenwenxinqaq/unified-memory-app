@@ -837,7 +837,18 @@ class Scenario {
               await page.locator(".wb-switch a[aria-current]").count() === 1;
           }
         } else if (view === "sync_hub") {
+          tests.sync_back_link = await page.locator('#page-root .detail-actions a').count() ===
+            Number(this.size.type !== 'desktop');
           const drawers = page.locator(".mount-edit-drawer > summary");
+          await page.locator('.hub-toolbar a[href="#add-mount"]').click();
+          await page.locator("#add-mount[open]").waitFor();
+          await page.locator("#m-mode").selectOption("rw");
+          tests.mount_permissions = (await page.locator("#m-mode-hint").innerText()).includes("允许写入") &&
+            await page.locator("#add-mount input[name^=layer_]:checked").count() === 3;
+          await page.locator("#m-mode").selectOption("ro");
+          tests.mount_readonly = (await page.locator("#m-mode-hint").innerText()).includes("仅从团队库读取");
+          await page.locator('#add-mount > summary').click();
+          tests.vault_config = await page.locator("#vault-settings [name=auto_sync]").inputValue() === "false";
           tests.one_disclosure = await drawers.evaluateAll(items => items.length > 0 && items.every(e =>
             getComputedStyle(e).display === "flex" && getComputedStyle(e, "::after").content !== "none" && !/[▾⌄▶]/u.test(e.textContent)
           ));

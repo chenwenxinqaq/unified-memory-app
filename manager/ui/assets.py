@@ -30,8 +30,10 @@ MODULE_NAMES = {
     "clients": ('changes', 'components', 'dialog', 'filters', 'i18n', 'main', 'sessions', 'setup-i18n', 'view'),
     "inbox": ('i18n', 'main', 'view'),
     "quotas": ('charts', 'controls', 'format', 'i18n', 'main', 'plans', 'view'),
-    "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'search', 'sync'),
+    "shared": ('detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'import', 'layers', 'legacy-forms', 'markdown', 'messages', 'page', 'search', 'sync'),
     "skills": ('i18n', 'main', 'view'),
+    "sync": ('forms', 'i18n', 'main', 'view'),
+    "vault": ('settings',),
 }
 MODULES = {
     f"/js/{group}/{name}.js": SCRIPTS_DIR / group / f"{name}.js"

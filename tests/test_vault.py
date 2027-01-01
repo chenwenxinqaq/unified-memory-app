@@ -16,6 +16,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'mcp'), str(ROOT / 'manager')]
 import vault
+from unimem.app.vault_service import settings
+from tests.native_page import rendered, view
 
 PASSWORD = 'synthetic-test-password'
 SECRET = 'synthetic-mail-secret-not-real'
@@ -274,7 +276,7 @@ class VaultTests(unittest.TestCase):
                         self.assertIn('id="wb-rail"', html)
                         self.assertIn('data-screen="vault"', html)
                 with urlopen(base + '/?library=primary&view=sync_hub') as response:
-                    html = response.read().decode()
+                    html = rendered(response.read().decode())
                     self.assertIn('id="vault-settings"', html)
                     self.assertIn('管理密钥箱', html)
                 for fields, headers in [({'op': 'use'}, {}), ({'csrf': server.token, 'op': 'disable'}, {'Origin': 'https://example.com'})]:
@@ -305,7 +307,7 @@ class VaultTests(unittest.TestCase):
             self.v.disable()
             self.assertFalse(vault_view.enabled())
             self.assertIn('配置', vault_view.render_panel('csrf-test'))
-            setup = vault_view.render_settings('csrf-test')
+            setup = view("sync", settings(), "csrf-test", part="settings")
             self.assertIn('连接仓库并启用密钥箱', setup)
             self.assertNotIn('master_password', setup)
 
@@ -568,11 +570,11 @@ class VaultTests(unittest.TestCase):
         import vault_view
         self.initialized()
         with patch('vault.Vault', return_value=self.v):
-            self.assertIn('自动同步：已关闭（默认）', vault_view.render_settings('csrf-test'))
+            self.assertIn('自动同步：已关闭（默认）', view("sync", settings(), "csrf-test", part="settings"))
             self.assertIn('自动同步：已关闭（默认）', vault_view.render_panel('csrf-test'))
             res = vault_view.action({'op': 'auto_sync', 'auto_sync': 'true'})
             self.assertTrue(res['auto_sync'])
-            self.assertIn('自动同步：已开启', vault_view.render_settings('csrf-test'))
+            self.assertIn('自动同步：已开启', view("sync", settings(), "csrf-test", part="settings"))
             self.assertIn('自动同步：已开启', vault_view.render_panel('csrf-test'))
 
 

@@ -93,6 +93,7 @@ from memory_entries import (  # noqa: E402
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
 from unimem.app.import_service import approve_import
+from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
 from ui.chrome import BRAND, glyph  # noqa: E402
 from ui.review_actions import review_proposal  # noqa: E402
@@ -109,7 +110,6 @@ from views import (  # noqa: E402
     desktop_navigation,
     desktop_results,
     desktop_status_strip,
-    display_remote_url,
     entry_link,
     filter_and_score,
     library_nav_html,
@@ -124,13 +124,11 @@ from views import (  # noqa: E402
     render_detail_timestamps_html,
     render_index_editor_html,
     render_l0_review,
-    render_layer_checkboxes,
     render_layer_radios,
     render_memory_editor_html,
     render_scope_radios,
     render_share_dialog_html,
     render_skills_tab,
-    render_sync_hub_html,
     render_topic_links_html,
     render_topic_versions_html,
     render_upkeep_panel,
@@ -139,7 +137,7 @@ from views import (  # noqa: E402
     topic_search_fields,
 )
 
-MASKED_REMOTE_URL_RE = re.compile(r"^(?:https?|ssh)://\*\*\*@", re.IGNORECASE)
+MASKED_REMOTE_URL_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?\*\*\*@", re.IGNORECASE)
 
 MAX_POST = MAX_MARKDOWN_SIZE
 

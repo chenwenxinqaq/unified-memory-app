@@ -266,6 +266,46 @@ class WorkspaceTemplates(IsolatedWorkspace):
         self.assertNotIn("data-setup=", rendered(html))
         self.assertIn("Global defaults", rendered(html, lang="en"))
 
+    def test_vault_settings_separate_display_from_validated_prefill(self):
+        from unimem.app import vault_service
+
+        def remote(url, enabled):
+            with patch("vault.Vault.config", return_value={"remote_url":url, "enabled":enabled}):
+                return vault_service.settings()["remote"]
+
+        for url in ("ssh://git@host/repo.git", "https://user@gitee.com/repo.git"):
+            self.assertEqual(remote(url, True), url.split("://")[0] + "://***@" + url.split("@")[1])
+            self.assertEqual(remote(url, False), url)
+        for url in ("https://user:fixture-secret@host/repo", "https://ghp_fixture-secret@host/repo",
+                    "https://host/repo?key=fixture-secret", "https://host/repo#fixture-secret",
+                    "ssh://***@host/repo"):
+            self.assertNotIn("fixture-secret", remote(url, True))
+            self.assertEqual(remote(url, False), "")
+
+    def test_sync_hub_never_exposes_raw_git_or_vault_configuration(self):
+        from tests.native_page import state, rendered
+        from unimem.app import sync_service
+        secret = "fixture-private"
+        remote = "https://user:" + secret + "@example.org/lib.git?token=" + secret
+        item = dict(id="personal", label="Private <script>", mode="rw", layers=["L0","L1"], path="home",
+                    git=dict(is_repo=True, remote_url=remote, conflicts=[secret], message=secret),
+                    sync=dict(branch="main", remote_url=remote, unknown=secret))
+        with patch.object(sync_service.mounts, "mount_list", return_value=[item]), \
+                patch("sync_git.auth_method", return_value="ssh"), \
+                patch("vault.Vault.config", return_value={"remote_url":remote, "password":secret}):
+            html = self.show(view="sync_hub")
+        snapshot = state(html)
+        self.assertNotIn(secret, json.dumps(snapshot))
+        card, = snapshot["data"]["cards"]
+        self.assertEqual(card["git"]["conflicts"], 1)
+        self.assertTrue(card["can_edit"])
+        self.assertTrue(card["can_sync"])
+        self.assertIn("https://***@example.org/lib.git", card["remote"])
+        english = rendered(html, lang="en")
+        self.assertIn("Private &lt;script&gt;", english)
+        self.assertIn("Resolve conflicts", english)
+        self.assertIn('name="mount_revision"', english)
+
     def test_shared_client_panel_does_not_scan_personal_inbox(self):
         from unimem.app import client_service
         with patch.object(client_service, "scan_stray_agent_memories") as scan:

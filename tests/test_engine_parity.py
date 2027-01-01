@@ -327,11 +327,12 @@ finally:
 
     def test_library_description_forms(self):
         from html import unescape
+        from tests.native_page import rendered
         self.cli("mount", "update", "team-rw", "--description", "Only GPU methods")
         for client, key, lid in (("web", "primary", "personal"), ("electron", "team-rw", "team-rw")):
             with self.manager(client) as request:
                 def form():
-                    html = request(view="sync_hub")
+                    html = rendered(request(view="sync_hub"))
                     forms = re.findall(r'<form [^>]*action="/library_description#feedback"[^>]*>(.*?)</form>', html, re.S)
                     self.assertEqual(len(forms), 2)
                     data = next(f for f in forms if f'name="library" value="{key}"' in f)
@@ -344,7 +345,7 @@ finally:
                 request(path, post=dict(initial, description=text))
                 request(path, post=dict(initial, description="Stale"), reject=True)
                 self.assertEqual(form()["previous_description"], text)
-                self.assertIn("&lt;/textarea&gt; &amp; methods", request(view="sync_hub"))
+                self.assertIn("&lt;/textarea&gt; &amp; methods", rendered(request(view="sync_hub")))
                 row = next(r for r in self.mcp("memory_libraries") if r["id"] == lid)
                 self.assertEqual(row["description"], text)
                 if lid == "team-rw":

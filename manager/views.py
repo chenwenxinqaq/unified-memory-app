@@ -47,12 +47,10 @@ from ui.editor import (
     render_topic_versions_html,
     topic_read_error,
 )
+from unimem.app.sync_service import hub_state
 from ui.sync_views import (
-    display_remote_url,
     render_conflicts_view_html,
-    render_layer_checkboxes,
     render_share_dialog_html,
-    render_sync_hub_html,
 )
 from ui.review_actions import render_l0_review, render_upkeep_panel
 from unimem.app.import_service import inbox_state
@@ -101,6 +99,8 @@ def configure_ui(*, desktop=False, template=None):
 
 
 def _panel(view, libraries, key, filters, agent_home):
+    if view == "sync_hub":
+        return Page("sync", {**hub_state(key, libraries, agent_home), "desktop": DESKTOP}, native_header=True)
     if view == "activity":
         return Page("activity", activity_state(key, libraries, filters.params(), agent_home))
     if view == "clients":
@@ -509,8 +509,7 @@ def render(
         reader = render_upkeep_panel(token, key, library, agent_home=agent_home)
     elif view == "sync_hub":
         heading = "共享记忆库与 Git 同步中心"
-        detail_toolbar = f'<a class="btn btn-ghost btn-compact" href="{escape(home_link)}">返回记忆库</a>'
-        reader = render_sync_hub_html(token, key, libraries, agent_home=agent_home) + vault_view.render_settings(token, key)
+        reader = _panel(view, libraries, key, filters, agent_home)
     elif view == "conflicts":
         heading = f"同步冲突对比与合并 · {library.label}"
         detail_toolbar = (
@@ -677,6 +676,7 @@ def render(
         names = "、".join(escape(name) for name in unreadable)
         unreadable_note = f'<p class="message error">无法读取这些文件，请检查格式：{names}</p>'
 
+    native_header = isinstance(reader, Page) and reader.native_header
     if isinstance(reader, Page):
         reader = reader.mount(token)
     elif editor_html or view == "conflicts":
@@ -728,8 +728,6 @@ def render(
         if section == "sync_hub":
             selected = "sync"
             topbar_cta = ""
-            if view == "sync_hub":
-                detail_toolbar = ""
             if view == "conflicts":
                 desk_back_href = query(library=key, view="sync_hub")
                 desk_back_label = "共享与同步"
@@ -785,7 +783,8 @@ def render(
         web_dialog=workbench.WEB_DIALOG.substitute(),
         active_library=escape(key),
         page_class=page_class,
-        detail_header=legacy_header(DESKTOP, heading, detail_badges, detail_submeta, topbar_cta, detail_toolbar),
+        detail_header="" if native_header else legacy_header(
+            DESKTOP, heading, detail_badges, detail_submeta, topbar_cta, detail_toolbar),
         library=escape(library.label),
         home_link=escape(home_link),
         mode_tabs=mode_tabs,

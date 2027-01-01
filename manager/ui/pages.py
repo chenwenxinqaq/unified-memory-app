@@ -10,6 +10,7 @@ import json
 class Page:
     name: str
     data: dict
+    native_header: bool = False
 
     def snapshot(self):
         return {"page": self.name, "data": self.data}
