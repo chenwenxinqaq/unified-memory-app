@@ -1,6 +1,7 @@
 """Exercise the Web and Electron manager UIs in Chromium using isolated synthetic libraries."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -128,6 +129,28 @@ def seed(source, directory, env):
         cli("mount", "add", key, "--path", path, "--label", label, "--mode", mode)
 
 
+def seed_quotas(source, directory, env):
+    """A synthetic local history with different 7-day, 30-day and all-time totals."""
+    subprocess.run([sys.executable, "-B", source / "bin/umem", "init"], env=env, cwd=directory,
+                   check=True, timeout=30, stdout=subprocess.DEVNULL)
+    home = Path(env["HOME"])
+    now = datetime.now(timezone.utc)
+    path = home / ".codex" / "sessions" / now.strftime("%Y/%m/%d") / "rollout-usage.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"type": "turn_context", "payload": {"model": "<b>设置</b> & Usage", "private": "not-for-browser"}}]
+    for days in (63, 10, 0):
+        rows.append({
+            "type": "event_msg", "timestamp": (now - timedelta(days=days)).isoformat(),
+            "payload": {"type": "token_count",
+                        "info": {"last_token_usage": {"input_tokens": 10000, "cached_input_tokens": 7025,
+                                                      "output_tokens": 250, "total_tokens": 10250}},
+                        "rate_limits": {"limit_id": "codex", "plan_type": "pro",
+                                        "primary": {"used_percent": 70.25, "window_minutes": 10080,
+                                                    "resets_at": int((now + timedelta(days=2)).timestamp())}}},
+        })
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
 def seed_sessions(source, directory, env):
     """Use known fictional projects even when checking an unpacked CLI."""
     from session_fixtures import seed as transcript
@@ -191,14 +214,16 @@ def manager(source, output, env, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sessions", action="store_true", help="Run only the isolated transcript UI scenarios")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--quotas", action="store_true", help="Run the Agent usage page scenarios")
+    suites.add_argument("--sessions", action="store_true", help="Run only the isolated transcript UI scenarios")
     parser.add_argument("--source", type=Path, default=HERE.parent, help="Trusted source or unpacked CLI directory")
     parser.add_argument("--output", type=Path, default=HERE.parent / "dist/benchmark-ui")
     parser.add_argument("--browser", type=Path, help="Chrome or Chromium executable (default: system browser)")
     args = parser.parse_args()
     source, output = args.source.resolve(), args.output.resolve()
-    if args.sessions:
-        output = output / "sessions"
+    if args.sessions or args.quotas:
+        output = output / ("quotas" if args.quotas else "sessions")
     if not all((source / file).is_file() for file in ("bin/umem", "manager/manager.py", "mcp/server.py")):
         parser.error("--source must contain bin/umem, manager/manager.py and mcp/server.py")
     node = shutil.which("node")
@@ -216,6 +241,8 @@ def main():
         env = environment(directory)
         if args.sessions:
             project = seed_sessions(source, directory, env)
+        elif args.quotas:
+            seed_quotas(source, directory, env)
         else:
             seed(source, directory, env)
         with manager(source, output, env, "desktop") as desktop, manager(source, output, env, "web") as web:
@@ -223,7 +250,7 @@ def main():
             for key in ("NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH"):
                 if key in os.environ:
                     node_env[key] = os.environ[key]
-            script = "session_ui.cjs" if args.sessions else "ui.cjs"
+            script = "session_ui.cjs" if args.sessions else "quotas_ui.cjs" if args.quotas else "ui.cjs"
             command = [node, HERE / script, output, desktop, web, browser or ""]
             if args.sessions:
                 command.extend([project, sys.executable, source / "bin/umem"])

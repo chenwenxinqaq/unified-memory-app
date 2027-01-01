@@ -62,6 +62,14 @@ python3 -B benchmarks/ui.py
 
 第一项通过真实 CLI、MCP 标准输入输出和两种 HTTP 界面验证双环境读写与坏挂载恢复。第二项对同一语料比较匹配和分数。离线评测覆盖同步及分层检索。界面评测需要本机 Chromium、Node.js 和 playwright-core，支持用 `--source` 指定解包后的程序目录。
 
+## Agent 用量页如何读取数据
+
+用量页是前后端分离的第一个试点。[页面入口](../manager/ui/quotas.py) 只输出挂载点和已转义的页面上下文。[原生 ES 模块](../manager/js/quotas/main.js) 仅在打开这页时加载，需要启用 JavaScript。网页和桌面共用一份组件，通过现有 CSS 层适配 Classic 和 Bento，中文与英文由[页面词典](../manager/js/quotas/i18n.js)按键选择。无需前端构建或新增运行时依赖。
+
+- 首屏通过 `GET /api/quotas` 读取 [QuotaService.web_payload](../scripts/agent_quota.py) 的快照。设置、刷新、清理和可选的 AGY 查询都沿用带 CSRF 令牌的 POST，返回值的 `state` 与首屏结构一致。CLI 保留原有字段。最近七天使用 `daily_trend`，近三十天和全部时间分别使用 `period_trend` 的日、月数据。
+- 本地写操作按顺序发送，连续切换时段只保留最后一次待处理选择。AGY 须单独开启且页面处于前台。若查询和本地操作重叠，页面通过 `GET /api/quotas?scan=0` 核对缓存，不再扫描日志或查询账号。清理缓存也会阻止此前的查询回写。
+- 新增页面模块时同步更新[静态资源清单](../manager/ui/assets.py)和[发布文件清单](../scripts/package_release.py)。运行 `python3 -B benchmarks/ui.py --quotas` 检查交互，也可加 `--source` 指向解包后的程序。
+
 ## 旧版升级与发布清单
 
 进程启动时先确定个人库根目录与本机状态目录，再加载应用层。切换个人库根目录时要重启对应进程，不能只在导入后更改环境变量。只读接入探测接受显式主目录，技能检查、启停和客户端挂载共用 [state.py](../scripts/unimem/features/clients/state.py) 的技能目录。

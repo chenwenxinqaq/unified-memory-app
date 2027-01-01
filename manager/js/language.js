@@ -41,7 +41,6 @@
     '.usage-hint a, .usage-stat > span, .activity-origin > span, .pipeline-strip span, .recent-stats, .metric-note, .usage-rank, .usage-count, .usage-hint, .act-meta, .lint-more summary',
     '.chip-warn, .chip-ok, .state-choice span, .chip-off, .chip-on, .filter-empty, .status-pill, .mode-card-badge, .ops-callout :is(p,strong,h2), summary span',
     '.layer-check-chip span, .checkbox-row span, .check-chips span, .hub-section-title, .hub-card-path, .hub-form option, .hub-inline-form option, .sync-hub :is(p,h2,small), .conflict-subhead',
-    '.quotas-page :is(h2,h3,p,dt,th,small,option,strong,span,a), .quota-kpi > *, .quota-inline-bar b, .quota-dim, .quota-detail-meta, .qr-status',
     '.session-excl-field :is(span,small)',
     '.import-review :is(h2,.empty), [data-import-file-status], .file-info > span, .index-scope, .review-pending',
     '.update-banner-title, .update-banner-highlight, .update-banner-detail, #feedback, .update-banner :is(p,strong,span), .rail-version, [data-ui-label]',
@@ -143,6 +142,8 @@
     if (catalogs[html.lang] || hasTranslated) apply(document.body);
     hasTranslated = !!catalogs[html.lang];
     updateTitle();
+    // Module-owned views render their own keyed copy, including live status and ARIA.
+    document.dispatchEvent(new Event('umem:languagechange'));
     if (catalogs[html.lang]) observer.observe(document.body, {subtree:true, childList:true, attributes:true, attributeFilter:attributes});
   }
   for (const button of choices) button.addEventListener('click', () => {

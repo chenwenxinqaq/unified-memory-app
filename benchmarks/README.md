@@ -147,10 +147,13 @@ python3 -B benchmarks/longmemeval.py --data /path/to/longmemeval_s_cleaned.json
 ```sh
 python3 -B benchmarks/ui.py
 python3 -B benchmarks/ui.py --sessions
+python3 -B benchmarks/ui.py --quotas
 python3 -B benchmarks/ui.py --source /path/to/unpacked/framework --output dist/benchmark-installed
 ```
 
 `--sessions` 在 6 种窗口宽度下验证旧链接跳转、三种全局范围、自动与手动来源、排除目录、更新索引、仅 CLI 的授权保留、明确启用 MCP 和关闭。测试只使用临时目录和四种来源的合成会话，检查中英文、窄屏布局和外部请求。截图和 `summary.json` 输出到 `dist/benchmark-ui/sessions`。桌面视图使用浏览器模拟 Electron 桥接。
+
+`--quotas` 以合成日志和模拟的 AGY 响应检查 Agent 用量页，不查询真实账号。覆盖 Classic 和 Bento 的网页与桌面布局、中文与英文、启用与停用、时段切换、图表键盘操作、预警、清理、请求失败和多标签页竞态。截图和 `summary.json` 保存到 `dist/benchmark-ui/quotas`。用 Node.js 22.7+ 可单独运行 `node --test tests/quotas.test.mjs` 检查数字、窗口和本地化规则。
 
 默认使用当前源码，在临时 HOME 中创建个人库、只读库、共写库、空库和另一环境的样本。测试程序以合成的客户端名称启动本地 MCP，先核对环境编号与库根，再生成真实读写事件和待审批提议。无需运行外部 AI 服务。可用 `--browser` 指定本机浏览器可执行文件。只传入可信任的程序目录。
 

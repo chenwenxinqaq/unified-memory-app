@@ -296,7 +296,8 @@
   .quota-intro-card .quota-check-row .provider-icon {width:26px;height:26px}
   .quota-enable-actions .btn {width:100%}
 }
-@media(max-width:720px),(max-height:620px){
+/* Below 910px the second toolbar row leaves too little space for an anchored panel. */
+@media(max-width:909px),(max-height:620px){
   .quota-settings-pop[open] {z-index:58}
   .quota-toolbar .quota-settings-panel {
     position:fixed;inset:auto 12px calc(var(--safe) + var(--dock) + 8px) auto;

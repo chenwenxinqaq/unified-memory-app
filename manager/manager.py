@@ -92,6 +92,7 @@ from memory_entries import (  # noqa: E402
 )
 from memory_library import ASCII_TOKEN_RE, ENTRY_NAME, TOPIC_SLUG_RE, Library  # noqa: E402
 from browse import MemoryFilters, SOURCES, VisibleTopicLinks  # noqa: E402
+from ui.assets import QUOTA_MODULES  # noqa: E402
 from ui.chrome import BRAND, glyph  # noqa: E402
 from ui.review_actions import review_proposal  # noqa: E402
 from ui.inspector import scope_target  # noqa: E402
@@ -487,7 +488,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.token,
                 entry=entry,
                 agent_home=agent_home,
-                quota_service=self._quota_service(),
                 **kwargs,
             ),
         )
@@ -527,8 +527,13 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/sync_jobs":
             self.show_inline_sync_jobs()
             return
+        if url.path in QUOTA_MODULES:
+            self.respond(HTTPStatus.OK, QUOTA_MODULES[url.path].read_bytes(), "application/javascript; charset=utf-8")
+            return
         if url.path == "/api/quotas":
-            self.respond_json(HTTPStatus.OK, self._quota_service().status_payload())
+            # A late foreground account result can overlap a settings write. Reconcile
+            # from the current caches without scanning logs or starting another query.
+            self.respond_json(HTTPStatus.OK, self._quota_service().web_payload(scan=parse_qs(url.query).get("scan") != ["0"]))
             return
         self._run_for_environment(self._get, url)
 
@@ -803,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
             result = agent_quota.refresh_agy(home=getattr(self.server, "agent_home", None),
                                              manual=fields.get("manual") == "1")
             self.respond_json(HTTPStatus.OK, {"refresh": result,
-                                             "state": self._quota_service().status_payload(chart_period=True, scan=False)})
+                                             "state": self._quota_service().web_payload(scan=False)})
             return
         if self.path == "/api/quotas/refresh":
             self.handle_quota_refresh(fields)
@@ -1027,9 +1032,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_quota_refresh(self, fields):
         svc = self._quota_service()
         result = svc.trigger_refresh(manual=fields.get("auto", "") != "1")
-        state = svc.status_payload(chart_period=True, scan=False)
         if self._wants_json():
-            self.respond_json(HTTPStatus.OK, {"ok": True, "refresh": result, "state": state})
+            self.respond_json(HTTPStatus.OK, {"ok": True, "refresh": result, "state": svc.web_payload(scan=False)})
             return
         key = fields.get("library", "primary")
         self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_refreshed") + "#feedback")
@@ -1074,8 +1078,8 @@ class Handler(BaseHTTPRequestHandler):
             providers=providers,
             home=agent_home,
         )
-        state = svc.status_payload(chart_period=True, scan=bool(cfg["enabled"]))
         if self._wants_json():
+            state = svc.web_payload(scan=cfg["enabled"])
             self.respond_json(HTTPStatus.OK, {"ok": True, "config": cfg, "state": state})
             return
         key = fields.get("library", "primary")
@@ -1085,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
         agent_home = getattr(self.server, "agent_home", None)
         cleared = agent_quota.clear_cache(home=agent_home)
         if self._wants_json():
-            self.respond_json(HTTPStatus.OK, {"ok": True, "cleared": cleared, "state": self._quota_service().status_payload(chart_period=True, scan=False)})
+            self.respond_json(HTTPStatus.OK, {"ok": True, "cleared": cleared, "state": self._quota_service().web_payload(scan=False)})
             return
         key = fields.get("library", "primary")
         self.respond(HTTPStatus.SEE_OTHER, "", location=query(library=key, view="quotas", notice="quotas_cleared") + "#feedback")

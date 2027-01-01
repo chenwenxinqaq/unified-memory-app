@@ -153,7 +153,6 @@ def render(
     agent_home=None,
     import_draft=None,
     import_client="codex",
-    quota_service=None,
     vault_result=None,
 ):
     if entry is None:
@@ -495,7 +494,7 @@ def render(
         )
     elif view == "quotas":
         heading = "Agent 用量"
-        reader = render_quotas_panel(key, token, service=quota_service, agent_home=agent_home)
+        reader = render_quotas_panel(key, token)
     elif view == 'vault':
         heading = '密钥箱'
         reader = vault_view.render_panel(token, key, result=vault_result)
@@ -754,7 +753,8 @@ def render(
             desk_back_href = query(**link_params)
             desk_back_label = "搜索结果" if q else "记忆库"
             desk_current_label = heading
-        desk_badges = _desktop_sidebar_badges(key, library, agent_home=agent_home)
+        if view != "quotas":
+            desk_badges = _desktop_sidebar_badges(key, library, agent_home=agent_home)
 
     page_class = "library-home" if home else "memory-page"
     if settings:

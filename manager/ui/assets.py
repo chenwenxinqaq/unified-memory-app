@@ -24,6 +24,12 @@ STYLE_PARTS = (
 DESKTOP_STYLE = "desktop.css"
 THEME_STYLES = ("bento.css",)
 
+# Only the usage page loads this native module graph. Never resolve a URL as a file path.
+QUOTA_MODULES = {
+    f"/js/quotas/{name}.js": SCRIPTS_DIR / "quotas" / f"{name}.js"
+    for name in ("main", "controls", "view", "charts", "plans", "format", "i18n")
+}
+
 # Ordered JS feature modules: shared platform helpers must load first.
 SCRIPT_PARTS = (
     "platform.js",
@@ -44,9 +50,6 @@ SCRIPT_PARTS = (
     "activity.js",
     "sharing.js",
     "illustrations.js",
-    "motion.js",
-    "plans.js",
-    "quota.js",
     "reading-position.js",
     "workbench.js",
     "en.js",

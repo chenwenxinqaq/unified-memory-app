@@ -15,6 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import NamedTuple
 import threading
 import time
 
@@ -229,6 +230,8 @@ def update_config(
 
 def clear_cache(home=None) -> bool:
     with _file_lock(quota_lock_path("cache", home=home)):
+        # Cancel publication of an older lookup without waiting on the AGY process.
+        _agy_cache_path(home).with_suffix(".pending").unlink(missing_ok=True)
         existed = False
         for path in (quota_cache_path(home=home), _agy_cache_path(home), quota_state_dir(home=home) / "snapshots.json"):
             if path.exists():
@@ -986,13 +989,48 @@ def _import_groups(pid, raw):
     return groups
 
 
+# Keep the existing CLI text. The web client uses stable codes and treats file
+# names, balances and labels from providers as data, never as translation keys.
+_STATUS_TEXT = {
+    "missing_quota": "缺额度快照", "missing_status": "缺状态栏快照", "missing_balance": "未导入余额",
+    "expired": "快照已过期", "invalid": "快照无效", "query_failed": "查询失败", "waiting": "等待刷新",
+    "not_recorded": "未记录额度", "reset_passed": "已过重置，待更新", "balance": "API 余额",
+}
+_HINT_TEXT = {
+    "codex": _QUOTA_HELP["codex"],
+    "expired": "本地快照时间异常或已超过 24 小时，等待更新。",
+    "invalid": "快照无法读取或不含有效额度。",
+    "agy_waiting": "额度页在前台时通过 agy usage --json 查询。",
+    "agy_expired": "上次成功查询已超过 24 小时。",
+    "agy_missing": "找不到 agy，请检查 Antigravity CLI 安装。",
+    "agy_timeout": "AGY 查询超时。",
+    "agy_failed": "AGY 查询失败，请检查 CLI 登录状态和网络。",
+    "agy_invalid": "AGY 未返回有效额度，请检查 CLI 版本和账号。",
+}
+
+
+class _Notice(NamedTuple):
+    status: str = ""
+    hint: str = ""
+    file: str = ""
+
+    def legacy_text(self, provider, quota):
+        status = _STATUS_TEXT.get(self.status, "")
+        if self.status == "balance":
+            status += " " + " / ".join(quota["balances"])
+        hint = _HINT_TEXT.get(self.hint, "")
+        if self.file:
+            hint += _QUOTA_HELP[provider] + " 文件：" + self.file
+        return status, hint
+
+
 def _snapshot(pid, home, now_ts):
     path = snapshot_path(pid, home)
-    hint = _QUOTA_HELP[pid] + " 文件：" + str(path).replace(str(_resolved_home(home)) + "/", "~/", 1)
-    missing = {"antigravity": "缺额度快照", "claude": "缺状态栏快照", "deepseek": "未导入余额"}
+    file = str(path).replace(str(_resolved_home(home)) + "/", "~/", 1)
+    missing = {"antigravity": "missing_quota", "claude": "missing_status", "deepseek": "missing_balance"}
     try:
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-            return None, missing[pid], hint
+            return None, _Notice(missing[pid], file=file)
         with path.open("rb") as f:
             observed = os.fstat(f.fileno()).st_mtime
             data = f.read(256 * 1024 + 1)
@@ -1007,7 +1045,7 @@ def _snapshot(pid, home, now_ts):
                 raise ValueError()
             observed = min(observed, ts)
         if observed > now_ts + 300 or now_ts - observed > 86400:
-            return None, "快照已过期", "本地快照时间异常或已超过 24 小时，等待更新。" + hint
+            return None, _Notice("expired", "expired", file)
         groups = _import_groups(pid, raw)
         balances = []
         if pid == "deepseek":
@@ -1023,23 +1061,16 @@ def _snapshot(pid, home, now_ts):
                 if currency in ("CNY", "USD") and math.isfinite(amount):
                     balances.append(f"{currency} {amount:,.2f}")
         if groups or balances:
-            status = "API 余额 " + " / ".join(balances) if balances else ""
             return {"source": "local_snapshot", "observed_at": normalize_reset_at(observed),
-                    "plan": None, "groups": groups, "balances": balances}, status, ""
+                    "plan": None, "groups": groups, "balances": balances}, _Notice("balance" if balances else "")
     except (OSError, ValueError, TypeError, OverflowError, AttributeError, RecursionError):
         pass
-    return None, "快照无效", "快照无法读取或不含有效额度。" + hint
+    return None, _Notice("invalid", "invalid", file)
 
 
 AGY_INTERVAL = 15 * 60
 AGY_MANUAL_COOLDOWN = 30
 AGY_TIMEOUT = 25
-AGY_ERRORS = {
-    "missing": "找不到 agy，请检查 Antigravity CLI 安装。",
-    "timeout": "AGY 查询超时。",
-    "failed": "AGY 查询失败，请检查 CLI 登录状态和网络。",
-    "invalid": "AGY 未返回有效额度，请检查 CLI 版本和账号。",
-}
 
 
 def agy_enabled(cfg):
@@ -1095,25 +1126,39 @@ def refresh_agy(*, manual=False, home=None):
         age = time.time() - last if last is not None else None
         if age is not None and 0 <= age < (AGY_MANUAL_COOLDOWN if manual else AGY_INTERVAL):
             return {"status": "cached", "retry_after": math.ceil(AGY_INTERVAL - age)}
+        # The AGY lock guarantees a single in-flight request across managers.
+        # Never hold the local cache lock across the (potentially slow) query.
+        pending = path.with_suffix(".pending")
+        # Replace a stale marker after an interrupted process without following links.
+        pending.unlink(missing_ok=True)
+        pending.touch(mode=0o600, exist_ok=False)
         started = now_iso()
-        groups, error = _query_agy(home)
-        if not agy_enabled(load_config(home)):
-            return {"status": "disabled"}
-        if groups:
-            state = {"groups": groups, "observed_at": now_iso()}
-        state.update(attempted_at=started, error=error)
-        _atomic_write_json(path, state)
+        try:
+            groups, error = _query_agy(home)
+            with _file_lock(quota_lock_path("cache", home)) as writable:
+                if not pending.exists():
+                    return {"status": "cleared", "retry_after": AGY_INTERVAL}
+                if not agy_enabled(load_config(home)):
+                    return {"status": "disabled"}
+                if not writable:
+                    return {"status": "failed", "retry_after": AGY_INTERVAL}
+                # A failure may retain a previous reading only if it still exists.
+                state = {"groups": groups, "observed_at": now_iso()} if groups else _read_json_dict(path)
+                state.update(attempted_at=started, error=error)
+                _atomic_write_json(path, state)
+        finally:
+            pending.unlink(missing_ok=True)
         elapsed = max(0, time.time() - parse_iso_epoch(started))
         return {"status": "failed" if error else "ok", "retry_after": max(1, math.ceil(AGY_INTERVAL - elapsed))}
 
 
 def _agy_reading(state, now_ts):
     observed = parse_iso_epoch(state.get("observed_at"))
-    error = AGY_ERRORS.get(state.get("error"), "")
+    error = "agy_" + state["error"] if state.get("error") in ("missing", "timeout", "failed", "invalid") else ""
     if observed is None:
-        return None, "查询失败" if error else "等待刷新", error or "额度页在前台时通过 agy usage --json 查询。"
+        return None, _Notice("query_failed" if error else "waiting", error or "agy_waiting")
     if not -300 <= now_ts - observed <= 86400:
-        return None, "快照已过期", error or "上次成功查询已超过 24 小时。"
+        return None, _Notice("expired", error or "agy_expired")
     groups = []
     for group in _objects(state.get("groups")):
         name = group.get("name")
@@ -1129,27 +1174,26 @@ def _agy_reading(state, now_ts):
         if windows:
             groups.append({"id": str(len(groups)), "name": name[:80], "windows": windows})
     if not groups:
-        return None, "快照无效", AGY_ERRORS["invalid"]
+        return None, _Notice("invalid", "agy_invalid")
     return {"source": "agy_cli", "groups": groups, "plan": None,
-            "observed_at": state["observed_at"]}, "", error
+            "observed_at": state["observed_at"]}, _Notice(hint=error)
 
 
 def _quota_for_provider(pid, latest, home, now_ts, warn_threshold, agy_state=None):
-    hint = ""
     if pid == "codex":
         if not latest:
-            return None, "未记录额度", _QUOTA_HELP[pid]
-        status = ""
+            return None, _Notice("not_recorded", "codex")
+        notice = _Notice()
         quota = {"source": "local_log", "observed_at": latest.get("observed_at"), "plan": latest.get("plan"),
                  "groups": [{"id": latest["limit_id"], "name": latest["group_name"],
                              "windows": latest["windows"]}]}
     else:
         if pid == "antigravity" and agy_state is not None:
-            quota, status, hint = _agy_reading(agy_state, now_ts)
+            quota, notice = _agy_reading(agy_state, now_ts)
         else:
-            quota, status, hint = _snapshot(pid, home, now_ts)
+            quota, notice = _snapshot(pid, home, now_ts)
         if not quota:
-            return None, status, hint
+            return None, notice
     active = []
     for group in quota["groups"]:
         for win in group["windows"]:
@@ -1161,9 +1205,9 @@ def _quota_for_provider(pid, latest, home, now_ts, warn_threshold, agy_state=Non
     if active:
         group, win = max(active, key=lambda pair: pair[1]["used_percent"])
         quota["tightest"] = dict(win, group=group["name"])
-    elif not status:
-        status = "已过重置，待更新"
-    return quota, status, hint
+    elif not notice.status:
+        notice = notice._replace(status="reset_passed")
+    return quota, notice
 
 
 class QuotaService:
@@ -1244,8 +1288,18 @@ class QuotaService:
             "cached": cached,
         }
 
+    def web_payload(self, *, scan: bool) -> dict:
+        """One projection for the first GET and every POST. Keep the CLI schema intact."""
+        data = self.status_payload(scan=scan, chart_period=True, include_notices=True)
+        badge = _alert_badge(data["providers"]) if data["config"]["enabled"] else None
+        data["alert_badge"] = {"count": badge[0], "tone": badge[1]} if badge else None
+        data["options"] = {"lookback_days": list(ALLOWED_LOOKBACK_DAYS),
+                           "poll_intervals": list(ALLOWED_POLL_INTERVALS),
+                           "provider_order": list(PROVIDER_ORDER)}
+        return data
+
     def status_payload(self, *, now_dt: datetime | None = None, scan: bool = True,
-                       chart_period: bool = False) -> dict:
+                       chart_period: bool = False, include_notices: bool = False) -> dict:
         now_dt = now_dt or datetime.now().astimezone()
         now_ts = now_dt.timestamp()
         cfg = load_config(home=self.home)
@@ -1362,10 +1416,10 @@ class QuotaService:
             _merge_buckets(total_today, p_today)
             _merge_buckets(total_period, p_period)
 
-            quota_block, quota_status, quota_hint = None, "", ""
+            quota_block, notice = None, _Notice()
             row_severity = "ok"
             if cfg["enabled"] and p_enabled:
-                quota_block, quota_status, quota_hint = _quota_for_provider(
+                quota_block, notice = _quota_for_provider(
                     pid, latest_rl, self.home, now_ts, warn_threshold, agy_state)
                 detected = detected or bool(quota_block) or (pid == "antigravity" and agy_state is not None)
                 focus = (quota_block or {}).get("tightest")
@@ -1394,6 +1448,7 @@ class QuotaService:
                 else None
             )
 
+            quota_status, quota_hint = notice.legacy_text(pid, quota_block)
             provider_rows.append({
                 "provider": pid,
                 "display_name": spec["display_name"],
@@ -1401,6 +1456,7 @@ class QuotaService:
                 "has_local_quota": bool(quota_block),
                 "quota_hint": quota_hint,
                 "quota_status": quota_status,
+                **({"notice": notice._asdict()} if include_notices else {}),
                 "enabled": p_enabled,
                 "detected": detected,
                 "status": status,
@@ -1459,13 +1515,17 @@ class QuotaService:
         }
 
 
+def _alert_badge(rows) -> tuple[int, str] | None:
+    hits = [row["severity"] for row in rows if row["severity"] in ("warn", "critical")]
+    return (len(hits), "danger" if "critical" in hits else "warn") if hits else None
+
+
 def sidebar_alert_badge(home=None) -> tuple[int, str] | None:
     """No session scans. Share window expiry and warning policy with the main view."""
     try:
         if not load_config(home=home)["enabled"]:
             return None
         rows = QuotaService(home=home).status_payload(scan=False)["providers"]
-        hits = [row["severity"] for row in rows if row["severity"] in ("warn", "critical")]
-        return (len(hits), "danger" if "critical" in hits else "warn") if hits else None
+        return _alert_badge(rows)
     except (OSError, ValueError, KeyError, TypeError):
         return None

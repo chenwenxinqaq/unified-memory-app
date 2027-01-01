@@ -324,6 +324,8 @@ class AgentQuotaLocalTests(unittest.TestCase):
         with patch.object(agent_quota, "datetime", wraps=datetime) as clock:
             clock.now.return_value = self.now
             badge = agent_quota.sidebar_alert_badge(home=self.home)
+            self.assertEqual(svc.web_payload(scan=False)["alert_badge"], {"count": 1, "tone": "warn"})
+        self.assertNotIn("alert_badge", second)
         self.assertEqual(badge, (1, "warn"))
 
         # Clear cache removes file_cache.json
@@ -508,6 +510,24 @@ class AgentQuotaLocalTests(unittest.TestCase):
                 run.return_value = subprocess.CompletedProcess([], 0, bad)
                 self.assertEqual(agent_quota._query_agy(self.home), (None, "invalid"))
 
+    def test_clear_during_agy_lookup_discards_the_inflight_result(self):
+        agent_quota.update_config(enabled=True, agy_usage_enabled=True, home=self.home)
+        path = agent_quota._agy_cache_path(self.home)
+
+        def clear_while_checking(home):
+            agent_quota.clear_cache(home=home)
+            return [{"name": "Pro", "windows": [{"id": "weekly", "used_percent": 33}]}], None
+
+        with patch("agent_quota._query_agy", side_effect=clear_while_checking):
+            response = agent_quota.refresh_agy(home=self.home)
+        self.assertFalse(path.exists())
+        self.assertEqual(response["status"], "cleared")
+        self.assertFalse(path.with_suffix(".pending").exists())
+        with patch("agent_quota._query_agy", return_value=(None, "timeout")):
+            self.assertEqual(agent_quota.refresh_agy(home=self.home, manual=True)["status"], "failed")
+        self.assertTrue(path.exists())
+        self.assertFalse(path.with_suffix(".pending").exists())
+
     def test_agy_inflight_does_not_block_local_scan_or_allow_duplicate(self):
         agent_quota.update_config(enabled=True, agy_usage_enabled=True, home=self.home)
         entered, release = threading.Event(), threading.Event()
@@ -564,12 +584,30 @@ class AgentQuotaLocalTests(unittest.TestCase):
         try:
             port = server.server_port
             conn = HTTPConnection("127.0.0.1", port, timeout=5)
-            # 1. Default disabled page shows opt-in card
+            # 1. Only a public module mount, independent of opt-in or usage data.
             conn.request("GET", "/?library=primary&view=quotas")
             res = conn.getresponse()
             html = res.read().decode("utf-8")
             self.assertEqual(res.status, 200)
-            self.assertIn("启用统计", html)
+            self.assertIn('src="/js/quotas/main.js"', html)
+            self.assertIn('data-csrf="test-csrf-token"', html)
+            self.assertNotIn('data-chart=', html)
+            for relative in ("/js/quotas/main.js", "/js/quotas/view.js"):
+                conn.request("GET", relative)
+                res = conn.getresponse()
+                self.assertEqual(res.status, 200)
+                self.assertEqual(res.getheader("Content-Type").split(";")[0], "application/javascript")
+                self.assertIn("script-src 'self'", res.getheader("Content-Security-Policy"))
+                self.assertEqual(res.read(), (ROOT / "manager" / relative[1:]).read_bytes())
+            for relative in ("/js/quotas/../platform.js", "/js/quotas/foo.js", "/js/quotas/%2e%2e%2fplatform.js"):
+                conn.request("GET", relative)
+                res = conn.getresponse()
+                res.read()
+                self.assertEqual(res.status, 404)
+            conn.request("GET", "/api/quotas")
+            initial = json.loads(conn.getresponse().read())
+            self.assertFalse(initial["config"]["enabled"])
+            self.assertFalse(initial["config"]["agy_usage_enabled"])
 
             # 2. POST without valid CSRF is rejected
             body = urlencode({"csrf": "wrong", "enabled": "1"})
@@ -610,18 +648,56 @@ class AgentQuotaLocalTests(unittest.TestCase):
             self.assertEqual(state["mode"], "local_only")
             self.assertEqual(len(state["providers"]), 4)
 
-            # 5. Enabled HTML page renders compact list with all 4 agents
-            conn.request("GET", "/?library=primary&view=quotas")
-            res = conn.getresponse()
-            html = res.read().decode("utf-8")
-            self.assertEqual(res.status, 200)
-            self.assertIn("DeepSeek Harness", html)
-            self.assertIn("Antigravity", html)
-            self.assertIn("Pro Lite", html)
-            self.assertIn("最紧张的额度", html)
-            self.assertIn("缺额度快照", html)
-            self.assertIn("缺状态栏快照", html)
-            self.assertIn("未导入余额", html)
+            # 5. Usage data is read via JSON, once. All update paths use the same window.
+            self.assertNotIn("period_trend", state)
+            items = {p["provider"]: p for p in state["providers"]}
+            self.assertEqual(items["deepseek"]["display_name"], "DeepSeek Harness")
+            self.assertEqual(items["codex"]["quota"]["plan"], "Pro Lite")
+            for pid, code in (("antigravity", "missing_quota"), ("claude", "missing_status"),
+                              ("deepseek", "missing_balance")):
+                self.assertEqual(items[pid]["notice"]["status"], code)
+            with patch.object(service, "_scan_incremental", wraps=service._scan_incremental) as scan:
+                conn.request("GET", "/?library=primary&view=quotas")
+                res = conn.getresponse()
+                html = res.read().decode("utf-8")
+                self.assertEqual(res.status, 200)
+                self.assertNotIn("Pro Lite", html)
+                self.assertIn("data-quota-nav", html)
+                self.assertNotIn("quota-inline-bar", html)
+                scan.assert_not_called()
+                headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+                def post(action, **fields):
+                    body = urlencode({"csrf": server.token, "library": "primary", **fields})
+                    conn.request("POST", "/api/quotas/" + action, body=body, headers=headers)
+                    res = conn.getresponse()
+                    self.assertEqual(res.status, 200)
+                    return json.loads(res.read())["state"]
+
+                for days in (30, 0, 7):
+                    configured = post("config", lookback_days=days)
+                    scan.reset_mock()
+                    conn.request("GET", "/api/quotas")
+                    current = json.loads(conn.getresponse().read())
+                    scan.assert_called_once()
+                    scan.reset_mock()
+                    refreshed = post("refresh")
+                    scan.assert_called_once()
+                    scan.reset_mock()
+                    conn.request("GET", "/api/quotas?scan=0")
+                    cached = json.loads(conn.getresponse().read())
+                    scan.assert_not_called()
+                    self.assertEqual(len(current["daily_trend"]), 7)
+                    if days == 30:
+                        self.assertEqual(len(current["period_trend"]), 30)
+                    elif not days:
+                        self.assertTrue(current["period_trend"])
+                        self.assertTrue(all(len(r["date"]) == 7 for r in current["period_trend"]))
+                    else:
+                        self.assertNotIn("period_trend", current)
+                    for sample in (configured, refreshed, cached):
+                        for key in ("config", "options", "summary", "providers", "daily_trend", "period_trend"):
+                            self.assertEqual(current.get(key), sample.get(key))
+                post("config", lookback_days=30)
             agent_quota.update_config(home=self.home, agy_usage_enabled=True)
             with patch("agent_quota._query_agy", return_value=(None, "missing")) as query:
                 headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
@@ -636,6 +712,13 @@ class AgentQuotaLocalTests(unittest.TestCase):
                 data = json.loads(conn.getresponse().read())
                 self.assertEqual(data["refresh"]["status"], "failed")
                 self.assertEqual(data["state"]["mode"], "local_with_agy")
+                self.assertEqual(len(data["state"]["period_trend"]), 30)
+                agy = next(p for p in data["state"]["providers"] if p["provider"] == "antigravity")
+                self.assertEqual(agy["notice"]["hint"], "agy_missing")
+                self.assertEqual(agy["notice"]["status"], "query_failed")
+                cleared = post("clear")
+                self.assertEqual(cleared["summary"]["today_tokens"], 0)
+                self.assertEqual(len(cleared["period_trend"]), 30)
                 query.assert_called_once()
             conn.close()
         finally:

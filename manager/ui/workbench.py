@@ -116,7 +116,7 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         layers.append(f'<a class="wb-view" href="{escape(target)}"{CUR_ATTR if selected and layer == code else ""}>'
                       f'<b class="wb-tag layer-badge layer-{code}">{code}</b><span>{text}</span><small data-count="{code}">{count}</small></a>')
     links = []
-    quota_badge = agent_quota.sidebar_alert_badge(home=agent_home)
+    quota_badge = None if section == "quotas" else agent_quota.sidebar_alert_badge(home=agent_home)
     workspace = [("activity", "读写动态", {"view": "activity"}),
                  ("quotas", "Agent 用量", {"view": "quotas"}),
                  ("skills", "技能", {"tab": "skills"})]
@@ -131,7 +131,8 @@ def rail(libraries, key, current, *, filters=None, overview=None, section="libra
         if name == "quotas" and quota_badge:
             cnt, tone = quota_badge
             badge_html = f'<small class="wb-badge wb-badge-{tone}" title="有 {cnt} 个 Agent 额度触发预警">{cnt}</small>'
-        links.append(f'<a href="{escape(query(library=key, **fields))}"{CUR_ATTR if section == name else ""}>'
+        quota_nav = " data-quota-nav" if name == section == "quotas" else ""
+        links.append(f'<a href="{escape(query(library=key, **fields))}"{CUR_ATTR if section == name else ""}{quota_nav}>'
                      f'{icon(glyph)}<span>{text}</span>{badge_html}</a>')
     if key == "primary":
         links.append(f'<a href="{escape(query(library=key, view="l0_review"))}"'

@@ -5,7 +5,10 @@ from pathlib import Path
 from string import Template
 from unittest.mock import patch
 from urllib.request import ProxyHandler, build_opener
+import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,74 +103,62 @@ class QuotaWindowTests(IsolatedWorkspace):
         self.cache.return_value = {"files": {}}
         self.assertEqual(self.status(0)["period_trend"], [])
 
-    def test_summary_meters_distinguish_zero_from_missing_and_follow_display_metric(self):
-        state = self.status(7)
-        summary = state["summary"]
-        with patch.object(self.service, "status_payload", return_value=state):
-            def panel():
-                return quotas.render_quotas_panel("", "", service=self.service)
+    def test_web_snapshot_is_additive_and_uses_the_selected_period(self):
+        for days in (7, 30, 0):
+            with self.subTest(days=days):
+                legacy = self.status(days, chart=False)
+                with patch("agent_quota.datetime") as clock:
+                    clock.now.return_value.astimezone.return_value = self.now
+                    data = self.service.web_payload(scan=False)
+                self.assertEqual(data["options"], {
+                    "lookback_days": [7, 30, 0], "poll_intervals": [0, 30, 60, 300],
+                    "provider_order": list(agent_quota.PROVIDER_ORDER),
+                })
+                self.assertNotIn("options", legacy)
+                self.assertEqual(data["daily_trend"], legacy["daily_trend"])
+                self.assertEqual(data["summary"], legacy["summary"])
+                rows = data.get("period_trend", data["daily_trend"])
+                self.assertEqual(len(rows), {7: 7, 30: 30, 0: 3}[days])
+                self.assertEqual(sum(d["total_tokens"] for d in rows), data["summary"]["period_tokens"])
+                for old, new in zip(legacy["providers"], data["providers"]):
+                    self.assertEqual(set(new["notice"]), {"status", "hint", "file"})
+                    self.assertEqual(old, {k: v for k, v in new.items() if k != "notice"})
+                self.assertNotIn("codex:one", json.dumps(data, allow_nan=False))
 
-            summary.update(period_cache_hit_rate=None, tightest_quota=None)
-            self.assertNotIn("data-percent=", panel())
-            summary.update(period_cache_hit_rate=0, tightest_quota=dict(
-                display_name="Codex", group="Pro", window="5h", severity="ok",
-                used_percent=62.5, remaining_percent=37.5))
-            for metric, value in (("used", 62.5), ("remaining", 37.5)):
-                state["config"]["display_metric"] = metric
-                html = panel()
-                self.assertIn('data-percent="0.0"', html)
-                self.assertIn(f'data-percent="{value}"', html)
-                self.assertEqual(html.count("data-percent="), 2)
+    def test_web_notice_codes_preserve_snapshot_labels_and_hide_session_content(self):
+        path = agent_quota.snapshot_path("claude", self.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"private": "not for the browser"}')
+        state = self.service.web_payload(scan=False)
+        items = {p["provider"]: p for p in state["providers"]}
+        self.assertEqual(items["codex"]["notice"], {"status": "not_recorded", "hint": "codex", "file": ""})
+        self.assertEqual(items["claude"]["notice"]["status"], "invalid")
+        self.assertEqual(items["claude"]["notice"]["hint"], "invalid")
+        self.assertIn(items["claude"]["notice"]["file"], items["claude"]["quota_hint"])
+        self.assertNotIn("not for the browser", json.dumps(state))
 
-    def test_quota_first_paint_matches_javascript_to_fixed(self):
-        state = self.status(7)
-        state["config"]["display_metric"] = "used"
-        window = dict(display_name="Codex", group="Pro", window="5h", label="5h",
-                      severity="ok", passed_reset=False, used_percent=70.25)
-        state["summary"].update(tightest_quota=window, period_cache_hit_rate=0.7025)
-        item = next(p for p in state["providers"] if p["provider"] == "codex")
-        item.update(status="ok", quota_status="", quota_hint="", quota=dict(
-            source="local_log", tightest=window, groups=[dict(name="Pro", windows=[window])]))
-        with patch.object(self.service, "status_payload", return_value=state):
-            html = quotas.render_quotas_panel("", "", service=self.service)
-        self.assertEqual(html.count('data-percent="70.3"'), 2)
-        self.assertIn('已用 70.3%', html)
-        self.assertIn('value="70.3"', html)
-        self.assertIn('用 70.3%', html)
-        self.assertEqual(quotas._format_pct(0.05), "0.1%")
-        self.assertEqual(quotas._format_pct(70.15), "70.2%")
-        self.assertEqual(quotas._format_pct(99.99), "100%")
-        self.assertEqual(quotas.format_tokens(10_250), "10.3K")
+    def test_mount_only_escapes_context_and_does_not_read_quota_state(self):
+        with patch.object(agent_quota.QuotaService, "status_payload", side_effect=AssertionError("unexpected scan")):
+            html = quotas.render_quotas_panel('a&"<agent>', 'tok"<en>')
+        self.assertIn('data-library="a&amp;&quot;&lt;agent&gt;"', html)
+        self.assertIn('data-csrf="tok&quot;&lt;en&gt;"', html)
+        self.assertIn('translate="no"', html)
+        self.assertIn('type="module" src="/js/quotas/main.js"', html)
+        self.assertNotIn("data-chart", html)
+        self.assertNotIn("quota-kpi", html)
 
-    def test_quota_range_uses_visible_label_with_separate_description(self):
-        state = self.status(7)
-        with patch.object(self.service, "status_payload", return_value=state):
-            html = quotas.render_quotas_panel("", "", service=self.service)
-        for text, description in (("近 7 天", "统计近 7 天"), ("近 30 天", "统计近 30 天"), ("全部", "全部时间")):
-            self.assertIn(f'aria-description="{description}">{text}</button>', html)
-
-    def test_missing_quota_percentage_does_not_become_a_zero_meter(self):
-        state = self.status(7)
-        state["summary"]["period_cache_hit_rate"] = None
-        window = dict(display_name="Codex", group="Pro", window="5h", label="5h",
-                      severity="ok", passed_reset=False)
-        state["summary"]["tightest_quota"] = window
-        item = next(p for p in state["providers"] if p["provider"] == "codex")
-        item.update(status="ok", quota_status="", quota_hint="", quota=dict(
-            source="local_log", tightest=window, groups=[dict(name="Pro", windows=[window])]))
-        with patch.object(self.service, "status_payload", return_value=state):
-            for metric in ("used", "remaining"):
-                state["config"]["display_metric"] = metric
-                for value in (None, float("nan"), float("inf")):
-                    with self.subTest(metric=metric, value=value):
-                        window[metric + "_percent"] = value
-                        html = quotas.render_quotas_panel("", "", service=self.service)
-                        self.assertNotIn("data-percent=", html)
-                        self.assertNotIn('class="quota-inline-bar', html)
-                        self.assertEqual(html.count('<strong>—</strong>'), 2)
-                        self.assertIn('Pro · 5h</span><b>—</b>', html)
-            state["summary"]["tightest_quota"] = {"display_name": "Balance only"}
-            self.assertIn("<small>Balance only</small>", quotas.render_quotas_panel("", "", service=self.service))
+    def test_native_usage_formatting(self):
+        # Node is optional for the Python runtime. The CI and desktop toolchains
+        # provide a version that detects native ES modules in .js files.
+        node = shutil.which("node")
+        if not node or subprocess.call([node, "-e", """
+            const [major, minor] = process.versions.node.split('.').map(Number);
+            process.exit(major > 22 || (major === 22 && minor >= 7) ? 0 : 1);
+        """]):
+            self.skipTest("requires Node 22.7+ for ES module syntax detection")
+        check = subprocess.run([node, "--test", "tests/quotas.test.mjs"], cwd=ROOT, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        self.assertEqual(check.returncode, 0, check.stdout)
 
     def test_projection_does_not_trigger_second_scan(self):
         agent_quota.update_config(home=self.home, lookback_days=30)
@@ -210,6 +201,7 @@ class WorkspaceTemplates(IsolatedWorkspace):
                     self.assertLess(page.index('src="/appearance.js"'), page.index('href="/style.css"'))
                     self.assertNotIn('<script src="http', page)
                     self.assertNotIn(" style=", page)
+                    self.assertEqual(page.count('/js/quotas/main.js'), int(args.get("view") == "quotas"))
 
     def test_preview_does_not_repoint_client_launchers(self):
         self.assertNotIn('class="preview-label"', self.show())
@@ -240,21 +232,32 @@ class WorkspaceTemplates(IsolatedWorkspace):
         self.assertEqual(list(target.iterdir()), [sentinel])
 
     def test_first_launch_separates_coverage_from_network_opt_in(self):
-        html = self.show(view="quotas")
-        self.assertIn('data-enabled="0"', html)
-        self.assertIn("联网查询 Antigravity 额度", html)
-        self.assertNotRegex(html, r'name="agy_usage_enabled"[^>]*checked')
-        self.assertNotIn('id="quota-agy-hint"', html)
-        self.assertNotIn('id="quota-refresh-all"', html)
+        with patch.object(agent_quota.QuotaService, "_scan_incremental", side_effect=AssertionError("scan")), \
+                patch("agent_quota._query_agy", side_effect=AssertionError("network")):
+            html = self.show(view="quotas")
+            state = agent_quota.QuotaService(home=self.home).web_payload(scan=True)
+        self.assertIn('id="quotas-root"', html)
+        self.assertNotIn("data-enabled=", html)
+        self.assertFalse(state["config"]["enabled"])
+        self.assertFalse(state["config"]["agy_usage_enabled"])
+        self.assertEqual(state["mode"], "local_only")
 
     def test_assets_ship_in_source_and_cli(self):
         files = {str(p.relative_to(ROOT)) for kind in ("styles", "js")
-                 for p in (ROOT / "manager" / kind).glob("*") if p.suffix in {".css", ".js"}}
+                 for p in (ROOT / "manager" / kind).rglob("*") if p.suffix in {".css", ".js"}}
         files.add("manager/ui/chrome.py")
         self.assertFalse(files.difference(PUBLIC_FILES))
         self.assertFalse(files.difference(CLI_FILES))
         script = assets.load_script()
-        self.assertLess(script.index(b"window.drawQuotaCharts = "), script.index(b"window.drawQuotaCharts(trendWrap"))
+        self.assertNotIn(b"/api/quotas", script)
+        self.assertNotIn(b"window.drawQuotaCharts", script)
+        modules = {p.resolve() for p in (ROOT / "manager/js/quotas").glob("*.js")}
+        self.assertEqual(modules, set(assets.QUOTA_MODULES.values()))
+        for url, module in assets.QUOTA_MODULES.items():
+            self.assertEqual(url, "/js/quotas/" + module.name)
+            self.assertNotIn(module.read_bytes(), script)
+            for name in re.findall(r"""from ['"]\./([^'"]+)['"]""", module.read_text()):
+                self.assertIn("/js/quotas/" + name, assets.QUOTA_MODULES)
         for desktop in (False, True):
             css = assets.load_style(desktop=desktop)
             self.assertTrue(css.startswith(b"@layer app, theme;"))

@@ -6,6 +6,11 @@
     padding-block: 4px 20px;
   }
 
+  :root:lang(en) .quota-load [lang="zh-CN"],
+  :root:not(:lang(en)) .quota-load [lang="en"] { display: none; }
+  .quota-load { color: var(--text-secondary); }
+  .quota-load .btn { margin-inline-start: 12px; }
+
   /* Minimal toolbar: segmented range switcher left, actions right */
   .quota-toolbar {
     display: flex;
@@ -289,92 +294,6 @@
 
   .quota-model-table { margin: 0; background: var(--surface); border-radius: var(--radius-sm); }
   .quota-model-table code { font-size: 12px; }
-
-  /* Compact trend chart */
-  .quota-trend-box {
-    display: grid;
-    gap: 10px;
-    padding: 12px 16px;
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    border: 1px solid var(--line);
-  }
-
-  .quota-section-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  .quota-section-head h2 { font-size: 13.5px; font-weight: 600; margin: 0; }
-  .quota-section-head span { font-size: 12.5px; color: var(--text-secondary); }
-
-  .quota-trend-grid {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(20px, 1fr);
-    gap: 6px;
-    align-items: end;
-  }
-
-  .quota-trend-col {
-    display: grid;
-    gap: 3px;
-    justify-items: center;
-  }
-
-  .quota-trend-bar-wrap {
-    inline-size: 100%;
-    max-inline-size: 26px;
-    block-size: 48px;
-    display: flex;
-    align-items: flex-end;
-    justify-content: center;
-    background: var(--surface-subtle);
-    border-radius: 5px;
-    overflow: hidden;
-  }
-
-  .quota-trend-bar {
-    inline-size: 100%;
-    background: var(--primary);
-    border-radius: 5px 5px 0 0;
-    transition: height 0.2s ease;
-  }
-  .quota-h0 { block-size: 0%; }
-  .quota-h1 { block-size: 5%; }
-  .quota-h2 { block-size: 10%; }
-  .quota-h3 { block-size: 15%; }
-  .quota-h4 { block-size: 20%; }
-  .quota-h5 { block-size: 25%; }
-  .quota-h6 { block-size: 30%; }
-  .quota-h7 { block-size: 35%; }
-  .quota-h8 { block-size: 40%; }
-  .quota-h9 { block-size: 45%; }
-  .quota-h10 { block-size: 50%; }
-  .quota-h11 { block-size: 55%; }
-  .quota-h12 { block-size: 60%; }
-  .quota-h13 { block-size: 65%; }
-  .quota-h14 { block-size: 70%; }
-  .quota-h15 { block-size: 75%; }
-  .quota-h16 { block-size: 80%; }
-  .quota-h17 { block-size: 85%; }
-  .quota-h18 { block-size: 90%; }
-  .quota-h19 { block-size: 95%; }
-  .quota-h20 { block-size: 100%; }
-
-  .quota-trend-val {
-    font-size: 10.5px;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    min-block-size: 14px;
-  }
-  .quota-trend-day {
-    font-size: 11px;
-    color: var(--text-secondary);
-    white-space: nowrap;
-  }
 
   .quota-foot-line {
     margin: 0;

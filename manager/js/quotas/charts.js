@@ -1,103 +1,36 @@
-// Quota chart rendering. Only local aggregates supplied by the quota page.
-(() => {
-  const one = (selector, from = document) => from.querySelector(selector);
-  const make = (tag, cls, text) => {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined) n.textContent = text;
-    return n;
-  };
-  const svg = (tag, attributes, value) => {
-    const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [key, val] of Object.entries(attributes)) n.setAttribute(key, val);
-    if (value != null) n.textContent = value;
-    return n;
-  };
+// The chart's selection, keyboard cursor and resize observer belong to this mount.
+import { node as make, icon, svg, choiceGroup } from './controls.js';
+import { exact, tokens } from './format.js';
+
+export function createCharts(main, wrap) {
+  const one = selector => main.querySelector(selector);
   const compact = n => {
     for (const [scale, suffix] of [[1e9,'B'],[1e6,'M'],[1e3,'K']])
       if (n >= scale) return Number((n / scale).toFixed(2)) + suffix;
     return String(n);
   };
-  const icon = d => {
-    const i = svg('svg', {viewBox:'0 0 24 24', width:18, height:18, fill:'none', stroke:'currentColor',
-      'stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true});
-    i.append(svg('path',{d}));
-    return i;
-  };
-  const symbols = window.__umemUi.agentSymbols;
-  for(const toggle of document.querySelectorAll('.quota-check-group input[name^=provider_]')){
-    const name=toggle.name.slice(9);
-    if(!symbols[name])continue;
-    const mark=make('span','provider-icon');
-    mark.dataset.id=name;mark.append(icon(symbols[name]));
-    toggle.after(mark);
-  }
-  const main = one('#quotas-root[data-enabled="1"]');
-  if (!main) return;
-  const refresh = one('#quota-refresh-all');
-  const glyphs = ['M13 2 4 14h7l-1 8 10-12h-8Z','M5 19v-7m7 7V4m7 15V8',
-    'M20 10a8 8 0 1 1-4.3-5.1M21 4l-9 9-3-3','M3 17a10 10 0 1 1 18 0M12 14l5-5M9 18h6'];
-  function decorate() {
-    for (const row of main.querySelectorAll('[data-quota-row]')) {
-      const name = one('.qr-name',row);
-      if (!name || one('.provider-icon',name)) continue;
-      const badge = make('span','provider-icon');
-      badge.append(icon(symbols[row.dataset.quotaRow] || glyphs[1]));
-      name.prepend(badge);
-    }
-    main.querySelectorAll('.quota-kpi').forEach((k,i) => {
-      if (one('svg', k)) return;
-      one('span', k).prepend(icon(glyphs[i]));
-      if (k.hasAttribute('data-percent')) {
-        const meter = svg('svg', {class:'kpi-meter',viewBox:'0 0 48 48','aria-hidden':true,fill:'none','stroke-width':4});
-        const circle = {cx:24,cy:24,r:21,pathLength:100};
-        const percent = Math.max(0, Math.min(100, Number(k.dataset.percent)));
-        meter.append(svg('circle', circle));
-        if (percent) meter.append(svg('circle', {...circle, 'stroke-dasharray':percent+' 100'}));
-        k.append(meter);
-      }
-      const note = one('small', k);
-      note.title = note.textContent;
-      if (i === 3) note.textContent = note.title.replace('Antigravity · ', 'AGY · ').replace('Gemini Models', 'Gemini');
-    });
-    main.querySelectorAll('.quota-seg-btn').forEach(b => b.setAttribute('aria-pressed',b.classList.contains('is-active')));
-  }
-  const settings = one('#quota-settings-details');
-  one('summary', settings).prepend(icon('M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0'));
-  document.addEventListener('pointerdown', e => { if (!settings.contains(e.target)) settings.open = false; });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && settings.open) { settings.open = false; one('summary',settings).focus(); }
-  });
-  const syncIcon = () => {
-    if (one('svg', refresh)) return;
-    refresh.prepend(icon('M20 5v5h-5M4 19v-5h5M20 10A8 8 0 0 0 5 8m-1 6a8 8 0 0 0 15 2'));
-  };
-  syncIcon();
-  new MutationObserver(syncIcon).observe(refresh,{childList:true});
-  settings.addEventListener('focusout', e=>{
-    if(e.relatedTarget&&!settings.contains(e.relatedTarget))settings.open=false;
-  });
-  const close=make('button','icon-btn close-settings');
-  close.type='button';close.setAttribute('aria-label','收起用量设置');
-  close.append(icon('M6 6l12 12M18 6 6 18'));
-  close.onclick=()=>{settings.open=false;one('summary',settings).focus();};
-  one('h2',settings).append(close);
   let selected = '', previous = '', observer, inspected, chartKind='line';
   try {if(localStorage.getItem('umem-quota-kind')==='bars')chartKind='bars';}catch{}
   const shortName = id => ({codex:'Codex',antigravity:'Antigravity',claude:'Claude Code',deepseek:'DeepSeek'})[id] || id;
-  window.drawQuotaCharts = (wrap, state) => {
-    decorate();
+  function linkRows() {
+    for (const row of main.querySelectorAll('[data-quota-row]')) {
+      row.classList.toggle('is-linked', row.dataset.quotaRow === selected);
+    }
+  }
+  function draw(state, fmt) {
+    const { t } = fmt;
     const rows = state.period_trend || state.daily_trend || [];
     const monthly = Array.isArray(state.period_trend) && !state.config.lookback_days;
     const agents = state.providers.filter(a => a.enabled).map(a => ({id:a.provider, count:a.period.total_tokens || 0}));
     const days = state.config.lookback_days;
-    const key = JSON.stringify([rows,agents,days]);
+    const key = JSON.stringify([rows, agents, days, fmt.language]);
     if (previous) one('#quota-summary').classList.add('has-loaded');
     if (key === previous) {
-      one('[data-quota-row="' + selected + '"]')?.classList.add('is-linked');
+      linkRows();
       return;
     }
     previous = key;
+    const clearFocused = document.activeElement === one('.plot-clear');
     const graphFocused = document.activeElement === one('.plot-graph');
     const modeFocus = document.activeElement?.dataset.chartKind;
     const oldFocus = wrap.contains(document.activeElement) ? document.activeElement.dataset.series : null;
@@ -107,12 +40,12 @@
     const trend = make('section','plot-panel');
     const header = make('div','plot-header');
     const subtitle = make('span','plot-stat');
-    const clear = make('button','plot-clear','显示全部');
+    const clear = make('button','plot-clear',t('showAll'));
     clear.type='button';
     clear.onclick = () => { select(''); graph.focus(); };
     const modes=make('div','layout-switch plot-choice');
-    modes.setAttribute('role','group');
-    modes.setAttribute('aria-label','趋势图类型');
+    choiceGroup(modes);
+    modes.setAttribute('aria-label',t('chartType'));
     const switcher=(kind,name,path)=>{
       const button=make('button','icon-btn');
       button.type='button';button.title=name;
@@ -127,14 +60,14 @@
       };
       modes.append(button);return button;
     };
-    const line=switcher('line','折线趋势','M3 18l6-7 4 3 8-10M3 21h18');
-    const stacked=switcher('bars','分客户端堆叠柱形图','M4 20h3V8H4zM11 20h3V4h-3zM18 20h3V11h-3zM4 13h3m4-3h3m4 5h3');
-    const heading=monthly?'月度趋势':'近 ' + rows.length + ' 天趋势';
+    const line=switcher('line',t('line'),'M3 18l6-7 4 3 8-10M3 21h18');
+    const stacked=switcher('bars',t('bars'),'M4 20h3V8H4zM11 20h3V4h-3zM18 20h3V11h-3zM4 13h3m4-3h3m4 5h3');
+    const heading=monthly?t('monthly'):t('trendDays', rows.length);
     header.append(make('h2','',heading),subtitle,clear,modes);
     const graph = make('div','plot-graph');
     const share = make('section','share-panel');
     const shareTitle = make('div','plot-header');
-    shareTitle.append(make('h2','','用量占比'),make('span','plot-stat',days ? '近 '+days+' 天' : '全部时间'));
+    shareTitle.append(make('h2','',t('share')),make('span','plot-stat',days ? fmt.range(days) : t('allTime')));
     const shareBody = make('div','share-body');
     const wheel = make('div','share-wheel');
     const ring = svg('svg',{viewBox:'0 0 140 140','aria-hidden':true});
@@ -144,6 +77,8 @@
     const info = make('div','wheel-label'), amount=make('strong'), unit=make('span');
     info.append(amount,unit);wheel.append(ring,info);
     const legend = make('div','share-legend');
+    choiceGroup(legend);
+    legend.setAttribute('aria-label', t('share'));
     const items=[];
     let start=0;
     for (const a of agents) {
@@ -155,11 +90,11 @@
       const btn = make('button','share-agent');
       btn.type='button';
       btn.dataset.series=a.id;
-      btn.title=shortName(a.id)+' · '+a.count.toLocaleString()+' Token';
-      btn.setAttribute('aria-description',a.count.toLocaleString()+' Token，点按筛选趋势图');
+      btn.title=shortName(a.id)+' · '+t('tokenCount', exact(a.count));
+      btn.setAttribute('aria-description',t('filter', exact(a.count)));
       btn.append(make('i'),make('span','',shortName(a.id)),make('b','',!sum?'—':part>0 && part<0.1?'<0.1%':part.toFixed(1)+'%'));
       btn.onclick=arc.onclick=() => select(a.id===selected?'':a.id);
-      const highlight = () => { amount.textContent=compact(a.count);unit.textContent=shortName(a.id);arc.classList.add('hovering'); };
+      const highlight = () => { amount.textContent=tokens(a.count);unit.textContent=shortName(a.id);arc.classList.add('hovering'); };
       const reset = () => { arc.classList.remove('hovering');center(); };
       for (const el of [btn,arc]) {
         el.addEventListener('pointerenter',highlight);
@@ -168,13 +103,13 @@
       legend.append(btn);
       items.push({a,arc,btn});
     }
-    if (!items.length) legend.append(make('span','plot-stat','未启用客户端'));
+    if (!items.length) legend.append(make('span','plot-stat',t('noClients')));
     shareBody.append(wheel,legend);share.append(shareTitle,shareBody);
     trend.append(header,graph);wrap.replaceChildren(trend,share);
     function center() {
       const picked = agents.find(a=>a.id===selected);
-      amount.textContent = compact(picked ? picked.count : sum);
-      unit.textContent = picked ? shortName(picked.id) : 'Token';
+      amount.textContent = tokens(picked ? picked.count : sum);
+      unit.textContent = picked ? shortName(picked.id) : t('tokenUnit');
     }
     function select(id) {
       selected=id;center();
@@ -183,7 +118,7 @@
         arc.classList.toggle('faded',!!id && id!==a.id);
         btn.setAttribute('aria-pressed',id===a.id);
       }
-      main.querySelectorAll('[data-quota-row]').forEach(row=>row.classList.toggle('is-linked',row.dataset.quotaRow===id));
+      linkRows();
       plot();
     }
     // The graph is one focusable control; a keyboard user can inspect every bucket
@@ -193,14 +128,14 @@
     function plot(resizing = false) {
       const values=rows.map(r=>Number(selected?r.by_provider?.[selected]||0:r.total_tokens));
       const total=values.reduce((sum,v)=>sum+v,0);
-      const label=(selected?shortName(selected):'合计')+' · '+compact(total);
+      const label=(selected?shortName(selected):t('total'))+' · '+tokens(total);
       subtitle.textContent=label;
       graph.dataset.id=selected;
       const bars=chartKind==='bars';
       line.setAttribute('aria-pressed',String(!bars));
       stacked.setAttribute('aria-pressed',String(bars));
       if(!rows.length) {
-        graph.replaceChildren(make('p','graph-empty','暂无用量记录'));
+        graph.replaceChildren(make('p','graph-empty',t('noUsage')));
         return;
       }
       const W=Math.max(210,graph.clientWidth),H=graph.clientHeight||172;
@@ -281,14 +216,14 @@
         const row=rows[i];
         inspected=row.iso_date;
         const date=row.iso_date||row.date;
-        const exact=values[i].toLocaleString()+' Token';
-        const detail=[date,exact];
+        const quantity=t('tokenCount', exact(values[i]));
+        const detail=[date,quantity];
         const heading=make('div','tip-total');
-        heading.append(make('span','',date),make('strong','',exact));
+        heading.append(make('span','',date),make('strong','',quantity));
         hint.replaceChildren(heading);
         for(const a of agents){
           if(selected && a.id!==selected)continue;
-          const amount=Number(row.by_provider?.[a.id]||0).toLocaleString();
+          const amount=exact(row.by_provider?.[a.id] ?? 0);
           const entry=make('div','tip-series');
           entry.dataset.id=a.id;
           entry.append(make('i'),make('span','',shortName(a.id)),make('b','',amount));
@@ -309,7 +244,7 @@
       };
       graph.tabIndex=0;
       graph.setAttribute('role','slider');
-      graph.setAttribute('aria-label',(selected?shortName(selected):'全部客户端')+(monthly?' 每月用量':' 每日用量'));
+      graph.setAttribute('aria-label',t(monthly ? 'monthlyUsage' : 'dailyUsage', selected ? shortName(selected) : t('allClients')));
       graph.setAttribute('aria-valuemin',0);
       graph.setAttribute('aria-valuemax',values.length-1);
       graph.onpointermove=e=>point(gap>0?Math.round((e.clientX-graph.getBoundingClientRect().left-X(0))/gap):0);
@@ -331,8 +266,10 @@
       if (width!==graph.clientWidth) { width=graph.clientWidth;plot(true); }
     });
     observer.observe(graph);
-    if(graphFocused)graph.focus({preventScroll:true});
+    if (clearFocused && !clear.hidden) clear.focus({preventScroll:true});
+    if (graphFocused && rows.length) graph.focus({preventScroll:true});
     if(modeFocus)(modeFocus==='bars'?stacked:line).focus({preventScroll:true});
     if(oldFocus) items.find(i=>i.a.id===oldFocus)?.btn.focus({preventScroll:true});
-  };
-})();
+  }
+  return { draw, destroy: () => observer?.disconnect() };
+}
