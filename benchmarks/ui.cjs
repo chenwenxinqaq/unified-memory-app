@@ -76,6 +76,10 @@ class Scenario {
     page.setDefaultTimeout(6000);
     page.on("pageerror", e => this.report.errors.push("JavaScript: " + e.message));
     page.on("response", response => {
+      if (response.status() === 404 && response.request() === this.unmountedCommand) {
+        this.report.tests.palette_missing = true;
+        return;
+      }
       if (response.status() === 409 && response.request() === this.rejectedSave) {
         this.report.tests.rejected_save = true;
         return;
@@ -674,6 +678,7 @@ class Scenario {
     });
     if (this.size.type === "desktop") await this.step("update_notice", () => this.checkUpdateNotice());
     await this.step("layout", () => this.checkLayout());
+    if (this.size.type === "desktop") await this.step("commands", () => this.commands());
     if (this.size.width === 730) await this.step("preview_resize", () => this.checkPreviewResize());
     await this.step("read", async () => {
       await this.go();
@@ -1211,6 +1216,46 @@ class Scenario {
     tests.review_save = (await page.locator("body").innerText()).includes(text + " 已核对");
   }
 
+  async commands() {
+    const { page, report: { tests } } = this;
+    const input = page.locator('.cmdk-dialog[open] input');
+    const active = page.locator('.cmdk-item[aria-selected=true]');
+    const open = async () => {
+      await page.locator('.omnibox').click();
+      await active.waitFor();
+    };
+    await this.go({library:'design'});
+    await open();
+    tests.palette_readonly = await input.evaluate(el => el === document.activeElement) &&
+      !await page.locator('.cmdk-item[href*="view=new"]').count() &&
+      await page.locator('.cmdk-item[data-kind=action]').evaluateAll(items =>
+        items.length >= 3 && items.every(item => new URL(item.href).searchParams.get('library') === 'design'));
+    await page.keyboard.press('ArrowUp');
+    tests.palette_wrap = await active.evaluate(el => el.matches(':last-child') &&
+      el.id === document.querySelector('.cmdk-input').getAttribute('aria-activedescendant'));
+    await page.keyboard.press('Escape');
+    tests.palette_restore = await page.locator('.omnibox:focus').isVisible();
+    await this.go();
+    await open();
+    const target = page.url();
+    await input.fill('青禾');
+    await input.press('Enter');
+    await page.locator('.cmdk-item .search-mark').first().waitFor();
+    tests.palette_no_stale = target === page.url() &&
+      await active.locator('.search-mark').first().innerText() === '青禾';
+    const commands = url => url.pathname === '/api/commands';
+    await page.route(commands, route => {
+      this.unmountedCommand = route.request();
+      return route.fulfill({status:404, json:{error:'unknown_library'}});
+    }, {times:1});
+    await input.fill('x');
+    await page.locator('.cmdk-empty').filter({hasText:'记忆库已变化'}).waitFor();
+    tests.palette_changed = !!tests.palette_missing && !await active.count() && await input.getAttribute('aria-activedescendant') === null;
+    await input.fill('客户端接入');
+    await page.locator('.cmdk-item[data-kind="action"][href*="view=clients"]').waitFor();
+    await page.keyboard.press('Escape');
+  }
+
   async language() {
     const { page, report: { tests } } = this;
     const select = async lang => {
@@ -1287,6 +1332,19 @@ class Scenario {
       await select("en") && await receipt.innerText() === "Skill enabled and synced to connected clients.";
     await this.go({tab:"skills", notice:"skill_disabled"});
     tests.skill_disabled = await receipt.innerText() === "Skill disabled and removed from connected clients.";
+    if (this.size.type === "desktop") {
+      await page.keyboard.press("Control+k");
+      await page.locator(".cmdk-input").fill("Local library");
+      const local = page.locator('.cmdk-item[data-kind="action"] .cmdk-item-sub');
+      await local.first().waitFor();
+      tests.palette_local = (await local.allTextContents()).join('|') === 'Write to Local library|Local library';
+      await page.locator(".cmdk-input").fill("Sharing & Git");
+      const command = page.locator('.cmdk-item[data-kind="action"][href*="view=sync_hub"]');
+      await command.waitFor();
+      tests.palette_en = await command.locator(".cmdk-item-title").innerText() === "Sharing & Git sync";
+      await page.keyboard.press("Enter");
+      await page.waitForURL(url => url.searchParams.get('view') === 'sync_hub');
+    }
     await this.go({ view:"new" });
     const field = this.editor.locator("#body");
     const draft = "新建\n\n# 保存\n\nDraft";

@@ -103,6 +103,7 @@ import * as controls from '../shared/icons.js';
     }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "n") {
       const tag = (event.target && event.target.tagName) ? event.target.tagName.toLowerCase() : "";
+      if (document.querySelector("dialog[open]")) return;
       if (tag === "input" || tag === "textarea" || tag === "select") return;
       event.preventDefault();
       newMemory();

@@ -321,6 +321,51 @@ class EnvironmentNavigationTests(unittest.TestCase):
             self.assertIn("新版", page)
             self.assertIn("公开版", page)
 
+    def test_native_commands_match_legacy_visibility_and_reject_ambiguous_libraries(self):
+        self.start()
+        from tests.native_page import view
+        menu = json.loads(self.fetch("/api/commands?q=Case")[1])
+        old = json.loads(self.fetch("/quick_search?q=Case&all_actions=1")[1])
+        self.assertEqual([{k: v for k, v in hit.items() if k != "library_key"} for hit in menu["items"]],
+                         old["items"])
+        self.assertTrue(all(hit["library_key"] == "primary" for hit in menu["items"]))
+        self.assertNotIn("Case Beta", json.dumps(menu))
+        self.assertNotIn("Case B-note", json.dumps(menu))
+        self.assertIn("Case portable", json.dumps(menu))
+        self.assertIn("Case driver", json.dumps(menu))
+        self.assertIn("entry=note", json.dumps(menu))
+        self.assertEqual([row["href"] for row in menu["actions"]], [row["href"] for row in old["actions"]])
+        self.assertEqual([a["name"] for a in menu["actions"]], ["new", "activity", "clients", "sync_hub", "skills", "index"])
+        self.assertEqual(json.loads(self.fetch("/quick_search?q=Case")[1])["actions"], [])
+        default = dict(menu, label="统一本地记忆", items=[], query="Local library")
+        self.assertEqual(view("commands", default, lang="en").count('data-kind="action"'), 2)
+        self.assertNotIn('data-kind="action"', view("commands", dict(default, library="team"), lang="en"))
+        hits = [dict(menu["items"][0], library="统一本地记忆", library_key=key) for key in ("primary", "team")]
+        en = view("commands", dict(menu, items=hits), lang="en")
+        self.assertIn('class="cmdk-item-meta">Local library</span>', en)
+        self.assertIn('class="cmdk-item-meta">统一本地记忆</span>', en)
+        menu["items"][0]["title"] = "<img> Case"
+        html = view("commands", menu)
+        self.assertIn("&lt;img&gt;", html)
+        self.assertNotIn("<img>", html)
+        self.assertIn('class="search-mark">Case</mark>', html)
+        self.assertNotIn('data-kind="action"', html)
+        for suffix, status in (("?library=unknown", 404), ("?library=primary&library=team", 400),
+                               ("?q=&q=a", 400), ("?" + "&".join(["field=x"] * 9), 400)):
+            with self.subTest(suffix=suffix), self.assertRaises(HTTPError) as caught:
+                self.fetch("/api/commands"+suffix)
+            self.assertEqual(caught.exception.code, status)
+        for header, reason in (("Origin", "origin"), ("Host", "host")):
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(Request(self.base + "/api/commands", headers={header: "example.invalid"}), timeout=5)
+            self.assertEqual(caught.exception.code, 403)
+            self.assertEqual(json.load(caught.exception), {"error": reason})
+        with patch("environment_scope.request_environment", side_effect=ValueError("unavailable")):
+            with self.assertRaises(HTTPError) as caught:
+                self.fetch("/api/commands")
+        self.assertEqual(caught.exception.code, 503)
+        self.assertEqual(json.load(caught.exception), {"error": "environment"})
+
     def test_list_json_and_background_overview_do_not_expose_bodies_or_out_of_scope_entries(self):
         self.start()
         from tests.native_page import state, view

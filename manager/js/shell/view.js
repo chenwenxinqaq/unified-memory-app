@@ -1,3 +1,4 @@
+import { modifier } from '../shared/search.js';
 import { query } from '../shared/dom.js';
 import { blockedEditorTitle } from '../shared/read-errors.js';
 import { layerName } from '../shared/format.js';
@@ -15,7 +16,7 @@ function trailTitle({screen, filters, blocked}) {
   return t(filters.lens || 'library');
 }
 
-function header(data, {h, link, button, glyph}, modifier) {
+function header(data, {h, link, button, glyph}) {
   const {library, label, screen} = data;
   const up = parent(screen);
   const origin = data.parent ? query(data.parent) : destination(library, up);
@@ -46,8 +47,7 @@ function dock({library, screen}, {h, link, button, glyph}) {
 }
 
 export function render(data, ui, csrf) {
-  const modifier = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform) ? '⌘' : 'Ctrl';
-  return [ui.link('#'+data.skip, t('skip'), 'skip', {translate:'no'}), rail(data, ui, csrf), header(data, ui, modifier),
+  return [ui.link('#'+data.skip, t('skip'), 'skip', {translate:'no'}), rail(data, ui, csrf), header(data, ui),
     ui.button('', 'wb-scrim', {type:'button', 'aria-label':t('dismiss'), tabindex:-1, translate:'no'}),
     dock(data, ui), displayDialog(ui,modifier), !data.desktop && updateDialog(ui)];
 }

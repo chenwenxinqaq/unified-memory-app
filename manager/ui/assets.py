@@ -28,6 +28,7 @@ THEME_STYLES = ("bento.css",)
 MODULE_NAMES = {
     "activity": ('health', 'i18n', 'main', 'trend', 'usage', 'view'),
     "clients": ('changes', 'components', 'dialog', 'filters', 'i18n', 'main', 'sessions', 'setup-i18n', 'view'),
+    "commands": ('i18n', 'main', 'view'),
     "conflicts": ('i18n', 'main', 'view'),
     "editor": ('i18n', 'main', 'preview', 'toolbar', 'view'),
     "inbox": ('i18n', 'main', 'view'),
@@ -38,7 +39,7 @@ MODULE_NAMES = {
     "rules": ('main', 'view'),
     "share": ('i18n', 'setup', 'view'),
     "shared": ('clipboard', 'detail', 'diff', 'dom', 'drafts', 'format', 'forms', 'i18n', 'icons', 'import', 'layers', 'markdown', 'messages', 'page', 'read-errors', 'reference', 'search', 'signals', 'sync', 'time'),
-    "shell": ('chrome', 'dialogs', 'display', 'en', 'i18n', 'illustrations', 'language', 'library', 'main', 'mount', 'palette', 'platform', 'rail', 'reading-position', 'sync', 'updater', 'view'),
+    "shell": ('chrome', 'dialogs', 'display', 'en', 'i18n', 'illustrations', 'language', 'library', 'main', 'mount', 'platform', 'rail', 'reading-position', 'sync', 'updater', 'view'),
     "skills": ('i18n', 'main', 'view'),
     "sync": ('forms', 'i18n', 'main', 'view'),
     "upkeep": ('i18n', 'main', 'view'),

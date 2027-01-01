@@ -4,7 +4,7 @@ import './mount.js';
 import './chrome.js';
 import './library.js';
 import './dialogs.js';
-import './palette.js';
+import '../commands/main.js';
 import './sync.js';
 import './updater.js';
 import './illustrations.js';

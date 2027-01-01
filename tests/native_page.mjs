@@ -32,7 +32,8 @@ globalThis.window = {__umemUi:{}};
 const {page, data, csrf, lang, part} = JSON.parse(readFileSync(0, 'utf8'));
 if (!/^[a-z_]+$/.test(page)) throw new Error('Unknown page');
 const view = await import('../manager/js/' + page + '/view.js');
-const ui = createView('zh-CN');
+// The palette filters localized text, so its controller rebuilds on a language change.
+const ui = createView(page === 'commands' ? lang : 'zh-CN');
 const tree = view[part](data, ui, csrf);
 ui.localize(lang);
 process.stdout.write([tree].flat(Infinity).filter(Boolean).map(serialize).join(''));

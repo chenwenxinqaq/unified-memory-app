@@ -94,6 +94,7 @@ from unimem.app.sync_status import display_remote_url  # noqa: E402
 from ui.assets import MODULES  # noqa: E402
 from ui.chrome import glyph  # noqa: E402
 from unimem.app.review_service import review_proposal  # noqa: E402
+from unimem.app.commands import command_state, legacy_commands  # noqa: E402
 from unimem.app.editor import preview_state  # noqa: E402
 from unimem.app.reader import scope_target  # noqa: E402
 from unimem.app.workspace import STARTERS, summary_state  # noqa: E402
@@ -349,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
                 expected = getattr(self.server, "environment_id", None)
                 stack.enter_context(environment_scope.request_environment(expected))
             except (OSError, ValueError):
-                if urlsplit(getattr(self, "path", "")).path == "/api/page":
+                if urlsplit(getattr(self, "path", "")).path.startswith("/api/"):
                     return self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "environment"})
                 self.respond(HTTPStatus.SERVICE_UNAVAILABLE,
                              f"环境编号无效或已变化，已暂停记忆读写。请检查 {environment_scope.identity_source()} 后重启管理端。",
@@ -360,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.known_host():
-            if urlsplit(self.path).path == "/api/page":
+            if urlsplit(self.path).path.startswith("/api/"):
                 return self.respond_json(HTTPStatus.FORBIDDEN, {"error": "host"})
             self.respond(HTTPStatus.FORBIDDEN, "地址无效。", "text/plain; charset=utf-8")
             return
@@ -390,17 +391,17 @@ class Handler(BaseHTTPRequestHandler):
         self._run_for_environment(self._get, url)
 
     def _get(self, url):
-        if url.path == "/quick_search":
-            self.handle_quick_search(parse_qs(url.query, max_num_fields=8))
-            return
-        if url.path == "/version_diff":
+        if url.path in {"/api/commands", "/quick_search", "/version_diff"}:
             try:
-                params = parse_qs(url.query, max_num_fields=6)
+                params = parse_qs(url.query, max_num_fields=6 if url.path == "/version_diff" else 8, keep_blank_values=True)
             except ValueError:
                 return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request"})
             if any(len(values) != 1 for values in params.values()):
                 return self.respond_json(HTTPStatus.BAD_REQUEST, {"error": "ambiguous_request"})
-            self.handle_version_diff(params)
+            if url.path == "/version_diff":
+                self.handle_version_diff(params)
+            else:
+                self.handle_quick_search(params, native=url.path == "/api/commands")
             return
         if url.path == "/sync_progress":
             self.show_sync_progress(parse_qs(url.query).get("job", [""])[0])
@@ -1094,60 +1095,19 @@ class Handler(BaseHTTPRequestHandler):
             jobs.append(status)
         self.respond_json(HTTPStatus.OK, jobs)
 
-    def handle_quick_search(self, params):
-        q = (params.get("q", [""])[0] or "").strip()[:120]
-        active_key = params.get("library", ["primary"])[0]
-        if active_key not in self.libraries:
-            self.respond_json(HTTPStatus.NOT_FOUND, {"error": "记忆库已变化，请刷新后重新选择。"})
-            return
-        items = []
-        active_lib = self.libraries[active_key]
-        # Use the current request's libraries. Reloading mounts halfway through
-        # a search could direct a result or a command to a different library.
-        stores = [lib.store for lib in self.libraries.values()]
-        labels = {lib.library_id: (key, lib.label) for key, lib in self.libraries.items()}
+    def handle_quick_search(self, params, *, native=False):
+        key = params.get("library", ["primary"])[0]
+        if key not in self.libraries:
+            error = "unknown_library" if native else "记忆库已变化，请刷新后重新选择。"
+            return self.respond_json(HTTPStatus.NOT_FOUND, {"error": error})
         try:
-            if q:
-                hits = engine.WorkspaceStore.search_stores(
-                    stores, q, limit=12, include_archived=True, include_expired=True,
-                )
-            else:
-                hits = engine.WorkspaceStore.list_stores(stores, limit=10, include_expired=True)
+            state = command_state(self.libraries, key, params.get("q", [""])[0])
         except (OSError, ValueError):
-            self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "暂时无法检索记忆库，请检查挂载状态。"})
-            return
-        for hit in hits:
-            lib_key, lib_label = labels[hit["library"]]
-            rel_path = hit["path"]
-            target = ({"entry": Path(rel_path).stem} if rel_path.startswith("user-managed/")
-                      else {"topic": rel_path})
-            items.append({
-                "title": hit.get("title") or rel_path,
-                "description": hit.get("description") or hit.get("snippet") or "",
-                "layer": hit.get("layer") or "",
-                "library": lib_label,
-                "ref": rel_path,
-                "href": query(library=lib_key, **target) + "#detail-title",
-                "expired": bool(hit.get("expired")),
-                "fuzzy": hit.get("match") == "fuzzy",
-            })
-        actions = []
-        if not active_lib.is_readonly:
-            actions.append({"title": "新建记忆", "subtitle": f"写入 {active_lib.label}", "href": query(library=active_key, view="new") + "#detail-title", "shortcut": "⌘N"})
-        actions.append({"title": "读写动态与体检", "subtitle": "查看 AI 调用、7 天趋势与一键修复", "href": query(library=active_key, view="activity")})
-        actions.extend(
-            [
-                {"title": "客户端接入", "subtitle": "管理 Claude / Codex / Cursor / Claude Desktop", "href": query(library=active_key, view="clients")},
-                {"title": "共享与 Git 同步", "subtitle": "查看个人同步与团队共享记忆库", "href": query(library=active_key, view="sync_hub")},
-                {"title": "Skills 技能中心", "subtitle": "启用或停用跨客户端共享技能", "href": query(library=active_key, tab="skills")},
-                {"title": "查看 MEMORY.md 规范与索引", "subtitle": active_lib.label, "href": query(library=active_key, view="index") + "#detail-title"},
-            ]
-        )
-        # A localized command palette filters the same permitted actions by translated label.
-        if q and params.get("all_actions") != ["1"]:
-            ql = q.casefold()
-            actions = [a for a in actions if ql in a["title"].casefold() or ql in a["subtitle"].casefold()]
-        self.respond_json(HTTPStatus.OK, {"query": q, "library": active_key, "items": items, "actions": actions})
+            error = "unavailable" if native else "暂时无法检索记忆库，请检查挂载状态。"
+            return self.respond_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": error})
+        if not native:
+            state = legacy_commands(state, all_actions=params.get("all_actions") == ["1"])
+        self.respond_json(HTTPStatus.OK, state)
 
     def handle_version_diff(self, params):
         key = params.get("library", ["primary"])[0]
