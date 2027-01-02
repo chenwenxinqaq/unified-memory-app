@@ -2,6 +2,7 @@ import { t } from './i18n.js';
 
 // Only installed release identifiers select these labels. Never translate remote release notes.
 const highlights = {
+  '0.1.52':'If your custom backend is incompatible, you can use the built-in version without losing your configuration. Upgrading from 0.1.50 or earlier without saved session settings enables cross-project search of connected sources. Turn it off in Clients.',
   '0.1.51':'Switch between Classic and Bento in Display & shortcuts. If you haven’t configured session search, it now searches connected sources across projects by default. Change or disable it in Clients.',
   '0.1.50':'Search links to sections and lines. Documents over 4,000 characters open as summaries. Read by line or use full=true.',
   '0.1.49':'Save defaults in Clients and adjust individual connections. AGY can review silently. Codex prompts no longer interrupt the first review.',

@@ -2,6 +2,7 @@
 
 const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, screen, session, shell } = require('electron');
 const { execFile, spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -291,11 +292,12 @@ function scheduleUpdateChecks() {
   setInterval(run, UPDATE_CHECK_POLL_MS);
 }
 
-function runPostUpgradeSync(current, previous, cli) {
+function runPostUpgradeSync(current, previous, cli, selected) {
   const ctrl = ensureUpdater();
   const warn = () => ctrl.setNotice(postUpgradeNotice(current, previous, 'error', cli));
   try {
-    const { framework, python } = backendSettings();
+    const { framework, python } = selected;
+    verifyScopeRuntime(framework);
     const script = path.join(framework, 'scripts', 'memoryctl.py');
     if (!fs.existsSync(script)) return warn();
     execFile(python, ['-B', script, 'doctor', '--fix', '--json'], {
@@ -324,7 +326,7 @@ function runPostUpgradeSync(current, previous, cli) {
   }
 }
 
-async function handlePostUpdateStartup() {
+async function preparePostUpdate() {
   const ctrl = ensureUpdater();
   const current = app.getVersion();
   const prefs = readPrefs();
@@ -344,15 +346,18 @@ async function handlePostUpdateStartup() {
       fs.appendFileSync(updateLogFile(), `[updater] standalone CLI ${current} ${cli}\n`);
     } catch { /* An unwritable log must not block application startup. */ }
   }
-  if (notice) ctrl.setNotice(check ? postUpgradeNotice(current, from, 'checking', cli) : notice);
-  if (app.isPackaged && previous !== current) {
-    writePrefs({ lastInstalledVersion: current });
-  }
-  consumeUpdateResult(updateResultFile());
-  if (check) {
-    pruneOldUpdateDirs(updateCacheRoot(), '');
-    return () => runPostUpgradeSync(current, from, cli);
-  }
+  // Keep the receipt if the user declines recovery or the manager never listens.
+  return selected => {
+    if (notice) ctrl.setNotice(check ? postUpgradeNotice(current, from, 'checking', cli) : notice);
+    if (app.isPackaged && (previous !== current || prefs.fallbackBackendConfig !== selected.rememberConfig)) {
+      writePrefs({ lastInstalledVersion: current, fallbackBackendConfig: selected.rememberConfig });
+    }
+    consumeUpdateResult(updateResultFile());
+    if (check) {
+      pruneOldUpdateDirs(updateCacheRoot(), '');
+      runPostUpgradeSync(current, from, cli, selected);
+    }
+  };
 }
 
 function registerUpdateIpc() {
@@ -437,25 +442,66 @@ function registerAppearanceIpc() {
   });
 }
 
-function backendSettings() {
-  // Developers and existing CLI installs can point both entry points at the same checkout.
-  const file = path.join(app.getPath('userData'), 'backend.json');
-  const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+function backendSettings(config = {}) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('Invalid backend.json');
+  for (const key of ['framework', 'python']) {
+    if (config[key] != null && (typeof config[key] !== 'string' || !path.isAbsolute(config[key]))) {
+      throw Error(`Invalid backend.json (${key})`);
+    }
+  }
   const framework = path.resolve(config.framework || (app.isPackaged
     ? path.join(process.resourcesPath, 'framework') : path.resolve(__dirname, '..')));
-  const python = config.python || [
-    path.join(process.resourcesPath, 'umem-python'),
+  const bundledPython = path.join(process.resourcesPath, 'umem-python');
+  const candidates = [
+    bundledPython,
     '/opt/homebrew/bin/python3', '/usr/local/bin/python3',
     '/Library/Developer/CommandLineTools/usr/bin/python3', '/usr/bin/python3'
-  ].find(p => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
-  if (!python || !fs.existsSync(path.join(framework, 'manager', 'desktop.html')))
+  ];
+  const executable = p => {
+    try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile(); }
+    catch { return false; }
+  };
+  const python = config.python || (app.isPackaged ? bundledPython : candidates.find(executable));
+  if (!python || !executable(python) || !fs.existsSync(path.join(framework, 'manager', 'desktop.html')))
     throw new Error(localized('未找到桌面后端或可用的 Python 3.9+。请检查程序安装。', 'Desktop backend or Python 3.9+ missing. Check your installation.'));
   verifyScopeRuntime(framework);
   return { framework, python };
 }
 
-function startBackend() {
-  const { framework, python } = backendSettings();
+async function selectBackend() {
+  const file = path.join(app.getPath('userData'), 'backend.json');
+  if (!fs.existsSync(file)) return backendSettings();
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+    return backendSettings(JSON.parse(raw));
+  } catch (error) {
+    if (!app.isPackaged) throw error;
+  }
+  // Never mix an external interpreter with the recovery framework. Check the
+  // installed contract before offering recovery, even for a remembered choice.
+  const bundled = backendSettings();
+  const key = raw === undefined ? null : createHash('sha256').update(raw).digest('hex');
+  if (key && readPrefs().fallbackBackendConfig === key) return { ...bundled, rememberConfig: key };
+  const { response, checkboxChecked } = await messageBox({
+    type: 'warning',
+    message: localized('自定义后端不可用，要用内置版本打开吗？',
+      'The custom backend is unavailable. Open with the built-in version?'),
+    detail: localized(
+      'backend.json 无法读取，或指定的后端不完整、与当前版本不兼容。内置版本会刷新本机启动器，自定义扩展可能不可用。原配置和自定义后端会保留，修复后重启即可重新使用。',
+      'The app cannot read backend.json or use the configured runtime. The built-in version refreshes local launchers. Custom extensions may be unavailable. Your configuration and custom backend are preserved. Restart after fixing them to use them again.'),
+    buttons: [localized('使用内置版本', 'Use Built-in Version'), localized('退出', 'Quit')],
+    defaultId: 0, cancelId: 1,
+    ...(key ? { checkboxLabel: localized('这份配置仍不可用时记住选择',
+      'Remember this choice while this configuration is unavailable') } : {}),
+  });
+  if (response !== 0) return null;
+  return key && checkboxChecked ? { ...bundled, rememberConfig: key } : bundled;
+}
+
+function startBackend({ framework, python }) {
+  // A recovery dialog may have been left open while the installation changed.
+  verifyScopeRuntime(framework);
   const child = spawn(python, [path.join(framework, 'manager', 'manager.py'), '--desktop', '--port', '0'], {
     cwd: framework, env: { ...process.env,
       ...(app.isPackaged ? { UNIFIED_MEMORY_GIT_HOME: path.join(process.resourcesPath, 'git') } : {}),
@@ -633,26 +679,6 @@ async function askLoginItemOnce() {
   setLoginItem(response === 0);
 }
 
-// Older managers predate self-restart. Only probe the local status route,
-// never follow redirects, send cookies, stop a process or replace its files.
-async function warnAboutOldWebManager() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1200);
-  try {
-    const response = await fetch('http://127.0.0.1:8765/cli_update/status',
-      { signal: controller.signal, redirect: 'error', credentials: 'omit' });
-    const size = Number(response.headers.get('content-length'));
-    if (!response.ok || size <= 0 || size > 512 ||
-        !response.headers.get('content-type')?.startsWith('application/json')) return;
-    const {version} = await response.json();
-    if (!/^\d+\.\d+\.\d+$/.test(version) || !isNewerVersion(app.getVersion(), version)) return;
-    await dialog.showMessageBox({ type: 'info', message: localized('检测到旧版 UniMem 网页服务', 'Older UniMem web service detected'),
-      detail: localized(`本机 8765 端口仍在运行 ${version}。保存网页编辑后，在原终端按 Ctrl+C，再运行 umem web --port 8765。`,
-        `Port 8765 still runs ${version}. Save your web edits, press Ctrl+C in the original terminal, then run umem web --port 8765.`) });
-  } catch { /* No running Web manager is normal. */ }
-  finally { clearTimeout(timer); }
-}
-
 async function launch() {
   language = loadAppearance()['umem-ui-language'] || 'zh-CN';
   openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin;
@@ -672,27 +698,28 @@ async function launch() {
     allowClipboardWrite(permission, requestingOrigin)
   ));
   // A custom backend can point at the standalone installation.
-  const verifyClients = await handlePostUpdateStartup();
-  origin = await startBackend();
+  const finishUpdate = await preparePostUpdate();
+  const selected = await selectBackend();
+  if (!selected) return app.quit();
+  origin = await startBackend(selected);
   // The renderer only needs resources from this instance's loopback port.
   isolated.webRequest.onBeforeRequest({ urls: ['http://*/*','https://*/*'] }, (details, callback) => {
     callback({ cancel: new URL(details.url).origin !== origin });
   });
   registerAppearanceIpc();
-  verifyClients?.();
+  finishUpdate(selected);
   registerUpdateIpc();
   installMenu();
   installTray();
   await createWindow();
   askLoginItemOnce().catch(() => {});
   scheduleUpdateChecks();
-  if (app.isPackaged) void warnAboutOldWebManager();
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => showWindow());
+  app.on('second-instance', () => { if (origin) showWindow(); });
   app.on('activate', () => { if (origin) showWindow(); });
   app.whenReady().then(launch).catch(error => {
     dialog.showErrorBox(localized('无法打开 Unified Memory', 'Could not open Unified Memory'), String(error.message));

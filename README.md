@@ -13,6 +13,8 @@ Local Markdown memory for AI coding agents. Claude Code, Codex, Cursor, WorkBudd
 3. To switch from Simplified Chinese to English, open **显示与快捷键** (the sliders in the upper right) and select **English** under **界面语言 · Language**.
 4. Open **Clients** and click **Connect** for each agent you use. Restart the agent and ask it to "search my memory with Unified Memory".
 
+**If 0.1.51 cannot open and mentions `backend.json`**, quit the app and replace only **Unified Memory.app** with version 0.1.52 or newer from the [latest release](https://github.com/chenwenxinqaq/unified-memory-app/releases/latest). Keep your library, Application Support folder and custom backend. If prompted, choose **Use Built-in Version** to refresh local launchers with the bundled runtime. Custom extensions may be unavailable. Your configuration is preserved and checked again on every launch, even if you remember the choice. Restart your AI clients or reconnect MCP after switching.
+
 ### Web manager
 
 On Linux or without the desktop app, download `unified-memory-cli.tar.gz` from the same release. You’ll need Python 3.9+ and Git. Extract the archive and run `./bin/umem web` from the extracted directory. If the CLI is already installed, run `umem web`. Open the URL printed in the terminal. Press Ctrl+C to stop the server.
@@ -111,7 +113,7 @@ cd unified-memory-cli
 
 应用优先检查 `~/.local/bin/umem` 或 `~/bin/umem` 指向个人主目录内的 `bin/umem` 链接，否则检查 `~/.local/opt/unified-memory-cli`。支持原版 0.1.37 至 0.1.40 以及之后带文件校验记录的独立包。源码仓库、有本地改动的目录或无法确认来源的包保持原样。其他自定义位置请自行运行 `umem upgrade`。
 
-CLI 通过环境握手和管理端自检后才会交换目录。若桌面提示「CLI 待核对」，用 `umem version` 检查版本和实际路径，先备份本地修改。已打开的 AI 客户端仍需重连 MCP 或重启，从 0.1.42 起，独立 Web 服务检测到完整新版 CLI 后，会等同步任务和在途请求结束，再保留原端口与库路径重启。更早的服务需要手动重启，桌面端会检查本机 8765 端口并提示。
+CLI 通过环境握手和管理端自检后才会交换目录。若桌面提示「CLI 待核对」，用 `umem version` 检查版本和实际路径，先备份本地修改。已打开的 AI 客户端仍需重连 MCP 或重启，从 0.1.42 起，独立 Web 服务检测到完整新版 CLI 后，会等同步任务和在途请求结束，再保留原端口与库路径重启。桌面端不再探测或打断 8765 端口上的其他服务。更早的网页进程没有自动重启能力，下次启动时使用新版本。
 
 ### 稳定入口
 
@@ -123,9 +125,13 @@ CLI、桌面版、Web 管理器以及 MCP 和 Hook 均可通过进程环境变�
 
 Codex 默认向 MCP 转发 `UNIFIED_MEMORY_ROOT`、`UNIFIED_MEMORY_ENV_ID`、`UNIFIED_MEMORY_STATE_DIR`、`XDG_STATE_HOME`、`UNIFIED_MEMORY_CONFIG_DIR` 和 `XDG_CONFIG_HOME`。重新接入时会更新旧版自动生成的名单。自定义的 `env_vars` 会原样保留，运行 `umem doctor` 可查看缺失项。配置目录决定了加载哪些共享库。
 
-Antigravity 的 Hook 会核对宿主环境和已注册的 MCP。编号、库根、状态目录或配置目录不一致时，Hook 会暂停自动注入和复盘。用 `umem doctor` 查看差异，核对 `~/.gemini/config/mcp_config.json` 中的 `env`，修正后重启客户端。升级时请一并升级 `backend.json` 指定的自定义后端。桌面端会在运行旧后端或混装组件之前停止并提示。
+Antigravity 的 Hook 会核对宿主环境和已注册的 MCP。编号、库根、状态目录或配置目录不一致时，Hook 会暂停自动注入和复盘。用 `umem doctor` 查看差异，核对 `~/.gemini/config/mcp_config.json` 中的 `env`，修正后重启客户端。
 
 桌面窗口单独分配回环端口，原有的 8765 网页可以继续使用。已有 CLI 源码安装的用户，可在 macOS 的 `~/Library/Application Support/Unified Memory/backend.json` 配置 `framework` 和 `python` 两个绝对路径，让应用沿用同一份已升级的源码和解释器；新安装默认使用包内运行时。
+
+**若 0.1.51 打不开并提示核对 `backend.json`**，请退出应用，直接从[发布页](https://github.com/chenwenxinqaq/unified-memory-app/releases/latest)下载 0.1.52 或更新的 Mac 包，解压后替换原来的 **Unified Memory.app**。保留记忆库、应用支持目录和自定义后端。重新打开后，若自定义后端未通过启动前校验，可选「使用内置版本」或「退出」。
+
+内置版本使用应用随附的完整框架和 Python，会刷新本机的 CLI、MCP 和 Hook 启动器。自定义扩展可能暂时不可用。应用保留 `backend.json`，重启时优先复查自定义后端。即使勾选了记住选择，更新完整的自定义框架并重启后，兼容的配置也会自动恢复使用。请在切换后重启 AI 客户端或重连 MCP。
 
 ### 本地构建
 

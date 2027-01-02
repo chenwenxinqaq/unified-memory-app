@@ -74,7 +74,7 @@ function makeFakeAppBundle(parentDir, version, { sign = true, bundleId = updater
   return appPath;
 }
 
-test('reject old or mixed external backends before starting a manager or doctor', t => {
+test('reject old or mixed external backends before starting a manager or doctor', async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'unimem-backend-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const app = makeFakeAppBundle(base, '0.1.99', { sign: false });
@@ -101,7 +101,7 @@ test('reject old or mixed external backends before starting a manager or doctor'
   fs.writeFileSync(shim, 'current');
   const launch = () => { fs.writeFileSync(shim, 'replaced'); throw new Error('unexpected backend'); };
   const desktop = vm.createContext({
-    __dirname,
+    __dirname, process: { resourcesPath: path.join(app, 'Contents/Resources') },
     require(name) {
       if (name === 'electron') return { app: {
         getPath: () => base, setName() {}, requestSingleInstanceLock: () => false, quit() {},
@@ -111,8 +111,11 @@ test('reject old or mixed external backends before starting a manager or doctor'
     },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
-  assert.throws(() => desktop.startBackend(), /manager\.py/);
-  vm.runInContext('updater = { setNotice() {} }; runPostUpgradeSync()', desktop);
+  await assert.rejects(desktop.selectBackend(), /manager\.py/);
+  const invalid = JSON.parse(config);
+  assert.throws(() => desktop.startBackend(invalid), /manager\.py/);
+  vm.runInContext('updater = { setNotice() {} }', desktop);
+  desktop.runPostUpgradeSync('0.1.52', '0.1.51', 'absent', invalid);
   assert.equal(fs.readFileSync(shim, 'utf8'), 'current');
   assert.equal(fs.readFileSync(path.join(base, 'backend.json'), 'utf8'), config);
   const manifest = path.join(framework, 'scripts/runtime_scope.json');
@@ -120,6 +123,160 @@ test('reject old or mixed external backends before starting a manager or doctor'
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
   fs.unlinkSync(manifest);
   assert.throws(() => updater.verifyScopeRuntime(framework), /环境隔离/);
+});
+
+function recoveryFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'umem backend recovery '));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const resources = path.join(makeFakeAppBundle(base, '0.1.52', { sign: false }), 'Contents/Resources');
+  const bundled = path.join(resources, 'framework');
+  const custom = path.join(base, 'custom');
+  const file = path.join(base, 'backend.json');
+  const executable = path.join(resources, 'umem-python');
+  const customPython = path.join(base, 'private-python');
+  fs.writeFileSync(path.join(bundled, 'manager/desktop.html'), '');
+  fs.cpSync(bundled, custom, { recursive: true });
+  fs.copyFileSync(executable, customPython);
+  const config = JSON.stringify({ framework: custom, python: customPython });
+  const manifest = path.join(custom, 'scripts/runtime_packages.json');
+  const receipt = path.join(base, 'update-result.json');
+  const prefs = path.join(base, 'prefs.json');
+  const calls = [];
+  const prompts = [];
+  const app = { isPackaged: true, getVersion: () => '0.1.52', getPath: () => base,
+    setName() {}, requestSingleInstanceLock: () => false, quit() {}, setAboutPanelOptions() {},
+    getLoginItemSettings: () => ({}), getLocale: () => 'zh-CN' };
+  const dialog = { showMessageBox: async options => { prompts.push(options); return { response: 0 }; } };
+  const session = { fromPartition: () => ({
+    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, webRequest: { onBeforeRequest() {} },
+  }) };
+  const processes = {
+    address: 'http://127.0.0.1:43210/',
+    spawn(python, args) {
+      calls.push(['manager', python, args[0]]);
+      const { PassThrough } = require('node:stream');
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+      });
+      setImmediate(() => child.stdout.end(processes.address + '\n'));
+      return child;
+    },
+    execFile(python, args) { calls.push(['doctor', python, args[1]]); },
+  };
+  const desktop = vm.createContext({
+    __dirname, URL, setTimeout, clearTimeout, AbortController,
+    fetch(url) { calls.push(['unexpected probe', url]); throw Error('unexpected network request'); },
+    process: { platform: 'darwin', resourcesPath: resources, env: {} },
+    require(name) {
+      if (name === 'electron') return { app, dialog, session };
+      if (name === 'node:child_process') return processes;
+      if (name === './updater.cjs') return { ...updater, syncStandaloneCli: async () => 'absent' };
+      return require(name);
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
+  vm.runInContext(`
+    updater = { setNotice() {} };
+    registerAppearanceIpc = registerUpdateIpc = installMenu = installTray = createWindow =
+      scheduleUpdateChecks = askLoginItemOnce = async () => {};
+  `, desktop);
+  fs.writeFileSync(file, config);
+  fs.writeFileSync(receipt, JSON.stringify({ status:'updated', from:'0.1.51', to:'0.1.52' }));
+  return { desktop, file, config, bundled, executable, custom, customPython, manifest, prefs, receipt,
+    calls, prompts, dialog, processes };
+}
+
+test('packaged upgrade offers the verified bundle for a pre-package backend and pins doctor to it', async t => {
+  const f = recoveryFixture(t);
+  fs.unlinkSync(f.manifest);
+  await f.desktop.launch();
+  assert.equal(f.prompts.length, 1);
+  assert.equal(f.prompts[0].cancelId, 1);
+  assert.match(f.prompts[0].buttons[0], /内置版本/);
+  assert.deepEqual(f.calls, [
+    ['manager', f.executable, path.join(f.bundled, 'manager/manager.py')],
+    ['doctor', f.executable, path.join(f.bundled, 'scripts/memoryctl.py')],
+  ]);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), f.config);
+  assert.equal(fs.existsSync(f.manifest), false);
+  assert.equal(fs.existsSync(f.receipt), false);
+  assert.equal(JSON.parse(fs.readFileSync(f.prefs)).fallbackBackendConfig, undefined);
+});
+
+test('malformed backend paths never silently mix a private runtime with bundled defaults', async t => {
+  const f = recoveryFixture(t);
+  for (const key of ['python', 'framework']) {
+    for (const value of [false, 0, '', './relative', ['path']]) {
+      const config = JSON.stringify({ ...JSON.parse(f.config), [key]: value });
+      fs.writeFileSync(f.file, config);
+      const selected = await f.desktop.selectBackend();
+      assert.equal(selected.framework, f.bundled);
+      assert.equal(selected.python, f.executable);
+      assert.equal(fs.readFileSync(f.file, 'utf8'), config);
+    }
+  }
+  assert.equal(f.prompts.length, 10);
+  assert.deepEqual(f.calls, []);
+});
+
+test('declining recovery starts nothing, preserves receipt and next launch can retry', async t => {
+  const f = recoveryFixture(t);
+  fs.writeFileSync(f.file, '{broken');
+  f.dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: true });
+  await f.desktop.launch();
+  assert.equal(fs.existsSync(f.prefs), false);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), '{broken');
+  assert.deepEqual(f.calls, []);
+  fs.writeFileSync(f.file, f.config);
+  await f.desktop.launch();
+  assert.deepEqual(f.calls, [
+    ['manager', f.customPython, path.join(f.custom, 'manager/manager.py')],
+    ['doctor', f.customPython, path.join(f.custom, 'scripts/memoryctl.py')],
+  ]);
+});
+
+test('remembered fallback rechecks the custom runtime and never accepts a broken bundle', async t => {
+  const f = recoveryFixture(t);
+  fs.unlinkSync(f.customPython);
+  f.dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: true });
+  await f.desktop.launch();
+  f.dialog.showMessageBox = async () => { throw Error('unexpected prompt'); };
+  const saved = JSON.parse(fs.readFileSync(f.prefs)).fallbackBackendConfig;
+  assert.match(saved, /^[a-f0-9]{64}$/);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(f.prefs).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(f.prefs, 'utf8').includes(f.custom), false);
+  await f.desktop.launch();
+  assert.equal(JSON.parse(fs.readFileSync(f.prefs)).fallbackBackendConfig, saved);
+  assert.equal((await f.desktop.selectBackend()).framework, f.bundled);
+  fs.writeFileSync(f.file, JSON.stringify({ framework: f.custom + '-missing' }));
+  await assert.rejects(f.desktop.selectBackend(), /unexpected prompt/);
+  fs.writeFileSync(f.file, f.config);
+  const manifest = path.join(f.bundled, 'scripts/runtime_packages.json');
+  fs.renameSync(manifest, manifest + '.bak');
+  await assert.rejects(f.desktop.selectBackend(), /环境隔离/);
+  fs.renameSync(manifest + '.bak', manifest);
+  fs.copyFileSync(f.executable, f.customPython);
+  await f.desktop.launch();
+  assert.equal((await f.desktop.selectBackend()).framework, f.custom);
+  assert.equal(JSON.parse(fs.readFileSync(f.prefs)).fallbackBackendConfig, undefined);
+  fs.unlinkSync(f.customPython);
+  await assert.rejects(f.desktop.selectBackend(), /unexpected prompt/);
+  fs.unlinkSync(f.file);
+  fs.unlinkSync(manifest);
+  await assert.rejects(f.desktop.selectBackend(), /环境隔离/);
+});
+
+test('a normal packaged startup uses the bundle without prompting and keeps a failed launch pending', async t => {
+  const f = recoveryFixture(t);
+  fs.unlinkSync(f.file);
+  f.processes.address = 'unavailable';
+  await assert.rejects(f.desktop.launch(), /本地服务地址无效/);
+  assert.equal(fs.existsSync(f.prefs), false);
+  assert.equal(fs.existsSync(f.receipt), true);
+  assert.equal((await f.desktop.selectBackend()).python, f.executable);
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(f.calls, [['manager', f.executable, path.join(f.bundled, 'manager/manager.py')]]);
 });
 
 test('package contract rejects omitted, duplicate, redirected and non-package modules', t => {
@@ -739,24 +896,31 @@ test('startup syncs once on upgrade, retains the receipt until done and never fo
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), desktop);
   vm.runInContext('updater = ctrl', desktop);
-  await desktop.handlePostUpdateStartup();
+  const start = async () => {
+    const finish = await desktop.preparePostUpdate();
+    finish({ framework: base });
+  };
+  await start();
   assert.equal(calls, 0, 'first launch is not an upgrade');
   fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.40'}));
   fs.writeFileSync(receipt, JSON.stringify({status:'updated',from:'0.1.40',to:current}));
-  await desktop.handlePostUpdateStartup();
+  const finish = await desktop.preparePostUpdate();
   assert.equal(calls, 1);
+  assert.equal(fs.existsSync(receipt), true, 'keep receipt until a manager starts');
+  assert.equal(JSON.parse(fs.readFileSync(prefs)).lastInstalledVersion, '0.1.40');
+  finish({ framework: base });
   assert.match(notices.at(-1).detail, /CLI 已同步/);
   assert.equal(fs.existsSync(receipt), false);
-  await desktop.handlePostUpdateStartup();
+  await start();
   assert.equal(calls, 1);
   fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.42'}));
-  await desktop.handlePostUpdateStartup();
+  await start();
   fs.writeFileSync(receipt, JSON.stringify({status:'rolled_back',from:current}));
-  await desktop.handlePostUpdateStartup();
+  await start();
   assert.equal(calls, 1);
   fail = true;
   fs.writeFileSync(prefs, JSON.stringify({lastInstalledVersion:'0.1.39'}));
-  assert.equal(typeof await desktop.handlePostUpdateStartup(), 'function');
+  await start();
   assert.equal(calls, 2, 'manual app replacement also syncs the CLI');
   assert.equal(notices.at(-1).kind, 'error');
   assert.match(notices.at(-1).detail, /umem version/);

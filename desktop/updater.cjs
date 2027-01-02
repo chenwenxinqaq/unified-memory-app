@@ -76,6 +76,7 @@ function isNewerVersion(latest, current) {
 
 // Use the installed build's highlights, never the next remote release's notes.
 const highlights = {
+  '0.1.52': '自定义后端不兼容时可选择内置版本。原配置会保留。从 0.1.50 或更早版本升级且未设置过会话回查时，默认跨项目检索已接入来源，可在「客户端接入」关闭。',
   '0.1.51': '在「显示与快捷键」切换经典和 Bento 主题。未设置过历史会话回查时，升级后默认跨项目检索已接入来源。可在「客户端接入」调整或关闭。',
   '0.1.50': '搜索结果可定位到小节和行号。超过 4,000 字符的长文默认返回概览，支持按行读取，需全文时用 full=true。',
   '0.1.49': '在「客户端接入」保存全局配置，一键接入后可单独微调。支持 AGY 静默复盘，修正 Codex 首次复盘可能打断原任务的提示。',
@@ -165,9 +166,9 @@ function readJsonSafe(file, fallback = {}) {
 function writeJsonAtomic(file, data) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
-  const staged = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const staged = `${file}.${crypto.randomUUID()}.tmp`;
   try {
-    fs.writeFileSync(staged, JSON.stringify(data, null, 2), 'utf8');
+    fs.writeFileSync(staged, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     fs.renameSync(staged, file);
   } finally {
     try { fs.rmSync(staged, { force: true }); } catch {}
