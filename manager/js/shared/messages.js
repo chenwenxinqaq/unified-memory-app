@@ -3,6 +3,8 @@
 const errors = new Map([
   ['冲突内容或可用范围已变化，请刷新并重新核对。','The conflict or your access changed. Refresh and review the two copies again.'],
   ['请刷新页面后重试。','Refresh and try again.'],
+  ['此页已失效，修改未提交。请保留本页，在新标签页打开同一页面，核对并保存修改。',
+    'This page has expired. Your changes were not submitted. Keep this tab open. Open the same page in a new tab to review and save your changes.'],
   ['导入候选只能归入个人库。','Only a personal library can receive imported memories.'],
   ['导入原文已更新，请重新核对。','The imported text changed. Review it before importing.'],
   ['目标条目已变化，请重新核对后导入。','The target entry changed. Review it before importing.'],

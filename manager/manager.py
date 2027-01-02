@@ -593,7 +593,10 @@ class Handler(BaseHTTPRequestHandler):
             fields.get("csrf", "").encode("utf-8"), self.server.token.encode("ascii")
         ):
             if self.wants_editor_reply():
-                self.respond_json(HTTPStatus.FORBIDDEN, {"error": "请刷新页面后重试。"})
+                # A Web manager restart invalidates the form, not the draft still open in the old tab.
+                self.respond_json(HTTPStatus.FORBIDDEN, {
+                    "error": "此页已失效，修改未提交。请保留本页，在新标签页打开同一页面，核对并保存修改。"
+                })
             else:
                 self.respond(HTTPStatus.FORBIDDEN, "请刷新页面后重试。", "text/plain; charset=utf-8")
             return

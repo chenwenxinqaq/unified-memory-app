@@ -871,6 +871,8 @@ test('startup syncs once on upgrade, retains the receipt until done and never fo
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'unimem-cli-sync-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const current = '0.1.41';
+  const resources = path.join(makeFakeAppBundle(base, current, { sign:false }), 'Contents/Resources');
+  const selected = { framework:path.join(resources, 'framework'), python:path.join(resources, 'umem-python') };
   const prefs = path.join(base, 'prefs.json');
   const receipt = path.join(base, 'update-result.json');
   const app = { isPackaged:true, getVersion:()=>current, getPath:()=>base, setName(){},
@@ -880,9 +882,12 @@ test('startup syncs once on upgrade, retains the receipt until done and never fo
   let fail = false;
   const desktop = vm.createContext({
     __dirname, process:{ platform:'darwin', resourcesPath:'/installed/resources' },
-    ctrl:{ setNotice:n=>notices.push(n) },
+    ctrl:{ setNotice:n=>notices.push(n), getState:()=>({notice:notices.at(-1)}) },
     require(name) {
       if (name === 'electron') return {app};
+      if (name === 'node:child_process') return {
+        execFile(_python, _args, _options, done) { done(null, JSON.stringify({ok:true, findings:[]})); },
+      };
       if (name === './updater.cjs') return {...updater, syncStandaloneCli:async (root, target) => {
         calls++;
         assert.equal(root, '/installed/resources');
@@ -898,7 +903,7 @@ test('startup syncs once on upgrade, retains the receipt until done and never fo
   vm.runInContext('updater = ctrl', desktop);
   const start = async () => {
     const finish = await desktop.preparePostUpdate();
-    finish({ framework: base });
+    finish(selected);
   };
   await start();
   assert.equal(calls, 0, 'first launch is not an upgrade');
@@ -908,7 +913,9 @@ test('startup syncs once on upgrade, retains the receipt until done and never fo
   assert.equal(calls, 1);
   assert.equal(fs.existsSync(receipt), true, 'keep receipt until a manager starts');
   assert.equal(JSON.parse(fs.readFileSync(prefs)).lastInstalledVersion, '0.1.40');
-  finish({ framework: base });
+  finish(selected);
+  assert.equal(notices.at(-1).kind, 'success');
+  assert.equal(notices.at(-1).receipt.phase, 'verified');
   assert.match(notices.at(-1).detail, /CLI 已同步/);
   assert.equal(fs.existsSync(receipt), false);
   await start();

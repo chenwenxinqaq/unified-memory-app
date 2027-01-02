@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
@@ -67,6 +68,25 @@ class ManagerConcurrencyTests(unittest.TestCase):
         self.assertFalse((self.library / "methods/test.md").exists())
         with urlopen(self.base + "/cli_update/status", timeout=5) as response:
             self.assertEqual(response.status, 200)
+
+    def test_expired_editor_keeps_the_draft_without_accepting_or_echoing_it(self):
+        before = (self.library / "MEMORY.md").read_bytes()
+        form = urlencode(dict(csrf="previous-manager", library="primary", layer="L3", scope="index",
+                              title="Draft", body="private draft text", slug="test-draft")).encode()
+        for endpoint in ("/save", "/save_index"):
+            with self.subTest(endpoint=endpoint):
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(Request(self.base + endpoint, data=form, headers={
+                        "Origin": self.base, "Accept": "application/json",
+                    }), timeout=5)
+                self.assertEqual(error.exception.code, 403)
+                reply = json.load(error.exception)
+                self.assertEqual(set(reply), {"error"})
+                self.assertIn("保留本页", reply["error"])
+                self.assertNotIn("刷新", reply["error"])
+                self.assertNotIn("private draft text", reply["error"])
+        self.assertEqual((self.library / "MEMORY.md").read_bytes(), before)
+        self.assertFalse((self.library / "projects/test-draft.md").exists())
 
     def test_parallel_saves_all_land_in_files_and_index(self):
         with urlopen(self.base + "/?view=new", timeout=5) as response:

@@ -67,6 +67,12 @@ test('POST error page retries its canonical URL, ignores obsolete failures and l
   assert.deepEqual(calls, Array(4).fill('/api/page?library=team&view=activity&q=test'));
 });
 
+test('expired forms tell editors to keep the tab open in both languages', () => {
+  const message = '此页已失效，修改未提交。请保留本页，在新标签页打开同一页面，核对并保存修改。';
+  assert.equal(serverMessage(message)('zh-CN'), message);
+  assert.match(serverMessage(message)('en'), /Keep this tab open.*new tab/);
+});
+
 test('activation feedback translates the manager prefix and keeps client details verbatim', () => {
   const heading = '启用方式已保存，部分客户端配置待检查。';
   const details = 'codex 保存、example <error> 请刷新页面后重试。';
